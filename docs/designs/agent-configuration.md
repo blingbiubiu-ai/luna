@@ -17,11 +17,9 @@ Agent configuration is Dashboard-managed runtime state. `config.yaml` does not
 contain an Agent type or model. A new Luna installation starts normally. Each Agent reports `setup_required` until its owner creates, tests, and activates a Profile. Runtime status reports service/channel health without a global Agent model.
 
 Profiles form a library owned by an account: every Agent of that account can
-activate any of its revisions, and Shadows can fix one. The Model Configuration
-page is still opened from an Agent's settings; it shows the account library and
-sets that Agent's active revision. It moves to an account-level page once Worker
-plugin model accounts stop being per Agent (see
-`docs/plans/2026-11-28-account-resources-and-service-model-providers.md`).
+activate any of its revisions, and Shadows can fix one. The account-level 模型 page
+(`/account/models`, on the platform rail) shows the library and sets the active
+revision of the Agent chosen in its selector (`?agent=`).
 
 The supported Agent types are `claude` and `codex`. Their
 descriptors provide known environment fields and allowed custom prefixes. The

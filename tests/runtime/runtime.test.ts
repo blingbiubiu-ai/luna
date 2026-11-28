@@ -866,6 +866,11 @@ describe("agent runtime package shell", () => {
         "/agent/knowledge",
         "/agent/plugins",
         "/agent/groups",
+        "/account/models",
+        "/account/plugins",
+        "/account/workers",
+        "/platform",
+        "/platform/accounts",
       ]) {
         const shellResponse = await server.app.fetch(
           new Request(`http://luna.test${route}`, {

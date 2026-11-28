@@ -1,5 +1,5 @@
 import Avatar from "boring-avatars";
-import { BlocksIcon, BotIcon, LogOutIcon, MoonStarIcon, SettingsIcon } from "lucide-react";
+import { BlocksIcon, BotIcon, LogOutIcon, MoonStarIcon, ServerIcon, ShieldCheckIcon, SparklesIcon } from "lucide-react";
 import type { ComponentType } from "react";
 
 import {
@@ -15,7 +15,7 @@ import {
   useDashboardMe,
   type DashboardAuthSession,
 } from "@/lib/api";
-import { appHistory, navigateInApp } from "@/lib/app-history";
+import { navigateInApp } from "@/lib/app-history";
 import { useTranslation } from "@/lib/i18n";
 
 interface RailItem {
@@ -26,8 +26,9 @@ interface RailItem {
 }
 
 /**
- * Platform-level navigation shown on every page: the Agent list and, for platform
- * administrators, platform management. Agent pages add their own sidebar beside it.
+ * Platform-level navigation shown on every page: the Agent list, the signed-in account's
+ * resources shared by all of its Agents and, for platform administrators, the platform
+ * administration console. Agent pages add their own sidebar beside it.
  */
 export function PlatformRail({ path }: { readonly path: string }) {
   const me = useDashboardMe();
@@ -55,17 +56,23 @@ export function PlatformRailView({
     title: "Agents", href: "/", icon: BotIcon,
     active: current === "/" || current.startsWith("/agent/"),
   };
-  const platform: RailItem[] = isAdmin ? [
-    { title: t("Plugins"), href: "/platform/plugins", icon: BlocksIcon, active: current.startsWith("/platform/plugins") },
-  ] : [];
+  const account: RailItem[] = [
+    { title: "模型", href: "/account/models", icon: SparklesIcon, active: current === "/account/models" },
+    { title: "插件", href: "/account/plugins", icon: BlocksIcon, active: current === "/account/plugins" },
+    { title: "Workers", href: "/account/workers", icon: ServerIcon, active: current === "/account/workers" },
+  ];
+  const admin: RailItem | null = isAdmin
+    ? { title: "平台管理", href: "/platform", icon: ShieldCheckIcon, active: current === "/platform" || current.startsWith("/platform/") }
+    : null;
   return (
     <nav className="luna-rail" aria-label={t("Platform navigation")}>
       <RailBrand />
       <div className="luna-rail-separator" />
       <RailLink item={agents} />
-      {platform.length > 0 && <>
+      {account.map(item => <RailLink key={item.href} item={item} />)}
+      {admin && <>
         <div className="luna-rail-separator" />
-        {platform.map(item => <RailLink key={item.href} item={item} />)}
+        <RailLink item={admin} />
       </>}
       <div className="flex-1" />
       <RailUserMenu isAdmin={isAdmin} isSuperAdmin={isSuperAdmin} />
@@ -158,11 +165,6 @@ function RailUserMenuContent({
           <UserIdentity userInfo={userInfo} isAdmin={isAdmin} isSuperAdmin={isSuperAdmin} />
         </div>
         <DropdownMenuSeparator />
-        {isAdmin && <><DropdownMenuItem data-testid="sidebar-settings-menu-item" onSelect={() => { if (appHistory.location.pathname !== "/platform/settings") appHistory.push("/platform/settings"); }}>
-          <SettingsIcon />
-          <span>{t("Settings")}</span>
-        </DropdownMenuItem>
-        <DropdownMenuSeparator /></>}
         <DropdownMenuItem data-testid="sidebar-logout-button" onClick={handleLogout}>
           <LogOutIcon />
           <span>{t("Log out")}</span>

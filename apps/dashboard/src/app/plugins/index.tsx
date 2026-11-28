@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { AgentPluginsPage } from "@/app/plugins/agent-plugins";
+import { AccountPageRedirect } from "@/components/account-page-redirect";
 
-/** Agent plugins: enablement, configuration and secrets. Installation is on the platform Plugins page. */
+/** Plugins moved to the account-level page on the platform rail. */
 export const Route = createFileRoute("/$agentId/plugins/")({
-  component: AgentPluginsPage,
+  component: () => <AccountPageRedirect page="plugins" />,
 });

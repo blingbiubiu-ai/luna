@@ -1,13 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Layers3, Puzzle, Settings2, Sparkles } from "lucide-react";
-import { useRouteAgent } from "@/lib/agent-route";
 import { appHistory } from "@/lib/app-history";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
-import { useDashboardAuthSession } from "@/lib/api";
 import { ApiFetchError, apiFetch } from "@/lib/api/client";
 import { modelKey, useModelCatalog, WorkerModels } from "./worker-models";
 
@@ -17,11 +15,8 @@ interface SecretChange { key: string; value: string | null }
 /** Plugin activation and configuration belong to the account; one cache serves every Agent page. */
 const pluginsKey = ["luna", "account-plugins"] as const;
 
-export function AgentPluginsPage() {
-  const auth = useDashboardAuthSession(); const agent = useRouteAgent();
-  return <section className="mx-auto w-full max-w-7xl p-4 pb-8 md:p-7"><header className="mb-6 flex items-end justify-between"><div><p className="mb-1 text-[11px] text-muted-foreground">工作空间 / 插件</p><h1 className="text-2xl font-semibold tracking-tight">插件</h1><p className="mt-1 text-xs text-muted-foreground">插件的启用与配置属于你的账号，对你所有的 Agent 生效。</p></div></header>{auth.error ? <p role="alert" className="text-destructive">无法加载 Agent。</p> : auth.isLoading ? <p>正在加载…</p> : auth.data?.account?.id === agent.ownerAccountId && agent.status === "active" ? <AgentPlugins key={agent.id} agentId={agent.id} /> : <p className="text-sm text-muted-foreground">只有 Agent 所有者可以配置启用中的 Agent。</p>}</section>;
-}
-function AgentPlugins({ agentId }: { agentId: string }) {
+/** Plugins of the signed-in account; Worker model logins on the models tab still belong to `agentId`. */
+export function AgentPlugins({ agentId }: { agentId: string }) {
   const search = useSyncExternalStore(appHistory.subscribe, () => appHistory.location.search, () => "");
   const params = new URLSearchParams(search); const [selectedId, setSelectedId] = useState("");
   const path = "/account/plugins"; const key = pluginsKey;

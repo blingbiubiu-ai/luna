@@ -189,7 +189,7 @@ The installation registry remains platform-owned, but an installed plugin is not
 
 A plugin must explicitly declare `agentScopeVersion: 2` after its code is audited for scoped configuration, credentials and host access. Legacy manifests remain installed/catalogued but cannot be enabled or dispatched for an Agent. Plugins that do not declare this contract cannot be enabled for an Agent.
 
-The Dashboard Plugins page, opened from an Agent, shows the signed-in account's
+The account-level 插件 page (`/account/plugins`) shows the signed-in account's
 plugin configuration and states that it applies to all of the account's Agents.
 `GET /api/account/plugins` returns the loaded version, compatibility and account
 enablement. The editor saves ordinary configuration and

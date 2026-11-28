@@ -23,7 +23,7 @@ test('standard App callback relays the owner-bound flow and removes credentials 
  for(const path of ['/authorize','/oauth/fixture/return','/api/model-providers/login/callback']){
   const response=await app.request(path+'?flowId=flow&client_state=state&IDEUserToken=private-token&userInfo=%7B%7D');
   expect(response.status).toBe(303);expect(response.headers.get('Cache-Control')).toBe('no-store');expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
-  expect(response.headers.get('Location')).toBe('/agent/agent/settings/agents?modelLogin=flow&modelPlugin=plugin&modelProvider=provider&modelWorker=worker');
+  expect(response.headers.get('Location')).toBe('/account/models?modelLogin=flow&modelPlugin=plugin&modelProvider=provider&modelWorker=worker&agent=agent');
  }
  expect(calls).toHaveLength(3);expect(calls[0]).toEqual({actor:'owner',flowId:'flow',params:{client_state:'state',IDEUserToken:'private-token',userInfo:'{}'},callbackPath:'/authorize'});
 });

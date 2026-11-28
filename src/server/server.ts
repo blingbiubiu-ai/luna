@@ -408,9 +408,11 @@ export class HonoServer {
         );
 
       this._app.get("/", serveAgentShell);
-      // Platform pages (outside any Agent) share the Dashboard shell.
+      // Platform administration and account resource pages (outside any Agent) share the Dashboard shell.
+      this._app.get("/platform", serveAgentShell);
       this._app.get("/platform/*", serveAgentShell);
       this._app.get("/invite/*", serveAgentShell);
+      this._app.get("/account/*", serveAgentShell);
       this._app.get("/artifacts/:id/preview", serveArtifactPreviewShell);
       const resolvedWebRoot = resolve(webRoot);
       const gzipAssetCache = new Map<

@@ -1,7 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { useRouteAgent } from "@/lib/agent-route";
-import { useTranslation } from "@/lib/i18n";
+import { AccountPageRedirect } from "@/components/account-page-redirect";
 import { AgentConfigDashboardView } from "./agent-config-dashboard";
 import { WorkerModels } from "../plugins/worker-models";
 import {
@@ -12,32 +11,16 @@ import {
   useCreateAgentProfile,
   useCreateAgentProfileRevision,
   useDeleteAgentProfile,
-  useDashboardAuthSession,
   useTestAgentProfileRevision,
 } from "@/lib/api";
 
+/** Model configuration moved to the account-level page on the platform rail. */
 export const Route = createFileRoute("/$agentId/settings/agents/")({
-  component: AgentConfigurationPage,
+  component: () => <AccountPageRedirect page="models" />,
 });
 
-function AgentConfigurationPage() {
-  const { t } = useTranslation();
-  const auth = useDashboardAuthSession();
-  const agent = useRouteAgent();
-  if (auth.data?.account?.id === agent.ownerAccountId && agent.status === "active") return <AgentProfiles agentId={agent.id} />;
-  return (
-    <div className="mx-auto w-full max-w-7xl space-y-4 px-5 py-7 sm:px-8">
-      <header className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold">{t("Model Configuration")}</h1>
-      </header>
-      {auth.error ? <p role="alert" className="text-destructive">无法加载 Agent。</p>
-        : auth.isLoading ? <p>正在加载…</p>
-        : <p className="text-sm text-muted-foreground">只有 Agent 所有者可以配置启用中的 Agent。</p>}
-    </div>
-  );
-}
-
-function AgentProfiles({ agentId }: { agentId: string }) {
+/** The account's profile library, with activation for the selected Agent. */
+export function AgentProfiles({ agentId }: { agentId: string }) {
   const status = useAgentConfigStatus(agentId);
   const types = useAgentTypeDescriptors(agentId);
   const profiles = useAgentProfiles(agentId);
@@ -46,7 +29,6 @@ function AgentProfiles({ agentId }: { agentId: string }) {
   const testRevision = useTestAgentProfileRevision(agentId);
   const activate = useActivateAgentProfileRevision(agentId);
   const remove = useDeleteAgentProfile(agentId);
-
 
   return (
     <div>{typeof window !== "undefined" && new URLSearchParams(window.location.search).has("modelLogin") ? <section className="mx-auto max-w-7xl px-4 pt-6 md:px-7"><h2 className="mb-3 text-sm font-semibold">完成账号绑定</h2><WorkerModels agentId={agentId} view="embedded" /></section> : null}<AgentConfigDashboardView

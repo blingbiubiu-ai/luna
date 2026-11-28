@@ -1360,13 +1360,13 @@ describe("luna dashboard api", () => {
     expect(source).toContain("function RailUserMenu");
     expect(source).toContain('data-testid="sidebar-user-menu-trigger"');
     expect(source).toContain('data-testid="sidebar-user-menu-profile"');
-    expect(source).toContain('data-testid="sidebar-settings-menu-item"');
+    // Platform settings live in the administration console, not the account menu.
+    expect(source).not.toContain('data-testid="sidebar-settings-menu-item"');
     expect(source).toContain('data-testid="sidebar-logout-button"');
     expect(source).toContain("<DropdownMenuTrigger asChild>");
     expect(source).toContain("<DropdownMenuContent");
     expect(source).toContain('side="right"');
     expect(source).toContain("<DropdownMenuSeparator");
-    expect(source).toContain("Settings");
     expect(source).toContain("Log out");
     expect(source).toContain("<RailUserMenu isAdmin={isAdmin} isSuperAdmin={isSuperAdmin} />");
     expect(source).not.toContain("<SidebarLogoutButton />");
@@ -1475,7 +1475,8 @@ describe("luna dashboard api", () => {
     expect(groupsDashboard).toContain("directGrants");
     expect(sidebar).toContain("Knowledge");
     expect(sidebar).not.toContain("Operations");
-    expect(sidebar).toContain('title: "Plugins"');
+    // Plugins, models and Workers are account resources on the platform rail, not Agent pages.
+    expect(sidebar).not.toContain('title: "Plugins"');
     expect(sidebar).not.toContain('title: "Marketplace"');
     expect(sidebar).toContain("Groups");
     expect(sidebar).toContain("Tokens");

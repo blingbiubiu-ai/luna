@@ -22,21 +22,34 @@ List endpoints (`GET /api/sessions`, `GET /api/tasks`, `GET /api/users`, `GET /a
 ## Platform Shell
 
 Every page shows a platform rail at the far left: the Luna brand, Agents (`/`; also
-active inside any Agent), 平台 → 插件 only when `GET /api/auth/me` reports
-`isPlatformAdmin`, and the account menu at the bottom. There is no Agent list page:
+active inside any Agent), the signed-in account's resources — 模型 (`/account/models`),
+插件 (`/account/plugins`) and Workers (`/account/workers`) — then 平台管理
+(`/platform`) only when `GET /api/auth/me` reports `isPlatformAdmin`, and the
+account menu (profile and log out) at the bottom. There is no Agent list page:
 `/` opens the first Agent the user can access, or, when there is none, offers 新建
 Agent. Agent pages (`/agent/*`, Agent router) add a collapsible Agent sidebar beside
 the rail, headed by an Agent switcher (other Agents and 新建 Agent) and grouped into
-运行, 工作空间, 用户与权限 and 运行环境. `/platform/*` pages show only the rail.
+运行, 工作空间, 用户与权限 and 运行环境. Account and platform pages show only the rail.
+Account pages hold resources shared by all of the account's Agents. The model page
+selects which Agent's default model it shows and sets (`?agent=`), and the plugin page
+selects which Agent's Worker model logins it shows, because those logins are still per
+Agent; the selector appears only when the account has more than one active Agent. The
+former Agent addresses (`settings/agents`, `settings/workers`, `plugins`) open the account
+page for that Agent, keeping query parameters such as a model login callback.
+
+平台管理 is an administrator-only console with its own menu: 插件管理
+(`/platform/plugins`), 账号管理 (`/platform/accounts`) and 平台设置
+(`/platform/settings`); `/platform` opens the first. The console checks the
+administrator flag before mounting any section.
 The rail stays mounted across all pages and the Agent router and platform pages share
 one browser history, so rail and sidebar navigation switch content without a page load. Platform pages
 check the administrator flag and the platform APIs enforce that authority themselves.
 
 ## Plugins View
 
-Plugin installation is a platform page: 插件管理 (`/platform/plugins`, detail at
-`/platform/plugins/:pluginId`) for platform administrators. Inside an Agent, the
-Plugins page only enables and configures already-installed plugins.
+Plugin installation is a console section: 插件管理 (`/platform/plugins`, detail at
+`/platform/plugins/:pluginId`) for platform administrators. The account 插件 page only
+enables and configures already-installed plugins for the account.
 
 The platform plugin page presents a searchable list of compact plugin cards and an overview
 of available, running, and pending-restart counts. Running state comes from
@@ -49,8 +62,7 @@ while in flight, display failures inline, and reload installation state after su
 The service remains the source of truth for installation and restart semantics.
 
 Platform settings (`/platform/settings`) are administrator-only, like platform
-plugins and accounts. The account menu shows the settings entry only after
-`/api/auth/me` confirms platform administrator authority. Direct navigation
+plugins and accounts, and are reached from the console menu. Direct navigation
 checks that authority before mounting the settings workspace or querying its
 configuration. The full `/api/platform-settings` read and all writes require
 administrator authentication. Worker onboarding reads only the advertised
@@ -221,9 +233,9 @@ Agent) warns that its Worker data — container, HOME (login state, git/ssh, bro
 files), installed software, resource snapshots and `/data` volume — is removed for good
 while history stays, and requires typing the name to confirm. A saved bot configuration can be selected once its prior binding has been removed or its Shadow has been deleted.
 
-The Workers page (`/agent/<agentId>/settings/workers`) shows the signed-in account's Workers, which serve all of its Agents; the page says so. A pairing code binds a Worker to the account. Running bind again with another code of the same account keeps the Worker's identity. The owner can unbind a Worker, which removes it from every Agent of the account.
+The Workers page (`/account/workers`) shows the signed-in account's Workers, which serve all of its Agents; the page says so. A pairing code binds a Worker to the account. Running bind again with another code of the same account keeps the Worker's identity. The owner can unbind a Worker, which removes it from every Agent of the account.
 
-Pausing or resuming a Worker stops or reopens new placements for all of the account's Agents; accepted Jobs finish. The Plugins and Model Configuration pages are also opened from an Agent and show account-level data with the same note; they move to account-level pages once Worker plugin model accounts are no longer per Agent.
+Pausing or resuming a Worker stops or reopens new placements for all of the account's Agents; accepted Jobs finish. The 插件 and 模型 pages on the rail show account-level data the same way.
 
 
 Task timeline uses `/api/tasks/:id/timeline/page`, polling loaded pages and loading older records on demand. Tool status updates one row and public text can be inspected in full. See [Progress notifications](progress-notifications.md).

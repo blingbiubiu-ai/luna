@@ -22,7 +22,8 @@ export function createModelProviderCallbackRoutes(service: ModelProviderService)
     for(const [key,value] of url.searchParams){if(key==="flowId")continue;if(Object.hasOwn(params,key))return c.text("授权回调无效",400);params[key]=value;}
     const result=await service.loginCallback(auth.account.id,flowId,params,c.req.path);
     const query=new URLSearchParams({modelLogin:flowId,modelPlugin:result.pluginId,modelProvider:result.providerId,modelWorker:result.workerId});
-    return c.redirect(`/agent/${encodeURIComponent(result.agentId)}/settings/agents?${query}`,303);
+    query.set("agent",result.agentId);
+    return c.redirect(`/account/models?${query}`,303);
   });
   return routes;
 }

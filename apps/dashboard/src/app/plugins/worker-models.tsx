@@ -1,4 +1,5 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { accountPageHref } from "@/lib/account-pages";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Check, ChevronDown, Link2, Loader2, RefreshCw, Search, Server, ShieldCheck, Sparkles } from "lucide-react";
 import { apiFetch } from "@/lib/api/client";
@@ -55,10 +56,10 @@ export function ModelSearch({ value, onChange, placeholder = "搜索名称或模
 }
 export function providerDetailsHref(agentId: string, source?: ProviderSource) {
   const params = source ? new URLSearchParams({ plugin: source.provider.pluginId, modelPlugin: source.provider.pluginId, modelProvider: source.provider.providerId, modelWorker: source.worker.workerId }) : null;
-  return `/agent/${encodeURIComponent(agentId)}/plugins${params ? `?${params}` : ""}`;
+  return accountPageHref("plugins", agentId, params ? Object.fromEntries(params) : undefined);
 }
 export function modelConfigurationHref(agentId: string, reference: DashboardModelProviderReference, model: string) {
-  return `/agent/${encodeURIComponent(agentId)}/settings/agents?${new URLSearchParams({ addModel: model, modelPlugin: reference.pluginId, modelProvider: reference.providerId, modelWorker: reference.workerId })}`;
+  return accountPageHref("models", agentId, { addModel: model, modelPlugin: reference.pluginId, modelProvider: reference.providerId, modelWorker: reference.workerId });
 }
 
 export function ModelSourcePicker({ agentId, selected, initial, model, disabled = false, onSelect }: { agentId: string; selected?: DashboardModelProviderReference; initial?: ModelSelectionHint; model: string; disabled?: boolean; onSelect(reference: DashboardModelProviderReference | null, model: string, name?: string): void }) {

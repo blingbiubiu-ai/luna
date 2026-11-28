@@ -199,7 +199,7 @@ sudo -u luna env HOME=/var/lib/luna LUNA_WORKER_HOME=/var/lib/luna-worker \
   --runtime-config /var/lib/luna/runtime/runtime.json
 ```
 
-Then generate a code on the Workers page (opened from any of your Agents) and
+Then generate a code on the Workers page (`/account/workers`) and
 execute bind again without `--local`, using the same Service origin. Local
 registration alone does not give any account execution access. A bound Worker
 serves every Agent of the account that issued the code.

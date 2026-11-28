@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRightIcon, CheckIcon, CopyIcon, ShieldCheckIcon } from "lucide-react";
+import { CheckIcon, CopyIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -250,31 +250,6 @@ export function PlatformSettingsPage() {
       {query.isLoading && <p role="status">正在加载…</p>}
       {query.data && !(query.error instanceof ApiFetchError && query.error.status === 403) && (
         <>
-          {query.data.canEdit && (
-            <section
-              className="flex flex-col gap-4 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between"
-              aria-labelledby="platform-accounts-entry-title"
-              data-testid="platform-accounts-entry-card"
-            >
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <ShieldCheckIcon className="size-4 text-muted-foreground" />
-                  <h2 id="platform-accounts-entry-title" className="font-medium">
-                    账号与管理员
-                  </h2>
-                </div>
-                <p className="text-sm text-muted-foreground">
-                  查看所有登录过平台的飞书账号与内置超级管理员，授予或撤销平台管理员权限，或停用、删除账号。
-                </p>
-              </div>
-              <Button asChild variant="outline" className="shrink-0">
-                <a href="/platform/accounts" data-testid="platform-accounts-entry-link">
-                  <span>进入账号管理</span>
-                  <ArrowRightIcon className="size-4" />
-                </a>
-              </Button>
-            </section>
-          )}
           <GeneralSettingsForm
             key={JSON.stringify(query.data.platform.general)}
             settings={query.data.platform.general}

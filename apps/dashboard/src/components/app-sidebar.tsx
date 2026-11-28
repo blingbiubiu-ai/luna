@@ -5,7 +5,6 @@ import {
   SlidersHorizontalIcon,
   LayoutDashboardIcon,
   CalendarClockIcon,
-  BlocksIcon,
   BookOpenIcon,
   BrainCircuitIcon,
   BriefcaseBusinessIcon,
@@ -60,7 +59,6 @@ const navGroups = [
     { title: "Knowledge", icon: BookOpenIcon, to: "/$agentId/knowledge" },
     { title: "Skills", icon: SparklesIcon, to: "/$agentId/skills" },
     { title: "Memory", icon: BrainCircuitIcon, to: "/$agentId/memory" },
-    { title: "Plugins", icon: BlocksIcon, to: "/$agentId/plugins" },
   ] },
   { title: "Access", items: [
     { title: "Users", icon: UsersIcon, to: "/$agentId/users" },
@@ -69,8 +67,6 @@ const navGroups = [
   ] },
   { title: "Runtime", items: [
     { title: "Agent Settings", icon: SlidersHorizontalIcon, to: "/$agentId/settings/general" },
-    { title: "Model Configuration", icon: BotIcon, to: "/$agentId/settings/agents" },
-    { title: "Workers", icon: BotIcon, to: "/$agentId/settings/workers" },
     { title: "Digital Shadows", icon: BotIcon, to: "/$agentId/settings/channels" },
   ] },
 ] as const;

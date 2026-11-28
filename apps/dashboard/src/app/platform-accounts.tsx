@@ -1,7 +1,7 @@
 import { useState } from "react";
 import Avatar from "boring-avatars";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeftIcon, ShieldCheckIcon, ShieldOffIcon } from "lucide-react";
+import { ShieldCheckIcon, ShieldOffIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { apiFetch } from "@/lib/api/client";
@@ -87,14 +87,6 @@ export function PlatformAccountsPage({ currentAccountId }: { readonly currentAcc
   return (
     <main className="mx-auto w-full min-w-0 max-w-4xl space-y-6 p-6" data-testid="platform-accounts-page">
       <div className="space-y-2">
-        <a
-          href="/platform/settings"
-          className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
-          data-testid="back-to-platform-settings"
-        >
-          <ArrowLeftIcon className="size-4" />
-          <span>返回设置</span>
-        </a>
         <div>
           <h1 className="text-2xl font-semibold">账号与管理员</h1>
           <p className="mt-1 text-sm text-muted-foreground">

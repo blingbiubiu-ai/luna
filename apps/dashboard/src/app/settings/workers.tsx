@@ -1,13 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
+import { AccountPageRedirect } from "@/components/account-page-redirect";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { BindWorkerDialog, type WorkerReleaseManifest } from "@/components/bind-worker-dialog";
 import { UpgradeWorkerDialog } from "@/components/upgrade-worker-dialog";
-import { useRouteAgent } from "@/lib/agent-route";
 import { apiFetch } from "@/lib/api/client";
 
-export const Route = createFileRoute("/$agentId/settings/workers/")({ component: WorkersPage });
+/** Workers moved to the account-level page on the platform rail. */
+export const Route = createFileRoute("/$agentId/settings/workers/")({ component: () => <AccountPageRedirect page="workers" /> });
 
 interface WorkerUpgradeStatus {
   state: "idle" | "pulling_image" | "downloading_worker" | "restarting" | "succeeded" | "failed";
@@ -72,12 +73,8 @@ function upgradeStateLabel(state: WorkerUpgradeStatus["state"]): string {
   }
 }
 
-function WorkersPage() {
-  const agent = useRouteAgent();
-  return <AgentWorkers key={agent.id} agent={agent} />;
-}
-
-function AgentWorkers({ agent }: { agent: ReturnType<typeof useRouteAgent> }) {
+/** The signed-in account's Workers, which serve all of its Agents. */
+export function AccountWorkers() {
   const client = useQueryClient();
   // Workers belong to the signed-in account and serve all of its Agents.
   const path = "/account/workers";
@@ -108,7 +105,6 @@ function AgentWorkers({ agent }: { agent: ReturnType<typeof useRouteAgent> }) {
     onSuccess: () => client.invalidateQueries({ queryKey: [path] }),
   });
   const assigned = query.data?.assignments ?? [];
-  const canAssign = agent.status === "active";
   const latestWorkerVersion = releaseQuery.data?.worker.version ?? null;
 
   function renderWorker(assignment: Assignment) {
@@ -229,7 +225,7 @@ function AgentWorkers({ agent }: { agent: ReturnType<typeof useRouteAgent> }) {
           {latestWorkerVersion ? ` · 平台 Worker 版本 ${latestWorkerVersion}` : ""}
         </p>
       </div>
-      <BindWorkerDialog path={path} disabled={!canAssign} />
+      <BindWorkerDialog path={path} />
     </div>
 
     {query.error && <p role="alert" className="text-destructive">无法加载 Worker。{query.error.message}</p>}

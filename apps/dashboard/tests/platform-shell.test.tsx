@@ -21,13 +21,18 @@ function settingsShell(client: QueryClient, pathname = "/platform/settings") {
   }
 }
 
-test("platform rail shows plugin management only to platform administrators", () => {
+test("platform rail shows account resources to everyone and the admin console only to platform administrators", () => {
   const user = rail(false);
   expect(user).toContain("Agents");
+  for (const href of ["/account/models", "/account/plugins", "/account/workers"]) expect(user).toContain(`href="${href}"`);
+  expect(user).not.toContain('href="/platform"');
   expect(user).not.toContain("/platform/plugins");
+  expect(rail(false, "/account/plugins")).toMatch(/href="\/account\/plugins" aria-current="page"/);
   const admin = rail(true, "/platform/plugins");
   expect(admin).not.toContain("luna-rail-label");
-  expect(admin).toMatch(/href="\/platform\/plugins" aria-current="page"/);
+  expect(admin).toMatch(/href="\/platform" aria-current="page"/);
+  // The console is the only platform entry, so plugins appear once for the account.
+  expect(admin.match(/plugins"/g)).toHaveLength(1);
 });
 
 test("platform rail keeps the Agent entry active inside an Agent", () => {
@@ -57,8 +62,9 @@ test("a direct platform-settings URL denies members without mounting the setting
   const client = new QueryClient();
   client.setQueryData(["luna", "auth", "me"], { isPlatformAdmin: false });
   const html = settingsShell(client);
-  expect(html).toContain("平台设置需要平台管理员权限");
+  expect(html).toContain("平台管理需要平台管理员权限");
   expect(html).not.toContain("对整个平台生效");
+  expect(html).not.toContain("platform-console-nav");
   expect(client.getQueryState(["/platform-settings"])).toBeUndefined();
 });
 
@@ -67,7 +73,7 @@ test("a revoked administrator cannot render previously cached settings", () => {
   client.setQueryData(["luna", "auth", "me"], { isPlatformAdmin: false });
   client.setQueryData(["/platform-settings"], { canEdit: true, platform: { general: { publicBaseUrl: "https://private-setting.example" } } });
   const html = settingsShell(client, "/platform/settings/");
-  expect(html).toContain("平台设置需要平台管理员权限");
+  expect(html).toContain("平台管理需要平台管理员权限");
   expect(html).not.toContain("private-setting.example");
 });
 
@@ -76,5 +82,9 @@ test("platform administrators can open the settings workspace", () => {
   client.setQueryData(["luna", "auth", "me"], { isPlatformAdmin: true });
   const html = settingsShell(client);
   expect(html).toContain("对整个平台生效");
-  expect(html).not.toContain("平台设置需要平台管理员权限");
+  expect(html).not.toContain("平台管理需要平台管理员权限");
+  // The console menu groups plugins, accounts and settings, marking the open section.
+  expect(html).toContain("platform-console-nav");
+  for (const href of ["/platform/plugins", "/platform/accounts"]) expect(html).toContain(`href="${href}"`);
+  expect(html).toMatch(/href="\/platform\/settings" aria-current="page"/);
 });
