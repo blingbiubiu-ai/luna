@@ -17,7 +17,7 @@ import {
 } from "@/data/schema";
 import { resolveSessionDisplayTitle } from "@/dashboard-api/session-display-title";
 import { AgentError, AgentStore } from "@/agents/agent-store";
-import { AgentWorkerAccessStore } from "@/agents/agent-worker-access-store";
+import { AccountWorkerStore } from "@/agents/account-worker-store";
 import { ShadowRootAccessStore } from "@/agents/shadow-root-access-store";
 import type { AgentResourceBuilder } from "@/runners/agent-resource-builder";
 import { CONTAINER_STREAMS_CAPABILITY, HOME_UPLOAD_CAPABILITY, type WorkerGateway } from "@/runtime/worker-gateway";
@@ -72,9 +72,11 @@ export function createAgentContainerRoutes(
   getResourceBuilder: () => Pick<AgentResourceBuilder, "capture"> = defaultResourceBuilder,
 ) {
   const agents = new AgentStore(db);
-  const access = new AgentWorkerAccessStore(db,()=>getGateway()?.scheduler.config.homeWorkerId);
-  const assignedWorkers = (userId: string, agentId: string) =>
-    new Set(access.list(userId, agentId).filter(row => row.status === "active").map(row => row.workerId));
+  const access = new AccountWorkerStore(db,()=>getGateway()?.scheduler.config.homeWorkerId);
+  const assignedWorkers = (accountId: string, agentId: string) => {
+    agents.requireOwner(accountId, agentId);
+    return new Set(access.list(accountId).map(row => row.workerId));
+  };
 
   return new Hono().onError((error, c) => {
     if (error instanceof AgentError) return c.json({ status: "error", code: error.code }, error.status);

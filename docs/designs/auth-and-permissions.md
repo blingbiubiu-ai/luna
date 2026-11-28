@@ -198,20 +198,20 @@ Artifact policy now receives the database and resolves the artifact's actual ses
 
 Artifacts retain polymorphic owner fields and also persist Agent and Shadow IDs. Managed storage is partitioned by Agent and Shadow. Deletion and surviving-reference handling use the artifact's persisted scope. Dashboard and CLI resource requests supply Agent scope or derive it from the authenticated invocation.
 
-## Agent Worker authorization
+## Account Worker authorization
 
-`agent_worker_access` stores active/disabled state, admission pause and change
-metadata per `(agent_id, worker_id)`. Runtime owns Worker registration identity.
-Local and global Workers have no implicit Agent admission. New execution uses
-active, unpaused assignments. Pausing preserves the assignment, placement and
-file/resource access needed by accepted Jobs.
+`account_workers` stores the Workers bound to an account, their admission pause
+and change metadata per `(account_id, worker_id)`. Runtime owns Worker
+registration identity. Local and global Workers have no implicit admission. New
+execution for an active Agent uses its owner's unpaused Workers. Pausing
+preserves the binding, placement and file/resource access needed by accepted Jobs.
 
-Agent owners issue single-use binding codes. Runtime records the issuer and
-Agent, rechecks ownership and active state at redemption, and assigns only that
-Agent. Rebinding verifies the existing Worker credential and owner. The
-configured local `homeWorkerId` has protected assignment semantics. Initial
-local registration uses Runtime management credentials once; Agent assignment
-then uses Worker credentials and the Agent's binding code.
+Accounts issue single-use binding codes. Runtime records the issuing account,
+rechecks Worker ownership at redemption, and binds the Worker to that account.
+Rebinding verifies the existing Worker credential and owner. The
+configured local `homeWorkerId` has protected binding semantics. Initial
+local registration uses Runtime management credentials once; account binding
+then uses Worker credentials and the account's binding code.
 
 The deployment's `homeWorkerId` is restricted to platform administrators
 (`system.admin`, including the built-in Super Administrator). Worker assignment
@@ -221,11 +221,11 @@ policy server-side. Runtime admission resolves the Agent owner's current
 administrator authority, so a prior assignment or pinned context cannot admit
 new work after the owner loses that authority. Existing accepted Jobs retain
 their settlement path; stored assignments, credentials and files are preserved.
-Each administrator still needs an explicit assignment for their own Agent;
+Each administrator still needs an explicit binding for their own account;
 the local Worker's first binding owner does not exclude other administrators.
 
-`/api/agents/:agentId/workers` exposes owner-scoped lists, codes, pause/resume and
-unassignment. Revoking access alone does not cancel Jobs or release placement;
+`/api/account/workers` exposes the signed-in account's list, codes, pause/resume,
+upgrade and unbinding. Revoking access alone does not cancel Jobs or release placement;
 the execution settlement and draining flows retain that responsibility.
 
 ## Platform administration and Dashboard scope

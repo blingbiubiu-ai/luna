@@ -146,7 +146,7 @@ test("Service process restart settles a cancelled intent and reattaches an activ
     // Service process must discover it from its ledger and attach through the embedded interface.
     scheduler.mode.resume();
     const cipher = AgentSecretCipher.fromEnvironment({ LUNA_AGENT_CONFIG_MASTER_KEY: masterKey });
-    const profiles = new AgentProfileStore(db, cipher, scope.agentId);
+    const profiles = new AgentProfileStore(db, cipher, "actor");
     const profile = profiles.createProfile({
       name: "Recovery fixture", agentType: "codex", model: "gpt-5",
       env: { OPENAI_BASE_URL: "http://127.0.0.1:9" }, secrets: { OPENAI_API_KEY: { set: "unused-fixture-key" } },

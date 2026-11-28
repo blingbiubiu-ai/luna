@@ -2,7 +2,7 @@ import {dirname,resolve} from "node:path";
 import type {DrizzleDB} from "@/data";
 import {TaskScopeResolver} from "@/agents/task-scope";
 import {AgentStore,type AgentScope} from "@/agents/agent-store";
-import {AgentPluginStore} from "@/plugins/agent-plugin-store";
+import {AccountPluginStore} from "@/plugins/account-plugin-store";
 import type {PluginRegistry} from "@/plugins/registry";
 import {resolveBundledSkillsRoot} from "./runner-root-layout";
 import {resolvePromptAssetsRoot} from "./runner-prompts";
@@ -24,7 +24,7 @@ export class AgentResourceBuilder {
   return this.db.transaction(()=>{
    new AgentStore(this.db).requireScope(actorUserId,scope);
    new TaskScopeResolver(this.db).active(scope);
-   const plugins=new AgentPluginStore(this.db,this.registry).enabledResources(scope.agentId);
+   const plugins=new AccountPluginStore(this.db,this.registry).enabledResources(scope.agentId);
    const files=new ResourceFiles();
    files.tree(this.sources.bundledSkillsDirectory,"public/skills");
    files.tree(this.sources.promptAssetsDirectory,"public/prompts");

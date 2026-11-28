@@ -1,8 +1,8 @@
 import { and, eq } from "drizzle-orm";
 import type { DrizzleDB } from "@/data";
-import { agentWorkerAccess, shadowWorkerRouting } from "@/data/schema";
+import { shadowWorkerRouting } from "@/data/schema";
 import { AgentError, AgentStore, type AgentScope } from "./agent-store";
-import { AgentWorkerAccessStore } from "./agent-worker-access-store";
+import { AccountWorkerStore } from "./account-worker-store";
 
 export type WorkerRouting = { mode: "automatic"; workerId: null } | { mode: "bound"; workerId: string };
 
@@ -20,7 +20,7 @@ export class ShadowWorkerRoutingStore {
   read(actor: string, scope: AgentScope): WorkerRouting {
     this.authorize(actor, scope);
     const routing=this.get(scope);
-    if(routing.mode==="bound")new AgentWorkerAccessStore(this.db).requireWorkerAccess(actor,routing.workerId);
+    if(routing.mode==="bound")new AccountWorkerStore(this.db).requireWorkerAccess(actor,routing.workerId);
     return routing;
   }
 
@@ -30,12 +30,9 @@ export class ShadowWorkerRoutingStore {
       const agents = new AgentStore(this.db);
       agents.requireAccess(agents.ownerUserId(scope.agentId), scope.agentId);
       if (routing.mode === "bound") {
-        new AgentWorkerAccessStore(this.db).requireWorkerAccess(actor,routing.workerId);
-        const assigned = this.db.select().from(agentWorkerAccess).where(and(
-          eq(agentWorkerAccess.agentId, scope.agentId), eq(agentWorkerAccess.workerId, routing.workerId),
-          eq(agentWorkerAccess.status, "active"),
-        )).get();
-        if (!assigned) throw new AgentError("worker_assignment_not_found", 409);
+        const workers = new AccountWorkerStore(this.db);
+        workers.requireWorkerAccess(actor,routing.workerId);
+        if (!workers.owns(agents.get(scope.agentId).ownerAccountId, routing.workerId)) throw new AgentError("worker_assignment_not_found", 409);
       }
       const values = { ...scope, ...routing, updatedByAccountId: actor, updatedAt: Date.now() };
       this.db.insert(shadowWorkerRouting).values(values).onConflictDoUpdate({

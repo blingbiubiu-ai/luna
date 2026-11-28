@@ -44,9 +44,10 @@ must update the Worker's local settings while execution is drained; binding does
 not select or replace an image.
 
 Explicit local pairing uses `bind --local` and reads Service Runtime management
-configuration once. The Worker must then be assigned to an Agent using its
-binding code. Remote Workers use an Agent binding code directly. Subsequent
-assignments preserve Worker identity and must use the same Service origin.
+configuration once. The Worker must then be bound to an account using its
+binding code. Remote Workers use an account binding code directly; a bound
+Worker serves all Agents of that account. Subsequent
+bindings preserve Worker identity and must use the same Service origin.
 
 ## Scoped resource snapshots
 

@@ -3,7 +3,7 @@ import {executionReferenceSchema} from "@/agent-config/execution-reference";
 import {resolveInvocationScope, validateInvocationSnapshot} from "./invocation-scope";
 import { and, eq, isNull } from "drizzle-orm";
 import type { DrizzleDB } from "@/data";
-import { agentProfiles, agentProfileRevisions, runnerInvocations, runnerJobs, invocationResourceSnapshots, runnerResourceSnapshots } from "@/data/schema";
+import { agentProfiles, agentProfileRevisions, lunaAgents, runnerInvocations, runnerJobs, invocationResourceSnapshots, runnerResourceSnapshots } from "@/data/schema";
 import { RunnerContextStore } from "./runner-context-store";
 import { contentHash, ExecutionError } from "@luna/execution-store";
 import { Credentials, ExecutorEvent, Id, JobRequest, type RuntimeEvent } from "@luna/runner-protocol";
@@ -37,7 +37,8 @@ export class InvocationStore {
         const ref=executionReferenceSchema.parse(input.agentConfig);
         const revision=this.db.select().from(agentProfileRevisions).where(eq(agentProfileRevisions.id,ref.revisionId)).get();
         const profile=this.db.select().from(agentProfiles).where(eq(agentProfiles.id,ref.profileId)).get();
-        if(ref.agentId!==scope.agentId || profile?.agent_id!==scope.agentId || profile.deleted_at!==null || revision?.validation_state!=="validated" || revision?.profile_id!==profile.id ||
+        const ownerAccountId=this.db.select({id:lunaAgents.ownerAccountId}).from(lunaAgents).where(eq(lunaAgents.id,scope.agentId)).get()?.id;
+        if(ref.agentId!==scope.agentId || !ownerAccountId || profile?.account_id!==ownerAccountId || profile.deleted_at!==null || revision?.validation_state!=="validated" || revision?.profile_id!==profile.id ||
           revision.config_fingerprint!==ref.configFingerprint || profile.agent_type!==ref.agentType || revision.model!==ref.model)
           throw new ExecutionError(409,"invocation_config_mismatch");
       }

@@ -42,7 +42,7 @@ export async function runWorkerCli(argv: string[], env: Env = process.env): Prom
       if (local && !["127.0.0.1", "localhost"].includes(origin.hostname)) throw new Error("Local binding requires a loopback Service");
       const existing = existsSync(bindingFile) ? WorkerBindingConfig.parse(readPrivateJson(bindingFile)) : undefined;
       if (existing && (local || existing.serviceUrl !== origin.origin)) {
-        return { status: "error", code: "worker_service_mismatch", message: "For an existing Worker, use its original Service address and an Agent binding code without --local" };
+        return { status: "error", code: "worker_service_mismatch", message: "For an existing Worker, use its original Service address and an account binding code without --local" };
       }
       let code = env.LUNA_WORKER_BIND_CODE;
       if (!local && !code) { const input = createInterface({ input: process.stdin, output: process.stdout }); try { code = await input.question("One-time binding code: "); } finally { input.close(); } }
@@ -56,11 +56,11 @@ export async function runWorkerCli(argv: string[], env: Env = process.env): Prom
         });
         if (!response.ok) {
           const body = await response.json().catch(() => null) as { code?: string } | null;
-          return { status: "error", code: body?.code ?? "worker_binding_failed", message: "Could not assign this Worker. Check the Agent binding code and Worker ownership." };
+          return { status: "error", code: body?.code ?? "worker_binding_failed", message: "Could not assign this Worker. Check the account binding code and Worker ownership." };
         }
-        const { workerId, agentId } = await response.json() as { workerId?: string; agentId?: string };
-        if (workerId !== existing.workerId || !agentId) throw new Error("Unexpected Worker assignment");
-        return { status: "ok", output: JSON.stringify({ workerId, agentId }) };
+        const { workerId } = await response.json() as { workerId?: string };
+        if (workerId !== existing.workerId) throw new Error("Unexpected Worker assignment");
+        return { status: "ok", output: JSON.stringify({ workerId }) };
       }
       let bound: { workerId: string; token: string; runtimeId: string; projectId: string };
       if (local) {

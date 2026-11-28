@@ -35,7 +35,8 @@ function openStore() {
   const cipher = AgentSecretCipher.fromEnvironment({
     LUNA_AGENT_CONFIG_MASTER_KEY: masterKey(),
   });
-  return { connection, cipher, store: new AgentProfileStore(connection.db, cipher, fixtureScope(connection.db).agentId) };
+  const scope = fixtureScope(connection.db);
+  return { connection, cipher, agentId: scope.agentId, store: new AgentProfileStore(connection.db, cipher, "fixture-owner") };
 }
 
 afterEach(() => {
@@ -85,8 +86,8 @@ describe("AgentProfileStore", () => {
   });
 
   test("starts in setup-required state and returns masked secrets", () => {
-    const { connection, store } = openStore();
-    expect(store.status()).toEqual({ status: "setup_required", active: null });
+    const { connection, store, agentId } = openStore();
+    expect(store.status(agentId)).toEqual({ status: "setup_required", active: null });
 
     const created = store.createProfile({
       name: "Primary Codex",

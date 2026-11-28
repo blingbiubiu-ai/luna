@@ -1,6 +1,6 @@
 import {AgentError,AgentStore,type AgentScope} from "@/agents/agent-store";
 import {TaskScopeResolver} from "@/agents/task-scope";
-import {AgentPluginStore} from "./agent-plugin-store";
+import {AccountPluginStore} from "./account-plugin-store";
 import { GatewayError } from "@/server/gateway-error";
 import { realpathSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -101,8 +101,8 @@ export class OperationDispatcher {
     }
     if(!input.scope) return errorResult("agent_scope_required","Plugin invocation requires Agent/Shadow scope");
     const scope=input.scope;
-    let scopedConfig:ReturnType<AgentPluginStore["requireEnabled"]>;
-    const configurations=new AgentPluginStore(this._input.db,this._input.registry);
+    let scopedConfig:ReturnType<AccountPluginStore["requireEnabled"]>;
+    const configurations=new AccountPluginStore(this._input.db,this._input.registry);
     const validateScope=()=>{
       input.validateInvocation?.();
       new AgentStore(this._input.db).requireScope(input.subject.userId!,scope);

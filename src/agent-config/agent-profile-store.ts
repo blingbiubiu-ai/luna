@@ -48,7 +48,7 @@ export interface AgentProfileRevisionView {
 
 export interface AgentProfileView {
   readonly id: string;
-  readonly agentId: string;
+  readonly accountId: string;
   readonly name: string;
   readonly agentType: AgentType;
   readonly deletedAt: number | null;
@@ -66,15 +66,18 @@ interface CreateRevisionInput extends Omit<AgentProfileInput, "agentType"> {
   readonly actorId?: string;
 }
 
+/** The model profile library of one account; any Agent the account owns can activate its revisions. */
 export class AgentProfileStore {
   constructor(
     private readonly db: DrizzleDB,
     private readonly cipher: AgentSecretCipher | undefined,
-    readonly agentId: string,
-  ) { new AgentStore(db).get(agentId); }
+    readonly accountId: string,
+  ) {}
 
-  status(): { status: "setup_required"; active: null } | { status: "ready"; active: AgentProfileView; revision: AgentProfileRevisionView } {
-    const active = this.db.select().from(activeAgentConfig).where(eq(activeAgentConfig.agent_id, this.agentId)).get();
+  /** The active profile of one of this account's Agents. */
+  status(agentId: string): { status: "setup_required"; active: null } | { status: "ready"; active: AgentProfileView; revision: AgentProfileRevisionView } {
+    new AgentStore(this.db).requireOwner(this.accountId, agentId);
+    const active = this.db.select().from(activeAgentConfig).where(eq(activeAgentConfig.agent_id, agentId)).get();
     if (active === undefined || !isAgentType(active.agent_type)) {
       return { status: "setup_required", active: null };
     }
@@ -87,13 +90,13 @@ export class AgentProfileStore {
 
   listProfiles(): AgentProfileView[] {
     return this.db.select().from(agentProfiles)
-      .where(and(eq(agentProfiles.agent_id, this.agentId), isNull(agentProfiles.deleted_at))).all()
+      .where(and(eq(agentProfiles.account_id, this.accountId), isNull(agentProfiles.deleted_at))).all()
       .map((profile) => this.profileView(profile));
   }
 
   getProfile(profileId: string): AgentProfileView | undefined {
     const row = this.db.select().from(agentProfiles)
-      .where(and(eq(agentProfiles.id, profileId), eq(agentProfiles.agent_id, this.agentId))).get();
+      .where(and(eq(agentProfiles.id, profileId), eq(agentProfiles.account_id, this.accountId))).get();
     return row === undefined ? undefined : this.profileView(row);
   }
 
@@ -105,7 +108,7 @@ export class AgentProfileStore {
     const now = Date.now();
     const profile = {
       id: profileId,
-      agent_id: this.agentId,
+      account_id: this.accountId,
       name,
       agent_type: validated.agentType,
       deleted_at: null,
@@ -122,7 +125,7 @@ export class AgentProfileStore {
 
   createRevision(profileId: string, input: CreateRevisionInput): AgentProfileRevisionView {
     const profile = this.db.select().from(agentProfiles)
-      .where(and(eq(agentProfiles.id, profileId), eq(agentProfiles.agent_id, this.agentId), isNull(agentProfiles.deleted_at))).get();
+      .where(and(eq(agentProfiles.id, profileId), eq(agentProfiles.account_id, this.accountId), isNull(agentProfiles.deleted_at))).get();
     if (profile === undefined) throw new Error(`Agent profile not found: ${profileId}`);
     const latest = this.latestRevisionRow(profileId);
     if (latest === undefined) throw new Error(`Agent profile has no revision: ${profileId}`);
@@ -177,7 +180,7 @@ export class AgentProfileStore {
       .where(and(eq(shadowModelSelections.profileId,profileId),ne(agentShadows.status,"deleted"))).get();
     if(selected)throw new AgentError("agent_profile_in_use",409);
     const retained=this.db.select({config:runnerInvocations.agentConfig,settledAt:runnerInvocations.settledAt}).from(runnerInvocations)
-      .where(eq(runnerInvocations.agentId,this.agentId)).all();
+      .where(isNull(runnerInvocations.settledAt)).all();
     if(retained.some(row=>row.settledAt===null && row.config?.profileId===profileId)) throw new Error("Cannot delete an Agent profile used by an unsettled invocation");
     this.db.update(agentProfiles).set({ deleted_at: Date.now(), updated_at: Date.now() })
       .where(eq(agentProfiles.id, profileId)).run();
@@ -188,7 +191,7 @@ export class AgentProfileStore {
     if (latest === undefined) throw new Error(`Agent profile has no revision: ${profile.id}`);
     return {
       id: profile.id,
-      agentId: profile.agent_id,
+      accountId: profile.account_id,
       name: profile.name,
       agentType: profile.agent_type as AgentType,
       deletedAt: profile.deleted_at,

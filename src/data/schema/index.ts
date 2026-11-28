@@ -46,9 +46,9 @@ export * from "./shadow-bot-bindings";
 export * from "./agent-lifecycle";
 
 
-export * from "./agent-plugin-configs";
+export * from "./account-plugin-configs";
 export * from "./runner-resources";
-export * from "./agent-worker-access";
+export * from "./account-workers";
 export * from "./shadow-worker-routing";
 export * from "./shadow-model-selection";
 

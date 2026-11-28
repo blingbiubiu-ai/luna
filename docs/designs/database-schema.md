@@ -41,11 +41,20 @@ same check and requires an initialized database with an active human user.
 ## Scoped routing and configuration
 
 `shadow_worker_routing` stores automatic or bound Worker selection. Missing
-configuration defaults to automatic routing. Composite foreign keys keep the
-Shadow and Worker assignment inside one Agent. CHECK constraints require no
-Worker ID in automatic mode and a Worker ID in bound mode. Admission and paused
-state remain in `agent_worker_access`. Routing changes do not move historical
+configuration defaults to automatic routing. A composite foreign key keeps the
+Shadow inside its Agent; the store checks on write that a bound Worker belongs
+to the Agent owner's account. CHECK constraints require no
+Worker ID in automatic mode and a Worker ID in bound mode. Workers and their
+paused state live in `account_workers` per `(account_id, worker_id)`. Routing changes do not move historical
 session or task data.
+
+Migration `0015_account_resources.sql` moves model profiles (`agent_profiles.account_id`),
+plugin configuration (`account_plugin_configs`) and Worker access (`account_workers`) from
+Agents to their owner accounts in one offline step. Profile names that collide within an
+account get the source Agent name appended; for plugins the enabled, most recently updated
+configuration wins and Agent-bound secrets are cleared; a Worker is paused only when all
+of its former assignments were paused. `agent_plugin_configs` and `agent_worker_access`
+are dropped.
 
 `shadow_model_selections` defaults to following the Agent's active Profile.
 Fixed mode references a validated revision owned by that Agent. Composite

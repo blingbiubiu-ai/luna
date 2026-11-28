@@ -17,7 +17,7 @@ beforeEach(async()=>{
  const config=RuntimeConfig.parse({runtimeId:"runtime",serviceId:"service",dataRoot:home,serviceToken:"s".repeat(43),adminToken:"a".repeat(43),homeWorkerId:"local"});
  scheduler=new RuntimeScheduler(db,config,new TokenAuthority(db),()=>allowed);
  gateway=new WorkerGateway(db,scheduler,(requested,digest)=>{lookups++;return available && requested.agentId===scope.agentId && requested.shadowId===scope.shadowId && digest===bundle.selection.digest ? bundle : undefined;}, () => {});
- const bound=await gateway.http(new Request("http://localhost/api/worker/bind",{method:"POST",body:JSON.stringify({code:gateway.createCode({ ownerUserId: "owner", agentId: scope.agentId }).code})}));
+ const bound=await gateway.http(new Request("http://localhost/api/worker/bind",{method:"POST",body:JSON.stringify({code:gateway.createCode({ accountId: "owner" }).code})}));
  ({token,workerId}=await bound.json() as {token:string;workerId:string});allowed=[workerId];
  scheduler.workers.heartbeat(workerId,{workerId,imageDigest:`sha256:${"a".repeat(64)}`,ready:true,capacity:2,occupied:0,capabilities:["shadow-scope-v2"]});
  scheduler.placements.route(scope,allowed);
@@ -47,7 +47,7 @@ test("wrong token, scope, generation, revoked approval and unknown snapshots fai
  gateway.action(workerId,"revoke");expect((await request()).status).toBe(401);
 });
 test("an authenticated different Worker cannot fetch the assigned Shadow",async()=>{
- const bound=await gateway.http(new Request("http://localhost/api/worker/bind",{method:"POST",body:JSON.stringify({code:gateway.createCode({ ownerUserId: "owner", agentId: scope.agentId }).code})}));
+ const bound=await gateway.http(new Request("http://localhost/api/worker/bind",{method:"POST",body:JSON.stringify({code:gateway.createCode({ accountId: "owner" }).code})}));
  const other=await bound.json() as {token:string;workerId:string};allowed.push(other.workerId);
  expect((await request(scope.agentId,scope.shadowId,"1",other.token)).status).toBe(409);expect(lookups).toBe(0);
 });

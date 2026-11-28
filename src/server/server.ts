@@ -6,6 +6,8 @@ import type {AgentLifecycleJob} from "@/agents/agent-lifecycle-store";
 import { getKernel } from "@/server/routes/kernel";
 import {ModelProviderService} from "@/model-providers/service";
 import {createModelProviderRoutes,createModelProviderCallbackRoutes} from "./routes/model-providers";
+import { createAccountWorkerRoutes } from "./routes/account-workers";
+import { createAccountPluginRoutes } from "./routes/account-plugins";
 import type { WorkerSocketData, WorkerStreamSocketData } from "@/runtime/worker-gateway";
 import type { ContainerConsoleSocketData } from "./container-console";
 import { CONTAINER_STREAM_PATH } from "@luna/runner-protocol";
@@ -215,8 +217,11 @@ function createApp(
       .route("/api/channel-config", db === undefined ? new Hono() : createChannelConfigRoutes({db}))
       .route("/api/agent", agentRoutes)
       .route("/api/accounts", db === undefined ? new Hono() : createAccountRoutes(db))
+      .route("/api/account", db === undefined ? new Hono() : new Hono()
+        .route("/", createAccountWorkerRoutes(db))
+        .route("/", pluginRegistry ? createAccountPluginRoutes(db, pluginRegistry, modelProviders) : new Hono()))
       .route("/api/platform-settings", db === undefined ? new Hono() : createPlatformSettingsRoutes(db))
-      .route("/api/agents",db === undefined ? new Hono() : createPlatformAgentRoutes(db,pluginRegistry,resumeChannels,modelProviders))
+      .route("/api/agents",db === undefined ? new Hono() : createPlatformAgentRoutes(db,resumeChannels))
       .route("/api/lineages", db === undefined ? new Hono() : createLineageInvitePublicRoutes(db))
       .route("/",modelProviders ? createModelProviderCallbackRoutes(modelProviders) : new Hono())
       .route("/api/model-providers",modelProviders ? createModelProviderRoutes(modelProviders) : new Hono())

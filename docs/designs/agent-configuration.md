@@ -16,10 +16,12 @@ are not copied into the Profile form. A manual gateway option remains available 
 Agent configuration is Dashboard-managed runtime state. `config.yaml` does not
 contain an Agent type or model. A new Luna installation starts normally. Each Agent reports `setup_required` until its owner creates, tests, and activates a Profile. Runtime status reports service/channel health without a global Agent model.
 
-The Model Configuration page lists the signed-in user's owned Agents. The link
-from My Agents selects the current Agent. Profile reads, mutations and
-connection tests include its `agentId`, and the Service checks ownership.
-Switching Agents clears the open editor and uses a separate query cache.
+Profiles form a library owned by an account: every Agent of that account can
+activate any of its revisions, and Shadows can fix one. The Model Configuration
+page is still opened from an Agent's settings; it shows the account library and
+sets that Agent's active revision. It moves to an account-level page once Worker
+plugin model accounts stop being per Agent (see
+`docs/plans/2026-11-28-account-resources-and-service-model-providers.md`).
 
 The supported Agent types are `claude` and `codex`. Their
 descriptors provide known environment fields and allowed custom prefixes. The
@@ -47,9 +49,12 @@ may contain provider-specific behavior and require review before migration.
 
 ## Persistence And Secrets
 
-`agent_profiles` owns stable names and Agent types. Each edit creates an
-immutable `agent_profile_revisions` row (including `execution_driver`, defaulting to `stdio`). `active_agent_config` has one pointer per `agent_id` to a validated revision; activation does not rewrite runner contexts
-or scan the database.
+`agent_profiles` owns stable names and Agent types; `account_id` names the owning
+account. Each edit creates an
+immutable `agent_profile_revisions` row (including `execution_driver`, defaulting to `stdio`). `active_agent_config` has one pointer per `agent_id` to a validated revision of the Agent owner's library; activation does not rewrite runner contexts
+or scan the database. Triggers reject an active pointer or Shadow selection that
+names another account's profile, and `runner_invocation_config_scope` checks the
+same owner relation for invocation configuration.
 
 Secrets are stored separately in `agent_profile_secrets` with AES-256-GCM.
 Luna reads the 32-byte base64 master key from
@@ -63,7 +68,7 @@ to create or resolve secret-bearing revisions.
 
 ## Validation And Activation
 
-An Agent owner manages Profiles through the Agent-scoped configuration API. The existing `/settings/agents` client still needs Agent selection. A revision must pass
+An account manages its Profiles through the configuration API; status and activation name one of its Agents. A revision must pass
 the connection test before activation. The test launches a one-shot
 `luna-runner:latest` container with a 60-second timeout and runs
 `job-main.js` (mounting the local Executor runtime bundle read-only when testing `executionDriver: "pty"`) with the selected Agent type, execution driver, model, and revision
@@ -138,13 +143,13 @@ replacements are submitted; duplicate names and blank replacement values are
 rejected. Existing plaintext values are never fetched by the dashboard.
 
 
-## Agent-owned Profile storage and management API
+## Account-owned Profile storage and management API
 
-`agent_profiles.agent_id` is mandatory and immutable. Profile names are unique within `(agent_id, agent_type, name)`. AgentProfileStore requires an explicit Agent at construction and filters list/get/revision mutation/validation/deletion by that ownership. Revisions and encrypted secrets retain their profile binding; the store cannot validate or delete another Agent's revision/profile by ID. Public Profile views include agentId and expose only configured-secret metadata.
+`agent_profiles.account_id` is mandatory and immutable. Profile names are unique within `(account_id, agent_type, name)`. AgentProfileStore is constructed for one account and filters list/get/revision mutation/validation/deletion by it. Revisions and encrypted secrets retain their profile binding, which does not include an Agent; the store cannot validate or delete another account's revision/profile by ID. Public Profile views include `accountId` and expose only configured-secret metadata. Deleting a profile is refused while any Agent points at it, any live Shadow fixes it, or an unsettled invocation uses it.
 
-The existing `/api/agent-config` routes now require an explicit `agentId` query parameter and an authenticated Dashboard user who owns that Agent. A platform administrator does not receive implicit access to other owners' configurations. Revision test/activation resolves ownership before any secret-bearing snapshot or connection executor is called. After asynchronous connection testing, ownership is checked again before recording validation. Missing scope is rejected, with no default Agent.
+`/api/agent-config` acts on the signed-in Dashboard account. Library routes (types, profiles, revisions, connection tests, deletion) need no Agent. `status` and `activate` require an `agentId` query parameter naming an Agent the account owns; an `agentId` for another owner's Agent is rejected even on library routes. A platform administrator does not receive implicit access to other accounts' configurations. Connection tests resolve the revision from the account library before any secret-bearing snapshot or connection executor is called.
 
-All configuration requests require explicit Agent scope. Runtime overview reports service health rather than a global model.
+Worker plugin model sources still pin a per-Agent Worker account, so validating or testing a revision with such a source also requires `agentId` until those accounts move to the model gateway. Runtime overview reports service health rather than a global model.
 
 Dashboard memory pages list Agent-scoped memory entries with their origin and
 revision history ([Agent memory](agent-memory.md)). A Shadow's persona is edited

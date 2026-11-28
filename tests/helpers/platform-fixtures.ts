@@ -128,7 +128,7 @@ export function fixtureNamedSession(db: DrizzleDB, id: string, actor = "user") {
 export function fixtureExecutionReference(db:DrizzleDB, contextId="context") {
  const context=db.select().from(runnerContexts).where(eq(runnerContexts.id,contextId)).get();
  if(!context || !["codex","claude"].includes(context.runner_type)) throw new Error("Fixture requires a real owned production-type context");
- const store=new AgentProfileStore(db,undefined,context.agent_id);
+ const store=new AgentProfileStore(db,undefined,new AgentStore(db).get(context.agent_id).ownerAccountId);
  const profile=store.listProfiles().find(p=>p.name===`transport-${context.runner_type}`) ?? store.createProfile({
   name:`transport-${context.runner_type}`,agentType:context.runner_type as "codex"|"claude",model:"fixture-model",env:{},secrets:{}});
  store.recordValidation(profile.latestRevision.id,{success:true,message:"fixture"});

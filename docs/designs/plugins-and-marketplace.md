@@ -8,7 +8,7 @@ invocation. See [Worker Model Providers](worker-model-providers.md) for release 
 processes, credential import and execution authorization. Operation runtimes retain their existing location.
 
 Model providers can contribute an optional OAuth login label and adapter login methods. Dashboard
-links installed providers to Agent-scoped model configuration, where browser authorization binds
+links installed providers to the model configuration page, where browser authorization binds
 an account to the selected Worker using the existing encrypted account import. Provider Profiles
 reuse that binding and model catalog instead of requiring manual API settings.
 
@@ -185,15 +185,17 @@ provider-specific skill bundles in the external plugin repository.
 
 ## Platformization: Agent configuration and scoped execution
 
-The installation registry remains platform-owned, but an installed plugin is not automatically enabled for any Agent. AgentPluginStore owns `(agent_id, plugin_id)` activation, configuration and a compare-and-swap revision. The owner API is `/api/agents/:agentId/plugins/:pluginId`; public responses contain configured secret key names only. AES-GCM associated data binds each secret to Agent/plugin/key and its encryption revision. Unchanged credentials retain their encrypted envelope, allowing disable/configuration edits without a decryption key. There is no fallback to registry installation configuration or Service environment secrets during dispatch.
+The installation registry remains platform-owned, but an installed plugin is not automatically enabled for any account. AccountPluginStore owns `(account_id, plugin_id)` activation, configuration and a compare-and-swap revision in `account_plugin_configs`; the setting applies to every Agent the account owns, with no per-Agent override. The API is `/api/account/plugins/:pluginId` for the signed-in account; public responses contain configured secret key names only. AES-GCM associated data binds each secret to account/plugin/key and its encryption revision. Execution still names an Agent and Shadow; dispatch and resource publication use the Agent owner's configuration while the Agent is active. Unchanged credentials retain their encrypted envelope, allowing disable/configuration edits without a decryption key. There is no fallback to registry installation configuration or Service environment secrets during dispatch.
 
 A plugin must explicitly declare `agentScopeVersion: 2` after its code is audited for scoped configuration, credentials and host access. Legacy manifests remain installed/catalogued but cannot be enabled or dispatched for an Agent. Plugins that do not declare this contract cannot be enabled for an Agent.
 
-The Dashboard Plugins page lists loaded plugins for a selected Agent owned by the
-signed-in user. `GET /api/agents/:agentId/plugins` returns the loaded version,
-compatibility and Agent enablement. The editor saves ordinary configuration and
-write-only secret changes against the revision it loaded. Agent and plugin
-selection determine the cache and draft lifetime. A stale revision requires an
+The Dashboard Plugins page, opened from an Agent, shows the signed-in account's
+plugin configuration and states that it applies to all of the account's Agents.
+`GET /api/account/plugins` returns the loaded version, compatibility and account
+enablement. The editor saves ordinary configuration and
+write-only secret changes against the revision it loaded. Plugin
+selection determines the cache and draft lifetime. Disabling a plugin also
+disables its Worker model accounts for each of the account's Agents. A stale revision requires an
 explicit reload. It lists installed plugins only. Installation and version changes
 live on the platform 插件管理 page outside any Agent, shown to and enforced for
 platform administrators. Personal CLI tokens select scope

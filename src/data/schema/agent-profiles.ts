@@ -1,11 +1,13 @@
 import {lunaAgents} from "./luna-agents";
-import { foreignKey, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import {accounts} from "./accounts";
+import { foreignKey, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
+/** Model profile library owned by an account; every Agent of that account can activate its revisions. */
 export const agentProfiles = sqliteTable(
   "agent_profiles",
   {
     id: text("id").primaryKey(),
-    agent_id: text("agent_id").notNull().references(() => lunaAgents.id),
+    account_id: text("account_id").notNull().references(() => accounts.id),
     name: text("name").notNull(),
     agent_type: text("agent_type").notNull(),
     deleted_at: integer("deleted_at"),
@@ -14,9 +16,9 @@ export const agentProfiles = sqliteTable(
     updated_at: integer("updated_at").notNull(),
   },
   (table) => [
-    uniqueIndex("agent_profiles_scope_id").on(table.agent_id, table.id),
+    index("agent_profiles_account_idx").on(table.account_id),
     uniqueIndex("agent_profiles_type_name_unique").on(
-      table.agent_id,
+      table.account_id,
       table.agent_type,
       table.name,
     ),
@@ -77,12 +79,11 @@ export const agentProfileSecrets = sqliteTable(
 export const activeAgentConfig = sqliteTable("active_agent_config", {
   agent_id: text("agent_id").primaryKey().references(() => lunaAgents.id),
   agent_type: text("agent_type").notNull(),
-  profile_id: text("profile_id").notNull(),
+  profile_id: text("profile_id").notNull().references(() => agentProfiles.id),
   revision_id: text("revision_id").notNull(),
   activation_sequence: integer("activation_sequence").notNull(),
   activated_by_account_id: text("activated_by_account_id"),
   activated_at: integer("activated_at").notNull(),
 }, (table) => [
-  foreignKey({columns:[table.agent_id,table.profile_id],foreignColumns:[agentProfiles.agent_id,agentProfiles.id]}),
   foreignKey({columns:[table.profile_id,table.revision_id],foreignColumns:[agentProfileRevisions.profile_id,agentProfileRevisions.id]}),
 ]);

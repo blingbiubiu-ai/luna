@@ -199,11 +199,12 @@ sudo -u luna env HOME=/var/lib/luna LUNA_WORKER_HOME=/var/lib/luna-worker \
   --runtime-config /var/lib/luna/runtime/runtime.json
 ```
 
-Then generate a code on the target Agent's Workers page and execute bind again
-without `--local`, using the same Service origin. Local registration alone does
-not assign execution access to an Agent.
+Then generate a code on the Workers page (opened from any of your Agents) and
+execute bind again without `--local`, using the same Service origin. Local
+registration alone does not give any account execution access. A bound Worker
+serves every Agent of the account that issued the code.
 
-Remote Workers skip local registration and redeem the Agent's binding code:
+Remote Workers skip local registration and redeem the account's binding code:
 
 ```bash
 sudo -u luna env HOME=/var/lib/luna LUNA_WORKER_HOME=/var/lib/luna-worker \
@@ -304,7 +305,22 @@ Worker therefore updates them without a new image: an idle container whose
 Executor is older restarts at its next Job, keeping its system disk. Rebuild
 the Runner image only for system software and container scripts.
 
-Restore any Agent Worker admission settings paused for the update. To switch a
+### Upgrading to account-level resources (migration 0015)
+
+This release moves model profiles, plugin configuration and Worker bindings from
+Agents to their owner accounts. Service and every Worker must be upgraded
+together: the Worker's rebind reply no longer carries an Agent ID.
+
+1. Drain, stop Service and Workers, and back up the Service database as above.
+2. Before upgrading, list plugin secrets that will be cleared (they were bound to
+   an Agent and cannot be moved without re-entry):
+   `sqlite3 /var/lib/luna/data/luna.db "SELECT agent_id, plugin_id, secrets_json <> '{}' FROM agent_plugin_configs"`.
+3. Start the new Service once; migration `0015_account_resources` runs at startup.
+   Profile names repeated across one account's Agents get the Agent name appended.
+4. Owners re-enter any cleared plugin secrets from the Plugins page.
+5. Pending Worker binding codes from before the upgrade are discarded; issue new ones.
+
+Restore any account Worker admission settings paused for the update. To switch a
 Worker image, drain and stop it, back up its data, resolve the new digest with
 `docker image inspect`, update `worker.json.imageDigest` with owner-only
 permissions, restart and verify. Init and bind do not replace an existing image.

@@ -1,6 +1,6 @@
 import { AgentMemoryStore } from "@/agents/agent-memory-store";
 import {InvocationResources} from "@/runners/invocation-resources";
-import {AgentWorkerAccessStore} from "@/agents/agent-worker-access-store";
+import {AccountWorkerStore} from "@/agents/account-worker-store";
 import {ShadowWorkerRoutingStore} from "@/agents/shadow-worker-routing-store";
 import {AgentResourceBuilder} from "@/runners/agent-resource-builder";
 import {InvocationStore} from "@/runners/invocation-store";
@@ -519,15 +519,15 @@ class Kernel {
 
   private async _prepareContainerRuntimeForStartup(): Promise<void> {
     const file = runtimeConfigFile(config.paths.home, config.sandbox);
-    const workerAccess=new AgentWorkerAccessStore(this._database.db);
+    const workerAccess=new AccountWorkerStore(this._database.db);
     this._executionRuntime = await Runtime.start(file, (scope, options)=>{
       new TaskScopeResolver(this._database.db).active(scope);
       return workerAccess.allowed(scope.agentId, options);
     },(scope,digest)=>new InvocationResources(this._database.db,config.paths.home).download(scope,digest),
     id=>new InvocationStore(this._database.db).canReleasePreparation(id),
-    ({ownerUserId,agentId},workerId)=>{
+    ({accountId},workerId)=>{
       try {
-        workerAccess.setOwned(ownerUserId,agentId,workerId,"active");
+        workerAccess.add(accountId,workerId);
       } catch (error) {
         if (error instanceof AgentError) throw new ExecutionError(error.status,error.code);
         throw error;

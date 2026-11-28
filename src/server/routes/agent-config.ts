@@ -22,13 +22,21 @@ export interface AgentConfigRouteOptions {
 }
 
 export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
-  const profiles = (c: Context) => new AgentProfileStore(options.db, options.cipher, (c as any).get("agentConfigAgentId") as string);
+  const actor = (c: Context) => (c as any).get("agentConfigActorId") as string;
+  const profiles = (c: Context) => new AgentProfileStore(options.db, options.cipher, actor(c));
+  /** Activation and status act on one owned Agent; the profile library itself is account-level. */
+  const agentOf = (c: Context) => {
+    const agentId = (c as any).get("agentConfigAgentId") as string | undefined;
+    if (!agentId) throw new AgentError("agent_scope_required", 400);
+    return agentId;
+  };
   const active = new ActiveAgentConfigService(options.db, options.cipher);
   const tester = new AgentProfileConnectionTester(options.connectionExecutor);
   const validate = async(c:Context, source:unknown, model:string) => {
     if(source == null)return;
     if(!options.modelProviders)throw new AgentError("worker_model_provider_unsupported",409);
-    await options.modelProviders.validateReference((c as any).get("agentConfigActorId"),profiles(c).agentId,source,model);
+    // Worker plugin accounts are still per Agent until they move to the model gateway.
+    await options.modelProviders.validateReference(actor(c),agentOf(c),source,model);
   };
 
   return new Hono()
@@ -36,9 +44,10 @@ export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
       const admin = requireDashboardOnly(c);
       if (isGuardResponse(admin)) return admin;
       const agentId = c.req.query("agentId");
-      if (!agentId) return c.json({status:"error",code:"agent_scope_required"},400);
-      new AgentStore(options.db).requireOwner(admin.account.id,agentId);
-      (c as any).set("agentConfigAgentId",agentId);
+      if (agentId) {
+        new AgentStore(options.db).requireOwner(admin.account.id,agentId);
+        (c as any).set("agentConfigAgentId",agentId);
+      }
       (c as any).set("agentConfigActorId", admin.account.id);
       await next();
     })
@@ -47,7 +56,7 @@ export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
       throw error;
     })
     .get("/status", (c) => {
-      const status = profiles(c).status();
+      const status = profiles(c).status(agentOf(c));
       if (status.status === "setup_required") return c.json(status);
       return c.json({
         status: "ready",
@@ -70,7 +79,7 @@ export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
         await validate(c,body.modelProvider,body.model as string);
         const profile = profiles(c).createProfile({
           ...body,
-          actorId: (c as any).get("agentConfigActorId") as string,
+          actorId: actor(c),
         } as never);
         return c.json({ profile }, 201);
       } catch (error) {
@@ -89,7 +98,7 @@ export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
         await validate(c,body.modelProvider === undefined ? profiles(c).getProfile(c.req.param("id"))?.latestRevision.modelProvider : body.modelProvider,body.model as string);
         const revision = profiles(c).createRevision(c.req.param("id"), {
           ...body,
-          actorId: (c as any).get("agentConfigActorId") as string,
+          actorId: actor(c),
         } as never);
         return c.json({ revision }, 201);
       } catch (error) {
@@ -100,12 +109,11 @@ export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
       try {
         const revisionId = c.req.param("id");
         if (!profiles(c).getRevision(revisionId)) return c.json({status:"error",code:"not_found"},404);
-        const snapshot = active.resolveRevisionSnapshot(profiles(c).agentId, revisionId);
+        const snapshot = active.resolveAccountRevision(actor(c), revisionId);
         const result = snapshot.modelProvider
-          ? await options.modelProviders!.test((c as any).get("agentConfigActorId"),profiles(c).agentId,snapshot.modelProvider,snapshot.model,snapshot.env,snapshot.executionDriver)
+          ? await options.modelProviders!.test(actor(c),agentOf(c),snapshot.modelProvider,snapshot.model,snapshot.env,snapshot.executionDriver)
           : await tester.testSnapshot(snapshot);
         await validate(c,snapshot.modelProvider,snapshot.model);
-        new AgentStore(options.db).requireOwner((c as any).get("agentConfigActorId"),(c as any).get("agentConfigAgentId"));
         const revision = profiles(c).recordValidation(revisionId, result);
         return c.json({ result, revision }, result.success ? 200 : 422);
       } catch (error) {
@@ -117,11 +125,7 @@ export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
         if (!profiles(c).getRevision(c.req.param("id"))) return c.json({status:"error",code:"not_found"},404);
         const revision=profiles(c).getRevision(c.req.param("id"))!;
         await validate(c,revision.modelProvider,revision.model);
-        const snapshot = active.activate(
-          profiles(c).agentId,
-          c.req.param("id"),
-          (c as any).get("agentConfigActorId") as string,
-        );
+        const snapshot = active.activate(agentOf(c), c.req.param("id"), actor(c));
         return c.json({ status: "ok", active: publicSnapshot(snapshot) });
       } catch (error) {
         return domainError(c, error);
@@ -129,10 +133,7 @@ export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
     })
     .delete("/profiles/:id", (c) => {
       try {
-        profiles(c).deleteProfile(
-          c.req.param("id"),
-          (c as any).get("agentConfigActorId") as string,
-        );
+        profiles(c).deleteProfile(c.req.param("id"), actor(c));
         return c.json({ status: "ok" });
       } catch (error) {
         return domainError(c, error);

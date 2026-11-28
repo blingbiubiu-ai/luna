@@ -14,6 +14,7 @@ import {setLunaHome} from "@/shared";
 import {ActiveAgentConfigService, AgentProfileStore, AgentSecretCipher} from "@/agent-config";
 import {createAgentConfigRoutes} from "@/server/routes/agent-config";
 import {fixtureScope} from "../helpers/platform-fixtures";
+import {AgentStore} from "@/agents/agent-store";
 let home: string, connection: DataConnection<typeof schema>, agentA: string, agentB: string;
 let one: AgentProfileStore, two: AgentProfileStore, cipher: AgentSecretCipher;
 const profileInput = {name:"Codex",agentType:"codex" as const,model:"gpt-5",env:{},secrets:{}};
@@ -21,13 +22,13 @@ beforeEach(() => {
  home=mkdtempSync(join(tmpdir(),"luna-model-scope-"));setLunaHome(home);connection=new DataConnection(schema);
  agentA=fixtureScope(connection.db,"alice").agentId;agentB=fixtureScope(connection.db,"bob").agentId;
  cipher=AgentSecretCipher.fromEnvironment({LUNA_AGENT_CONFIG_MASTER_KEY:Buffer.alloc(32,7).toString("base64")});
- one=new AgentProfileStore(connection.db,cipher,agentA);two=new AgentProfileStore(connection.db,cipher,agentB);
+ one=new AgentProfileStore(connection.db,cipher,"alice");two=new AgentProfileStore(connection.db,cipher,"bob");
 });
 afterEach(() => {connection.close();rmSync(home,{recursive:true,force:true});});
-test("profile names and CRUD are isolated by their owning Agent", () => {
+test("profile names and CRUD are isolated by their owning account", () => {
  const a=one.createProfile({...profileInput,secrets:{OPENAI_API_KEY:{set:"alice-secret"}}});
  const b=two.createProfile({...profileInput,secrets:{OPENAI_API_KEY:{set:"bob-secret"}}});
- expect(a.agentId).toBe(agentA);expect(b.agentId).toBe(agentB);
+ expect(a.accountId).toBe("alice");expect(b.accountId).toBe("bob");
  expect(one.listProfiles().map(row=>row.id)).toEqual([a.id]);
  expect(one.getProfile(b.id)).toBeUndefined();expect(one.getRevision(b.latestRevision.id)).toBeUndefined();
  expect(()=>one.createRevision(b.id,{model:"gpt-5",env:{},secrets:{}})).toThrow("not found");
@@ -36,20 +37,28 @@ test("profile names and CRUD are isolated by their owning Agent", () => {
  expect(two.getProfile(b.id)?.latestRevision.validationState).toBe("draft");
  expect(JSON.stringify(one.listProfiles())).not.toContain("alice-secret");
  expect(JSON.stringify(one.listProfiles())).not.toContain("bob-secret");
- expect(()=>connection.db.update(schema.agentProfiles).set({agent_id:agentA}).where(eq(schema.agentProfiles.id,b.id)).run()).toThrow("profile_scope_immutable");
+ expect(()=>connection.db.update(schema.agentProfiles).set({account_id:"alice"}).where(eq(schema.agentProfiles.id,b.id)).run()).toThrow("profile_scope_immutable");
 });
-test("configuration API requires explicit Agent ownership before reading or decrypting revisions", async () => {
+test("configuration API serves the signed-in account library and requires Agent ownership for activation", async () => {
  const foreign=two.createProfile({...profileInput,secrets:{OPENAI_API_KEY:{set:"foreign-secret"}}});
  let executions=0;
  const app=new Hono().use("*",async(c,next)=>{
   (c as any).set("dashboardAuthSession",{authenticated: true, account: {id:"alice",name:"Alice",provider:"test"}});
   (c as any).set("lunaRequestAuthKind","dashboard-cookie");await next();
  }).route("/config",createAgentConfigRoutes({db:connection.db,cipher,connectionExecutor:{execute:async()=>{executions++;return {success:true,output:"LUNA_AGENT_PROFILE_OK"};}}}));
- expect((await app.request("/config/profiles")).status).toBe(400);
+ const own=one.createProfile({...profileInput,name:"Own"});
+ const library=await app.request("/config/profiles");
+ expect(library.status).toBe(200);
+ expect((await library.json() as {profiles:{id:string}[]}).profiles.map(row=>row.id)).toEqual([own.id]);
+ expect((await app.request("/config/status")).status).toBe(400);
+ expect((await app.request(`/config/revisions/${own.latestRevision.id}/activate`,{method:"POST"})).status).toBe(400);
  expect((await app.request(`/config/profiles?agentId=${agentB}`)).status).toBe(403);
  expect((await app.request(`/config/profiles/${foreign.id}?agentId=${agentA}`)).status).toBe(404);
  for(const operation of ["test","activate"]) expect((await app.request(`/config/revisions/${foreign.latestRevision.id}/${operation}?agentId=${agentA}`,{method:"POST"})).status).toBe(404);
  expect(executions).toBe(0);
+ const tested=await app.request(`/config/revisions/${own.latestRevision.id}/test`,{method:"POST"});
+ expect(tested.status).toBe(200);
+ expect(executions).toBe(1);
  expect(connection.db.select().from(schema.activeAgentConfig).all()).toHaveLength(0);
 });
 
@@ -68,7 +77,7 @@ test("Agent activation isolates secrets, sequence and actual active revision", (
  expect(()=>active.resolveExecutionSnapshot(agentB)).toThrow("No Agent profile");
  active.activate(agentB,b.latestRevision.id,"bob");
  const draft=one.createRevision(a.id,{model:"gpt-next",env:{},secrets:{}});
- const status=one.status();
+ const status=one.status(agentA);
  expect(status.status).toBe("ready");
  if(status.status==="ready") {
   expect(status.revision.id).toBe(a.latestRevision.id);
@@ -120,4 +129,16 @@ test("Main resolves configuration using the persisted session and rejects a fore
  connection.db.update(schema.agentShadows).set({status:"disabled"}).where(eq(schema.agentShadows.id,inputs[0]!.runnerContext.shadow_id)).run();
  await expect(main.run(inputs[0]!)).rejects.toThrow("shadow_disabled");
  expect(calls).toHaveLength(2);
+});
+
+test("every Agent of an account activates revisions from the same library; other accounts cannot", () => {
+ const shared=one.createProfile({...profileInput,secrets:{OPENAI_API_KEY:{set:"alice-secret"}}});
+ one.recordValidation(shared.latestRevision.id,{success:true,message:"ok"});
+ const second=new AgentStore(connection.db).create("alice",{name:"Second"},"second-agent");
+ const active=new ActiveAgentConfigService(connection.db,cipher);
+ expect(active.activate(agentA,shared.latestRevision.id,"alice").profileId).toBe(shared.id);
+ const other=active.activate(second.id,shared.latestRevision.id,"alice");
+ expect(other.agentId).toBe(second.id);expect(other.env.OPENAI_API_KEY).toBe("alice-secret");
+ expect(()=>active.activate(agentB,shared.latestRevision.id,"bob")).toThrow("not found");
+ expect(()=>one.deleteProfile(shared.id)).toThrow("active Agent profile");
 });

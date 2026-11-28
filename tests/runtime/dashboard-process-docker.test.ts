@@ -1,4 +1,4 @@
-import { AgentWorkerAccessStore } from "@/agents/agent-worker-access-store";
+import { AccountWorkerStore } from "@/agents/account-worker-store";
 import { fixtureNamedSession, fixtureRunnerContext, fixtureScope } from "../helpers/platform-fixtures";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -188,21 +188,21 @@ emit({status:'success',result:'LUNA_NOTHING_TO_SEND'});
     await waitForWorker();
     expect(existsSync(historicalPath)).toBe(false);
     const cipher = AgentSecretCipher.fromEnvironment({ LUNA_AGENT_CONFIG_MASTER_KEY: masterKey });
-    const profiles = new AgentProfileStore(db, cipher, scope.agentId);
+    const profiles = new AgentProfileStore(db, cipher, ownerId);
     const profile = profiles.createProfile({
       name: "Dashboard fixture", agentType: "codex", model: "gpt-5",
       env: { OPENAI_BASE_URL: "http://127.0.0.1:9" }, secrets: { OPENAI_API_KEY: { set: "fixture-key" } },
     });
     profiles.recordValidation(profile.latestRevision.id, { success: true, message: "fixture" });
-    new ActiveAgentConfigService(db, cipher).activate(profiles.agentId, profile.latestRevision.id, ownerId);
+    new ActiveAgentConfigService(db, cipher).activate(scope.agentId, profile.latestRevision.id, ownerId);
     const login = await fetch(dashboard + "/api/auth/login", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: dashboardToken }),
     });
     expect(login.status).toBe(200);
     const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
-    const workerAccess = new AgentWorkerAccessStore(db);
+    const workerAccess = new AccountWorkerStore(db);
     // This fixture uses a locally provisioned Worker with seeded assignments.
-    workerAccess.setOwned(ownerId, scope.agentId, workerId, "active");
+    workerAccess.add(ownerId, workerId);
     const adminCommand = [process.execPath, join(import.meta.dir, "../../dist/luna-service.js"),
       "admin", "grant", "--home", root, "--user-id"];
     const missingUser = Bun.spawnSync([...adminCommand, "missing-user"], {stdout: "pipe", stderr: "pipe"});
@@ -212,8 +212,8 @@ emit({status:'success',result:'LUNA_NOTHING_TO_SEND'});
     const repeated = Bun.spawnSync([...adminCommand, ownerId], {stdout: "pipe", stderr: "pipe"});
     expect(repeated.stdout.toString()).toBe(grant.stdout.toString());
     const foreignAgent = new AgentStore(db).create(ownerId, {name: "Independent Agent"}, "independent-agent");
-    workerAccess.setOwned(ownerId, foreignAgent.id, workerId, "active");
-    const foreignProfiles = new AgentProfileStore(db, cipher, foreignAgent.id);
+    // The account's Worker serves this Agent too; its profile lives in the same account library.
+    const foreignProfiles = new AgentProfileStore(db, cipher, ownerId);
     const foreignProfile = foreignProfiles.createProfile({
       name: "Independent fixture", agentType: "codex", model: "gpt-5",
       env: {OPENAI_BASE_URL: "http://127.0.0.1:9"}, secrets: {OPENAI_API_KEY: {set: "independent-fixture-key"}},

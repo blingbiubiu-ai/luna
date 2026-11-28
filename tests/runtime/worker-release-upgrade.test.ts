@@ -9,8 +9,8 @@ import { DataConnection } from "@/data";
 import * as schema from "@/data/schema";
 import { setLunaHome } from "@/shared";
 import { fixtureScope } from "../helpers/platform-fixtures";
-import { AgentWorkerAccessStore } from "@/agents/agent-worker-access-store";
-import { createAgentWorkerAccessRoutes } from "@/server/routes/agent-worker-access";
+import { AccountWorkerStore } from "@/agents/account-worker-store";
+import { createAccountWorkerRoutes } from "@/server/routes/account-workers";
 import { openExecutionDatabase, writePrivateJson } from "@luna/execution-store";
 import { TokenAuthority } from "@luna/execution-transport";
 import { RuntimeConfig } from "@/runtime/config";
@@ -203,12 +203,12 @@ test("WorkerUpgradeManager upgrades image and managed worker binary with symlink
   }
 });
 
-test("POST /:agentId/workers/:workerId/upgrade enforces ownership and forwards upgrade RPC", async () => {
+test("POST /workers/:workerId/upgrade enforces account ownership and forwards upgrade RPC", async () => {
   const connection = new DataConnection(schema);
   const runtimeDb = openExecutionDatabase(":memory:");
   try {
-    const aliceScope = fixtureScope(connection.db, "alice");
-    const store = new AgentWorkerAccessStore(connection.db);
+    fixtureScope(connection.db, "alice");
+    const store = new AccountWorkerStore(connection.db);
     const config = RuntimeConfig.parse({
       runtimeId: "runtime", serviceId: "service", environmentId: "environment",
       dataRoot: home, homeWorkerId: "local",
@@ -216,7 +216,7 @@ test("POST /:agentId/workers/:workerId/upgrade enforces ownership and forwards u
     });
     const scheduler = new RuntimeScheduler(runtimeDb, config, new TokenAuthority(runtimeDb));
     const gateway = new WorkerGateway(runtimeDb, scheduler, undefined, (target, id) => {
-      store.setOwned(target.ownerUserId, target.agentId, id, "active");
+      store.add(target.accountId, id);
     });
 
     const app = (actor: string) => new Hono().use("*", async (c, next) => {
@@ -224,9 +224,9 @@ test("POST /:agentId/workers/:workerId/upgrade enforces ownership and forwards u
       (c as any).set("lunaRequestAuthKind", "dashboard-cookie");
       (c as any).set("lunaAuthorizationDb", connection.db);
       await next();
-    }).route("/", createAgentWorkerAccessRoutes(connection.db, () => gateway));
+    }).route("/", createAccountWorkerRoutes(connection.db, () => gateway));
 
-    const issued = await app("alice").request(`/${aliceScope.agentId}/workers/binding-code`, { method: "POST" });
+    const issued = await app("alice").request("/workers/binding-code", { method: "POST" });
     const { code } = await issued.json() as { code: string };
     const bound = await gateway.http(new Request("http://localhost/api/worker/bind", {
       method: "POST", body: JSON.stringify({ code }),
@@ -234,12 +234,12 @@ test("POST /:agentId/workers/:workerId/upgrade enforces ownership and forwards u
     const { workerId } = await bound.json() as { workerId: string };
 
     // Disconnected worker returns 503
-    const offlineRes = await app("alice").request(`/${aliceScope.agentId}/workers/${workerId}/upgrade`, { method: "POST" });
+    const offlineRes = await app("alice").request(`/workers/${workerId}/upgrade`, { method: "POST" });
     expect(offlineRes.status).toBe(503);
 
-    // Non-owner returns 403
-    const bobRes = await app("bob").request(`/${aliceScope.agentId}/workers/${workerId}/upgrade`, { method: "POST" });
-    expect(bobRes.status).toBe(403);
+    // Another account does not have this Worker
+    const bobRes = await app("bob").request(`/workers/${workerId}/upgrade`, { method: "POST" });
+    expect(bobRes.status).toBe(404);
 
     // Attach mock connected worker channel with worker-upgrade-v1 capability
     let calledPath = "";
@@ -262,7 +262,7 @@ test("POST /:agentId/workers/:workerId/upgrade enforces ownership and forwards u
     // Mark socket connected in gateway map via private property for unit test
     (gateway as any).sockets.set(workerId, {});
 
-    const okRes = await app("alice").request(`/${aliceScope.agentId}/workers/${workerId}/upgrade`, {
+    const okRes = await app("alice").request(`/workers/${workerId}/upgrade`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({}),

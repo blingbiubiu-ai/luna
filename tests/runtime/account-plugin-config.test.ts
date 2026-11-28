@@ -1,7 +1,7 @@
 import {SessionStore} from "@/sessions/session-store";
 import {createPluginRuntimeContext} from "@/plugins/runtime-context";
 import {AgentStore} from "@/agents/agent-store";
-import {createAgentPluginRoutes} from "@/server/routes/agent-plugins";
+import {createAccountPluginRoutes} from "@/server/routes/account-plugins";
 import {Hono} from "hono";
 import {afterEach,beforeEach,expect,test} from "bun:test";
 import {mkdtempSync,rmSync} from "node:fs";
@@ -12,7 +12,7 @@ import {DataConnection} from "@/data";
 import * as schema from "@/data/schema";
 import {setLunaHome} from "@/shared";
 import {AgentSecretCipher} from "@/agent-config/secret-cipher";
-import {AgentPluginStore} from "@/plugins/agent-plugin-store";
+import {AccountPluginStore} from "@/plugins/account-plugin-store";
 import {PluginRegistry} from "@/plugins/registry";
 import {OperationDispatcher} from "@/plugins/dispatcher";
 import {registerPluginOperations} from "@/operations/operation-registry";
@@ -21,7 +21,7 @@ import {fixtureScope, fixtureSessionOwnership} from "../helpers/platform-fixture
 import {ChannelDirectoryStore} from "@/channels/directory-store";
 import {feishuIdentityMetadata} from "@/identity/feishu-identity-scopes";
 import type {PluginManifest,PluginRuntimeContext} from "@/plugins/manifest";
-let home:string,connection:DataConnection<typeof schema>,registry:PluginRegistry,store:AgentPluginStore;
+let home:string,connection:DataConnection<typeof schema>,registry:PluginRegistry,store:AccountPluginStore;
 let a:ReturnType<typeof fixtureScope>,b:ReturnType<typeof fixtureScope>,seen:PluginRuntimeContext|undefined;
 const manifest:PluginManifest={id:"alpha",displayName:"Alpha",version:"1.0.0",source:"bundled",agentScopeVersion:2,
  requestedHostPermissions:[],operations:[{id:"alpha.echo",title:"Echo",description:"test",riskLevel:"low",artifactPolicy:"none",inputSchema:{type:"object"}}]};
@@ -30,37 +30,46 @@ beforeEach(()=>{
  a=fixtureScope(connection.db,"alice");b=fixtureScope(connection.db,"bob");registry=new PluginRegistry();
  registry.registerPlugin(manifest,()=>({invoke:async input=>{seen=input.runtimeContext;return {status:"success",summary:input.runtimeContext?.config,artifacts:[]};}}),{global:"must not use"});
  registerPluginOperations(connection.db,registry.listOperations(),["alpha"],registry);
- store=new AgentPluginStore(connection.db,registry,AgentSecretCipher.fromEnvironment({LUNA_AGENT_CONFIG_MASTER_KEY:Buffer.alloc(32,8).toString("base64")}));seen=undefined;
+ store=new AccountPluginStore(connection.db,registry,AgentSecretCipher.fromEnvironment({LUNA_AGENT_CONFIG_MASTER_KEY:Buffer.alloc(32,8).toString("base64")}));seen=undefined;
 });
 afterEach(()=>{connection.close();rmSync(home,{recursive:true,force:true});});
 
-test("Agent activation, configuration and secrets remain isolated with CAS and authenticated encryption binding",()=>{
- const first=store.put("alice",a.agentId,"alpha",{expectedRevision:null,enabled:true,config:{label:"Alice"},secrets:{TOKEN:"alice-secret"}});
- const second=store.put("bob",b.agentId,"alpha",{expectedRevision:null,enabled:false,config:{label:"Bob"},secrets:{TOKEN:"bob-secret"}});
+test("account activation, configuration and secrets remain isolated with CAS and authenticated encryption binding",()=>{
+ const first=store.put("alice","alpha",{expectedRevision:null,enabled:true,config:{label:"Alice"},secrets:{TOKEN:"alice-secret"}});
+ const second=store.put("bob","alpha",{expectedRevision:null,enabled:false,config:{label:"Bob"},secrets:{TOKEN:"bob-secret"}});
  expect(JSON.stringify(first)).not.toContain("alice-secret");expect(first.secretKeys).toEqual(["TOKEN"]);
  expect(store.secret(a.agentId,"alpha",first.revision!,"TOKEN")).toBe("alice-secret");
  expect(()=>store.secret(b.agentId,"alpha",second.revision!,"TOKEN")).toThrow("agent_plugin_disabled");
- expect(()=>store.get("bob",a.agentId,"alpha")).toThrow("agent_access_denied");
- expect(()=>store.put("alice",a.agentId,"alpha",{expectedRevision:null,enabled:true,config:{}})).toThrow("plugin_config_conflict");
- const next=store.put("alice",a.agentId,"alpha",{expectedRevision:first.revision,enabled:true,config:{label:"Updated"}});
+ expect(store.get("bob","alpha").config).toEqual({label:"Bob"});
+ expect(()=>store.put("alice","alpha",{expectedRevision:null,enabled:true,config:{}})).toThrow("plugin_config_conflict");
+ const next=store.put("alice","alpha",{expectedRevision:first.revision,enabled:true,config:{label:"Updated"}});
  expect(store.secret(a.agentId,"alpha",next.revision!,"TOKEN")).toBe("alice-secret");
  expect(()=>store.secret(a.agentId,"alpha",first.revision!,"TOKEN")).toThrow("plugin_config_changed");
- const rows=connection.db.select().from(schema.agentPluginConfigs).all();
- connection.db.update(schema.agentPluginConfigs).set({secrets:rows.find(row=>row.agentId===b.agentId)!.secrets}).where(eq(schema.agentPluginConfigs.agentId,a.agentId)).run();
+ const rows=connection.db.select().from(schema.accountPluginConfigs).all();
+ connection.db.update(schema.accountPluginConfigs).set({secrets:rows.find(row=>row.accountId==="bob")!.secrets}).where(eq(schema.accountPluginConfigs.accountId,"alice")).run();
  expect(()=>store.secret(a.agentId,"alpha",next.revision!,"TOKEN")).toThrow();
+});
+
+test("every Agent of an account uses the account's plugin configuration",()=>{
+ const saved=store.put("alice","alpha",{expectedRevision:null,enabled:true,config:{label:"Shared"},secrets:{TOKEN:"shared-secret"}});
+ const second=new AgentStore(connection.db).create("alice",{name:"Second"},"second-agent");
+ expect(store.secret(second.id,"alpha",saved.revision!,"TOKEN")).toBe("shared-secret");
+ expect(store.requireEnabled(second.id,"alpha").config).toEqual({label:"Shared"});
+ expect(store.enabledResources(second.id).map(row=>row.manifest.id)).toEqual(["alpha"]);
+ expect(store.enabledResources(b.agentId)).toEqual([]);
 });
 
 test("legacy plugins cannot be enabled and missing scope cannot reach runtime",async()=>{
  const {agentScopeVersion:_,...legacy}=manifest;
  registry.registerPlugin({...legacy,id:"legacy",operations:[]},()=>({invoke:async()=>({status:"success",summary:{},artifacts:[]})}),{});
- expect(()=>store.put("alice",a.agentId,"legacy",{expectedRevision:null,enabled:true,config:{}})).toThrow("plugin_scope_unsupported");
+ expect(()=>store.put("alice","legacy",{expectedRevision:null,enabled:true,config:{}})).toThrow("plugin_scope_unsupported");
  const result=await new OperationDispatcher({db:connection.db,registry}).invoke({operationId:"alpha.echo",input:{},subject:{userId:"alice",source:"cli"}});
  expect(result.status).toBe("error");expect(result).toHaveProperty("errorCode","agent_scope_required");expect(seen).toBeUndefined();
 });
 
-test("dispatcher selects only enabled Agent config and checks scoped grants and ownership",async()=>{
- store.put("alice",a.agentId,"alpha",{expectedRevision:null,enabled:true,config:{label:"Alice"}});
- store.put("bob",b.agentId,"alpha",{expectedRevision:null,enabled:true,config:{label:"Bob"}});
+test("dispatcher selects only the owner account config and checks scoped grants and ownership",async()=>{
+ store.put("alice","alpha",{expectedRevision:null,enabled:true,config:{label:"Alice"}});
+ store.put("bob","alpha",{expectedRevision:null,enabled:true,config:{label:"Bob"}});
  const dispatcher=new OperationDispatcher({db:connection.db,registry});
  const input={scope:a,operationId:"alpha.echo",input:{},subject:{userId:a.ownerUserId,source:"cli" as const}};
  expect(await dispatcher.invoke(input)).toHaveProperty("errorCode","operation_not_granted");
@@ -68,7 +77,7 @@ test("dispatcher selects only enabled Agent config and checks scoped grants and 
  expect(await dispatcher.invoke(input)).toHaveProperty("status","success");expect(seen?.config).toEqual({label:"Alice"});expect(seen?.scope).toEqual(a);
  // Alice's user belongs to Agent A only; it is not a user of Agent B.
  expect(await dispatcher.invoke({...input,scope:b})).toHaveProperty("errorCode","agent_access_denied");
- const current=store.get("alice",a.agentId,"alpha");store.put("alice",a.agentId,"alpha",{expectedRevision:current.revision,enabled:false,config:{}});
+ const current=store.get("alice","alpha");store.put("alice","alpha",{expectedRevision:current.revision,enabled:false,config:{}});
  expect(()=>seen?.secrets?.get("TOKEN")).toThrow("plugin_invocation_inactive");
  expect(await dispatcher.invoke(input)).toHaveProperty("errorCode","agent_plugin_disabled");
 });
@@ -79,7 +88,7 @@ test("the same Feishu user can invoke one business operation through both Shadow
  const agentStore = new AgentStore(db);
  const dispatcher = new OperationDispatcher({db, registry});
  const rules = new AuthorizationRuleStore(db, {kind: "agent", agentId: a.agentId});
- store.put("alice", a.agentId, "alpha", {expectedRevision: null, enabled: true, config: {label: "Shared Agent config"}});
+ store.put("alice", "alpha", {expectedRevision: null, enabled: true, config: {label: "Shared Agent config"}});
  const entries = ["bot-one", "bot-two"].map(channelId => {
   fixtureSessionOwnership(db, "feishu", channelId, "alice");
   const session = new SessionStore(db).resolveByChannelSurface({channelType: "feishu", channelId, groupId: "test-group"});
@@ -125,18 +134,18 @@ test("host execution has a scoped HOME, no inherited Service secrets, and rechec
  }finally{if(old===undefined)delete process.env.LUNA_PLUGIN_TEST_SECRET;else process.env.LUNA_PLUGIN_TEST_SECRET=old;}
 });
 
-test("Agent plugin management API requires owner and reports CAS conflicts without secret values",async()=>{
+test("account plugin management API acts on the signed-in account and reports CAS conflicts without secret values",async()=>{
+ store.put("bob","alpha",{expectedRevision:null,enabled:true,config:{label:"Bob"},secrets:{TOKEN:"bob-secret"}});
  const app=new Hono().use("*",async(c,next)=>{
   (c as any).set("dashboardAuthSession",{authenticated: true, account: {id:"alice",name:"Alice",provider:"test"}});
   (c as any).set("lunaRequestAuthKind","dashboard-cookie");await next();
- }).route("/agents",createAgentPluginRoutes(connection.db,registry));
- expect((await app.request(`/agents/${b.agentId}/plugins/alpha`)).status).toBe(403);
- expect((await app.request(`/agents/${b.agentId}/plugins`)).status).toBe(403);
- const listUrl = `/agents/${a.agentId}/plugins`;
+ }).route("/account",createAccountPluginRoutes(connection.db,registry));
+ expect(await (await app.request("/account/plugins/alpha")).json()).toMatchObject({revision:null,enabled:false,config:{}});
+ const listUrl = "/account/plugins";
  expect(await (await app.request(listUrl)).json()).toEqual({ plugins: [
   { id: "alpha", name: "Alpha", version: "1.0.0", supported: true, enabled: false },
  ] });
- const url=`/agents/${a.agentId}/plugins/alpha`;
+ const url="/account/plugins/alpha";
  const put=()=>app.request(url,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({expectedRevision:null,enabled:true,config:{label:"api"}})});
  const first=await put();expect(first.status).toBe(200);const body=await first.json() as {revision:string};
  expect(await (await app.request(listUrl)).json()).toMatchObject({ plugins: [{ id: "alpha", enabled: true }] });
@@ -145,11 +154,11 @@ test("Agent plugin management API requires owner and reports CAS conflicts witho
 
 
 test("owner can disable a plugin without decrypting retained credentials",()=>{
- const first=store.put("alice",a.agentId,"alpha",{expectedRevision:null,enabled:true,config:{},secrets:{TOKEN:"keep"}});
- const withoutKey=new AgentPluginStore(connection.db,registry,undefined);
- const disabled=withoutKey.put("alice",a.agentId,"alpha",{expectedRevision:first.revision,enabled:false,config:{}});
+ const first=store.put("alice","alpha",{expectedRevision:null,enabled:true,config:{},secrets:{TOKEN:"keep"}});
+ const withoutKey=new AccountPluginStore(connection.db,registry,undefined);
+ const disabled=withoutKey.put("alice","alpha",{expectedRevision:first.revision,enabled:false,config:{}});
  expect(disabled.enabled).toBe(false);expect(disabled.secretKeys).toEqual(["TOKEN"]);
- const enabled=store.put("alice",a.agentId,"alpha",{expectedRevision:disabled.revision,enabled:true,config:{}});
+ const enabled=store.put("alice","alpha",{expectedRevision:disabled.revision,enabled:true,config:{}});
  expect(store.secret(a.agentId,"alpha",enabled.revision!,"TOKEN")).toBe("keep");
 });
 

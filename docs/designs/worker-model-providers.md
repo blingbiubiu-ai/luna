@@ -7,9 +7,10 @@ loads the model adapter in a Bun child process. Core contains no provider-specif
 
 ## Installation and accounts
 
-Platform installation still uses immutable marketplace releases and Service restart. Agent enablement
-still uses `AgentPluginStore` ownership and revision checks. The authenticated Service management API
-under `/api/model-providers` requires an explicit Agent; owners choose an assigned, online Worker that
+Platform installation still uses immutable marketplace releases and Service restart. Enablement is
+account-level (`AccountPluginStore` ownership and revision checks); Worker accounts are still stored per
+Agent until they move to the model gateway. The authenticated Service management API
+under `/api/model-providers` requires an explicit Agent; owners choose one of their online Workers that
 advertises `worker-model-provider-v1`. Disabled, paused, unsupported or unauthorized bindings fail.
 
 Service transfers release assets and canonical checksums over the private Worker RPC. Worker verifies

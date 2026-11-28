@@ -726,7 +726,7 @@ describe("AgentProfileStore & ActiveAgentConfigService executionDriver persisten
         LUNA_AGENT_CONFIG_MASTER_KEY: randomBytes(32).toString("base64"),
       });
       const scope = fixtureScope(connection.db);
-      const store = new AgentProfileStore(connection.db, cipher, scope.agentId);
+      const store = new AgentProfileStore(connection.db, cipher, "fixture-owner");
       const active = new ActiveAgentConfigService(connection.db, cipher);
 
       const created = store.createProfile({

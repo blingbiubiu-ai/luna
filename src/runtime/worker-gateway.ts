@@ -10,7 +10,8 @@ import { CONTAINER_STREAM_TOKEN_HEADER, ContainerStreamEnd, Id, type ContainerSt
 import type { RuntimeScheduler } from "./scheduler";
 import { getWorkerReleaseManifest, readWorkerBundle, renderWorkerInstallScript } from "./worker-release";
 export type WorkerResourceSource=(scope:ResourceScope,digest:string)=>ScopedResourceBundle|undefined;
-export interface WorkerBindingTarget { ownerUserId: string; agentId: string }
+/** A binding code pairs a Worker with one account; all of its Agents can then use it. */
+export interface WorkerBindingTarget { accountId: string }
 export type AssignBoundWorker = (target: WorkerBindingTarget, workerId: string) => void;
 export interface WorkerSocketData { workerId: string; gateway: WorkerGateway; channel?: ReverseChannel; }
 export interface ContainerStreamHandlers { data(bytes: Uint8Array): void; close(reason: string): void; }
@@ -66,9 +67,11 @@ export class WorkerGateway {
   private streams = new Map<string, StreamState>();
   constructor(private db: SqlDatabase, readonly scheduler: RuntimeScheduler, private readonly resourceSource?:WorkerResourceSource, private readonly assignBoundWorker?: AssignBoundWorker) {
     db.exec("CREATE TABLE IF NOT EXISTS worker_bind_codes(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS worker_bindings(worker_id TEXT PRIMARY KEY,token_hash TEXT UNIQUE NOT NULL,revoked INTEGER NOT NULL DEFAULT 0)");
-    db.exec(`CREATE TABLE IF NOT EXISTS worker_bind_targets (
+    // Binding codes expire after ten minutes; the former per-Agent target table is discarded.
+    db.exec(`DROP TABLE IF EXISTS worker_bind_targets;
+      CREATE TABLE IF NOT EXISTS worker_bind_accounts (
       hash TEXT PRIMARY KEY REFERENCES worker_bind_codes(hash) ON DELETE CASCADE,
-      owner_user_id TEXT NOT NULL, agent_id TEXT NOT NULL);
+      account_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS worker_owners (
         worker_id TEXT PRIMARY KEY REFERENCES worker_bindings(worker_id), owner_user_id TEXT NOT NULL)`);
   }
@@ -78,7 +81,7 @@ export class WorkerGateway {
     transaction(this.db, () => {
       this.db.prepare("DELETE FROM worker_bind_codes WHERE expires<=?").run(Date.now());
       this.db.prepare("INSERT INTO worker_bind_codes VALUES (?,?)").run(hash, expiresAt);
-      this.db.prepare("INSERT INTO worker_bind_targets VALUES (?,?,?)").run(hash, target.ownerUserId, target.agentId);
+      this.db.prepare("INSERT INTO worker_bind_accounts VALUES (?,?)").run(hash, target.accountId);
     });
     return { code, expiresAt };
   }
@@ -135,7 +138,7 @@ export class WorkerGateway {
         const existingWorkerId = request.headers.has("authorization") ? this.authenticate(request) : undefined;
         const result = transaction(this.db, () => {
           const hash = digest(input.code);
-          const target = this.db.prepare("SELECT owner_user_id AS ownerUserId, agent_id AS agentId FROM worker_bind_targets WHERE hash=?")
+          const target = this.db.prepare("SELECT account_id AS accountId FROM worker_bind_accounts WHERE hash=?")
             .get(hash) as WorkerBindingTarget | undefined;
           const row = this.db.prepare("DELETE FROM worker_bind_codes WHERE hash=? AND expires>? RETURNING hash").get(hash, Date.now());
           if (!row || !target) throw new ExecutionError(401, "binding_code_invalid_or_expired");
@@ -144,16 +147,16 @@ export class WorkerGateway {
             const owner = this.owner(existingWorkerId);
             // The shared local Worker is authorized by Service's assignment policy;
             // its first binding owner does not exclude other platform administrators.
-            if (owner !== target.ownerUserId && !this.isLocal(existingWorkerId))
+            if (owner !== target.accountId && !this.isLocal(existingWorkerId))
               throw new ExecutionError(403, "worker_access_denied");
             if (owner === undefined) {
-              this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(existingWorkerId, target.ownerUserId);
+              this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(existingWorkerId, target.accountId);
             }
             this.assignBoundWorker(target, existingWorkerId);
-            return { workerId: existingWorkerId, agentId: target.agentId };
+            return { workerId: existingWorkerId };
           }
           const workerId = randomUUID(); const token = randomBytes(32).toString("base64url"); this.register(workerId, token);
-          this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(workerId, target.ownerUserId);
+          this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(workerId, target.accountId);
           this.assignBoundWorker(target, workerId);
           return { workerId, token, runtimeId: this.scheduler.config.runtimeId, projectId: this.scheduler.config.sharedProject?.projectId ?? "shared" };
         });

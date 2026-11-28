@@ -273,8 +273,8 @@ through the current Drizzle schema, so it does not depend on old code.
 |---|---|
 | Active Agents and their active Shadows (name, default Shadow) | Recreated through `AgentStore` for the given owner account; owner user and Shadow users are created as usual |
 | Feishu channel configs (`app_id`, App Secret, chat id, enabled) and their Shadow bot bindings | App Secret decrypted with the old key and saved through the channel config store, which re-encrypts it for the new id |
-| Model profiles: active revision per profile (model, env, secrets), the Agent's active profile, per-Shadow model selection | Secrets decrypted with the old key, saved through `AgentProfileStore` |
-| Plugin configurations and their secrets | Through `AgentPluginStore` |
+| Model profiles: active revision per profile (model, env, secrets), the Agent's active profile, per-Shadow model selection | Secrets decrypted with the old key, saved through `AgentProfileStore` into the owner account's library; a repeated profile name gets the source Agent name appended |
+| Plugin configurations and their secrets | Written to the owner account's `account_plugin_configs`; when several old Agents configured one plugin, the first imported one wins |
 
 Secrets are bound to their row ids (AES-GCM associated data), so they are
 never copied as ciphertext. The old master key comes from

@@ -12,7 +12,7 @@ import {createAgentConfigRoutes} from "../../src/server/routes/agent-config";
 import {ModelProviderService} from "../../src/model-providers/service";
 import {PluginRegistry} from "../../src/plugins/registry";
 import {ExecutionError} from "@luna/execution-store";
-import {AgentWorkerAccessStore} from "../../src/agents/agent-worker-access-store";
+import {AccountWorkerStore} from "../../src/agents/account-worker-store";
 import {WorkerModelLogins} from "../../apps/worker/src/model-providers/logins";
 import {fixtureModelRelease} from "../fixtures/worker-model-release";
 
@@ -20,7 +20,7 @@ const clean:(()=>void)[]=[];afterEach(()=>clean.splice(0).forEach(fn=>fn()));
 const reference={kind:"worker-plugin" as const,workerId:"worker",pluginId:"trae-provider",providerId:"trae-code-cn",accountId:"account",credentialRevision:"credential-v1",releaseSha256:"a".repeat(64)};
 function setup(){const home=mkdtempSync(join(tmpdir(),"luna-profile-model-"));mkdirSync(join(home,"data"));writeFileSync(join(home,"config.yaml"),"{}\n");setLunaHome(home);reloadConfig();const connection=new DataConnection(schema);const {agentId}=fixtureScope(connection.db,"owner");const cipher=AgentSecretCipher.fromEnvironment({LUNA_AGENT_CONFIG_MASTER_KEY:Buffer.alloc(32,1).toString("base64")});clean.push(()=>{connection.close();rmSync(home,{recursive:true,force:true});});return {connection,agentId,cipher};}
 test("Profile revisions retain source and source changes alter execution identity without ephemeral gateway keys",()=>{
- const {connection,agentId,cipher}=setup();const store=new AgentProfileStore(connection.db,cipher,agentId);
+ const {connection,agentId,cipher}=setup();const store=new AgentProfileStore(connection.db,cipher,"owner");
  const profile=store.createProfile({name:"TRAE",agentType:"codex",model:"fixture",modelProvider:reference});
  const revision=store.createRevision(profile.id,{model:"fixture"});expect(revision.modelProvider).toEqual(reference);
  const active=new ActiveAgentConfigService(connection.db,cipher);const first=active.resolveRevisionSnapshot(agentId,profile.latestRevision.id);
@@ -31,7 +31,7 @@ test("Profile revisions retain source and source changes alter execution identit
  expect(()=>store.createProfile({name:"invalid",agentType:"claude",model:"fixture",modelProvider:reference})).toThrow();
 });
 test("gateway-to-plugin revision explicitly clears the retained API key",()=>{
- const {connection,agentId,cipher}=setup();const store=new AgentProfileStore(connection.db,cipher,agentId);
+ const {connection,agentId,cipher}=setup();const store=new AgentProfileStore(connection.db,cipher,"owner");
  const p=store.createProfile({name:"gateway",agentType:"codex",model:"fixture",env:{CODEX_PROVIDER_MODE:"gateway",OPENAI_BASE_URL:"http://example.test/v1"},secrets:{OPENAI_API_KEY:{set:"old-gateway-secret"}}});
  expect(()=>store.createRevision(p.id,{model:"fixture",modelProvider:reference})).toThrow("cannot retain");
  const revision=store.createRevision(p.id,{model:"fixture",modelProvider:reference,secrets:{OPENAI_API_KEY:{clear:true}}});expect(revision.secrets).toEqual({});
@@ -52,7 +52,7 @@ test("model metadata and imports require the Agent owner and an authorized Worke
 });
 for(const callbackPath of [undefined,"/oauth/fixture/return","/authorize"]){
 test(`Service login uses ${callbackPath??"the default callback"}, binds account metadata, and rejects a different owner/path`,async()=>{
- const {connection,agentId}=setup();new AgentWorkerAccessStore(connection.db).setOwned("owner",agentId,"worker","active");
+ const {connection,agentId}=setup();new AccountWorkerStore(connection.db).add("owner", "worker");
  const release=fixtureModelRelease();const root=mkdtempSync(join(tmpdir(),"model-login-release-"));clean.push(()=>rmSync(root,{recursive:true,force:true}));
  for(const file of release.files)writeFileSync(join(root,file.path),Buffer.from(file.content,"base64"));writeFileSync(join(root,"checksums.json"),release.checksums);
  const manifest=JSON.parse(Buffer.from(release.files.find(f=>f.path==="manifest.json")!.content,"base64").toString());manifest.workerModelProviders[0].login={type:"oauth",label:"Sign in",...(callbackPath?{callbackPath}:{})};

@@ -221,9 +221,9 @@ Agent) warns that its Worker data — container, HOME (login state, git/ssh, bro
 files), installed software, resource snapshots and `/data` volume — is removed for good
 while history stays, and requires typing the name to confirm. A saved bot configuration can be selected once its prior binding has been removed or its Shadow has been deleted.
 
-At `/agent/<agentId>/settings/workers`, the Agent owner can create a pairing code for that Agent, and see assigned Workers. The Worker CLI redeems the code and the Service assigns the Worker to that Agent. To assign an existing private Worker to another Agent, get a new code from that Agent and run bind again on the same Worker. The owner can remove an assignment from that Agent.
+The Workers page (`/agent/<agentId>/settings/workers`) shows the signed-in account's Workers, which serve all of its Agents; the page says so. A pairing code binds a Worker to the account. Running bind again with another code of the same account keeps the Worker's identity. The owner can unbind a Worker, which removes it from every Agent of the account.
 
-The Agent owner can pause or resume an assigned Worker from the Agent’s Workers page. The action changes only this Agent’s assignment; other Agents using the same Worker keep admitting work.
+Pausing or resuming a Worker stops or reopens new placements for all of the account's Agents; accepted Jobs finish. The Plugins and Model Configuration pages are also opened from an Agent and show account-level data with the same note; they move to account-level pages once Worker plugin model accounts are no longer per Agent.
 
 
 Task timeline uses `/api/tasks/:id/timeline/page`, polling loaded pages and loading older records on demand. Tool status updates one row and public text can be inspected in full. See [Progress notifications](progress-notifications.md).

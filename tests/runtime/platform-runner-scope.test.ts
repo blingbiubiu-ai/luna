@@ -90,7 +90,7 @@ test("database rejects forged or rebound Runner context ownership", () => {
 
 
 test("invocation pins a secret-free revision across activation and rejects rebinding or deletion before settlement", () => {
- const profiles=new AgentProfileStore(connection.db,undefined,scope.agentId);
+ const profiles=new AgentProfileStore(connection.db,undefined,owner);
  const firstProfile=profiles.createProfile({name:"first",agentType:"codex",model:"model-first",env:{},secrets:{}});
  const secondProfile=profiles.createProfile({name:"second",agentType:"claude",model:"model-second",env:{},secrets:{}});
  for(const profile of [firstProfile,secondProfile]) profiles.recordValidation(profile.latestRevision.id,{success:true,message:"ok"});

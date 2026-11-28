@@ -93,16 +93,16 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
   });
   if(savedModelChoice && !modelChoices.some(choice=>choice.revisionId===savedModelChoice.revisionId))modelChoices.push(savedModelChoice);
   const modelChanged=modelChoice!==initialModelChoice;
-  const workersPath = `/agents/${agentPath}/workers`;
+  const workersPath = "/account/workers";
   const workers = useQuery({
     queryKey: [workersPath],
     queryFn: ({ signal }) => apiFetch<{
-      assignments: {workerId: string; status: string; paused: boolean}[];
+      assignments: {workerId: string; paused: boolean}[];
       workers: {workerId: string; local: boolean; connected: boolean; revoked: boolean; draining: boolean}[];
     }>(workersPath, {signal}),
     refetchInterval: 5000,
   });
-  const routingOptions = workers.data?.assignments.filter(row => row.status === "active").map(row => {
+  const routingOptions = workers.data?.assignments.map(row => {
     const worker = workers.data!.workers.find(item => item.workerId === row.workerId);
     return {workerId: row.workerId, label: `${worker?.local ? "同机 Worker · " : ""}${row.workerId} · ${row.paused || worker?.draining ? "暂停接单" : !worker?.connected || worker.revoked ? "离线" : "在线"}`};
   }) ?? [];

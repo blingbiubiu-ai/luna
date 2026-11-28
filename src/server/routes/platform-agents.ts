@@ -1,9 +1,5 @@
-import {createAgentWorkerAccessRoutes} from "./agent-worker-access";
 import {createAgentContainerRoutes} from "./agent-containers";
 import {createShadowRootAccessRoutes} from "./shadow-root-access";
-import {createAgentPluginRoutes} from "./agent-plugins";
-import type {PluginRegistry} from "@/plugins/registry";
-import type {ModelProviderService} from "@/model-providers/service";
 import { createAgentKnowledgeSourceRoutes } from "./agent-knowledge-source";
 import {createAgentMemoryRoutes} from "./agent-memories";
 import {createAgentLineageRoutes} from "./agent-lineages";
@@ -22,7 +18,7 @@ import { AuthorizationRuleStore } from "../policy/authorization-rule-store";
 import { AgentSettingsStore, messageDefaults } from "@/agents/agent-settings-store";
 import { PlatformSettingsStore } from "@/platform/platform-settings-store";
 import { ChatListeningStore } from "@/sessions/chat-listening-store";
-import { AgentWorkerAccessStore } from "@/agents/agent-worker-access-store";
+import { AccountWorkerStore } from "@/agents/account-worker-store";
 import { isGuardResponse, requireDashboardOnly } from "../auth/guards";
 import { getKernel } from "./kernel";
 
@@ -42,7 +38,7 @@ const grantInput = z.object({subjectType: z.enum(["user", "group"]), subjectId: 
   effect: z.enum(["allow", "deny"]), expiresAt: z.number().int().positive().optional()}).strict();
 
 /** Agent self-service routes. Existing deployments must pass the offline-conversion startup gate. */
-export function createPlatformAgentRoutes(db: DrizzleDB, registry?:PluginRegistry, resumeChannels?: (job: AgentLifecycleJob) => Promise<void>, modelProviders?:ModelProviderService) {
+export function createPlatformAgentRoutes(db: DrizzleDB, resumeChannels?: (job: AgentLifecycleJob) => Promise<void>) {
   const store = new AgentStore(db);
   const actor = (c: Context) => {
     const auth = requireDashboardOnly(c);
@@ -56,10 +52,8 @@ export function createPlatformAgentRoutes(db: DrizzleDB, registry?:PluginRegistr
     .route("/",createAgentLineageRoutes(db))
     .route("/",createAgentKnowledgeSourceRoutes(db))
     .route("/",createAccountLinkRoutes(db))
-    .route("/",createAgentWorkerAccessRoutes(db))
     .route("/",createAgentContainerRoutes(db))
     .route("/",createShadowRootAccessRoutes(db))
-    .route("/",registry ? createAgentPluginRoutes(db,registry,modelProviders) : new Hono())
     .use("*", async (c, next) => {
       const auth = requireDashboardOnly(c);
       if (isGuardResponse(auth)) return auth;
@@ -122,9 +116,7 @@ export function createPlatformAgentRoutes(db: DrizzleDB, registry?:PluginRegistr
           const gateway = getKernel().executionRuntime?.gateway;
           if (!gateway) return;
           const assigned = new Set(
-            new AgentWorkerAccessStore(db).list(accountId, agentId)
-              .filter(row => row.status === "active")
-              .map(row => row.workerId),
+            new AccountWorkerStore(db).list(accountId).map(row => row.workerId),
           );
           const idleTimeoutMs = saved.pty.idleTimeoutMinutes * 60_000;
           const online = gateway.list().filter(w => assigned.has(w.workerId) && w.connected && !w.revoked);

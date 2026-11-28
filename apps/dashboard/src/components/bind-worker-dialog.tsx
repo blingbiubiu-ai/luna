@@ -43,8 +43,8 @@ function resolveServiceOrigin(settings?: PlatformSettingsSnippet): { origin: str
   return { origin: fallback, fromPlatform: false };
 }
 
-export function BindWorkerDialog({ path, agentName, disabled }: {
-  path: string; agentName: string; disabled?: boolean;
+export function BindWorkerDialog({ path, disabled }: {
+  path: string; disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [variant, setVariant] = useState<Variant>("general");
@@ -118,7 +118,7 @@ export function BindWorkerDialog({ path, agentName, disabled }: {
     <DialogContent className="sm:max-w-xl">
       <DialogHeader>
         <DialogTitle>{title}</DialogTitle>
-        <DialogDescription>{`部署并绑定后自动分配给「${agentName}」。`}</DialogDescription>
+        <DialogDescription>部署并绑定到你的账号后，你所有的 Agent 都可以使用。</DialogDescription>
       </DialogHeader>
       {!activeCode ? <form className="space-y-4" onSubmit={event => {
         event.preventDefault();
@@ -194,7 +194,7 @@ export function BindWorkerDialog({ path, agentName, disabled }: {
               <code className="min-w-0 flex-1 break-all text-xs">{activeCode.code}</code>
               <Button size="sm" variant="outline" onClick={() => copy(activeCode.code, "绑定码")}>复制绑定码</Button>
             </div>
-            <p className="text-xs text-muted-foreground">已接入的 Worker 再次运行绑定命令即可分配给当前 Agent，无需重启。</p>
+            <p className="text-xs text-muted-foreground">已接入的 Worker 再次运行绑定命令即可，无需重启。</p>
           </div>
         </details>
 

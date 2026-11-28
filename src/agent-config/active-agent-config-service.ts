@@ -51,7 +51,7 @@ export class ActiveAgentConfigService {
 
   activate(agentId: string, revisionId: string, actorId: string): AgentExecutionSnapshot {
     return this.db.transaction(() => {
-      new AgentStore(this.db).requireOwner(actorId, agentId);
+      const agent = new AgentStore(this.db).requireOwner(actorId, agentId);
       const revision = this.db.select().from(agentProfileRevisions)
         .where(eq(agentProfileRevisions.id, revisionId)).get();
       if (revision === undefined) throw new Error(`Agent profile revision not found: ${revisionId}`);
@@ -60,7 +60,7 @@ export class ActiveAgentConfigService {
       }
       const profile = this.db.select().from(agentProfiles)
         .where(eq(agentProfiles.id, revision.profile_id)).get();
-      if (profile === undefined || profile.agent_id !== agentId || profile.deleted_at !== null) {
+      if (profile === undefined || profile.account_id !== agent.ownerAccountId || profile.deleted_at !== null) {
         throw new Error(`Agent profile not found: ${revision.profile_id}`);
       }
       agentTypeDescriptor(profile.agent_type);
@@ -128,12 +128,18 @@ export class ActiveAgentConfigService {
     revisionId: string,
     activationSequence = 0,
   ): AgentExecutionSnapshot {
-    if (new AgentStore(this.db).get(agentId).status === "deleted") throw new AgentError("agent_deleted",404);
+    const agent = new AgentStore(this.db).get(agentId);
+    if (agent.status === "deleted") throw new AgentError("agent_deleted",404);
+    return Object.freeze({ agentId, activationSequence, ...this.resolveAccountRevision(agent.ownerAccountId, revisionId) });
+  }
+
+  /** A revision of the account's profile library, independent of any Agent (connection tests). */
+  resolveAccountRevision(accountId: string, revisionId: string): Omit<AgentExecutionSnapshot, "agentId" | "activationSequence"> {
     const revision = this.db.select().from(agentProfileRevisions)
       .where(eq(agentProfileRevisions.id, revisionId)).get();
     const profile = revision === undefined ? undefined : this.db.select().from(agentProfiles)
       .where(eq(agentProfiles.id, revision.profile_id)).get();
-    if (revision === undefined || profile === undefined || profile.agent_id !== agentId || profile.deleted_at !== null ||
+    if (revision === undefined || profile === undefined || profile.account_id !== accountId || profile.deleted_at !== null ||
       !isAgentType(profile.agent_type)) {
       throw new AgentNotConfiguredError();
     }
@@ -174,12 +180,10 @@ export class ActiveAgentConfigService {
       secretRows.map((secret) => [secret.env_key, secret.credential_identity]),
     );
     const modelProvider = revision.model_provider_json ? ModelProviderReference.parse(JSON.parse(revision.model_provider_json)) : undefined;
-    return Object.freeze({
+    return {
       ...(modelProvider ? { modelProvider } : {}),
-      agentId,
       profileId: profile.id,
       revisionId: revision.id,
-      activationSequence,
       agentType,
       model: revision.model,
       executionDriver: isExecutionDriver(revision.execution_driver) ? revision.execution_driver : "stdio",
@@ -188,7 +192,7 @@ export class ActiveAgentConfigService {
       providerFingerprint: hash({ agentType, providerEnv, credentialIdentities, ...(modelProvider ? { modelProvider } : {}) }),
       modelFingerprint: hash({ model: revision.model, modelEnv }),
       configFingerprint: revision.config_fingerprint,
-    });
+    };
   }
 }
 

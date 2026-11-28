@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 
 import type { DrizzleDB } from "@/data";
-import { agentPluginConfigs, channelConfigs, lunaAgents } from "@/data/schema";
+import { accountPluginConfigs, channelConfigs, lunaAgents } from "@/data/schema";
 import { assertDatabaseBaseline } from "@/data/schema-baseline";
 import { resolveMigrationsFolder } from "@/data/data-connection";
 import { readOption } from "@luna/cli-support/options";
@@ -95,7 +95,8 @@ function importAll(old: Database, db: DrizzleDB, accountId: string, oldCipher: A
       channels++;
     }
 
-    const profiles = new AgentProfileStore(db, cipher, agent.id);
+    const profiles = new AgentProfileStore(db, cipher, accountId);
+    const takenNames = new Set(profiles.listProfiles().map(row => `${row.agentType}\0${row.name}`));
     const revisionIds = new Map<string, string>();
     const active = old.query("SELECT profile_id, revision_id FROM active_agent_config WHERE agent_id = ?").get(oldAgent.id) as { profile_id: string; revision_id: string } | null;
     const selections = old.query("SELECT shadow_id, mode, revision_id FROM shadow_model_selections WHERE agent_id = ?").all(oldAgent.id) as { shadow_id: string; mode: string; revision_id: string | null }[];
@@ -115,7 +116,10 @@ function importAll(old: Database, db: DrizzleDB, accountId: string, oldCipher: A
           env: JSON.parse(revision.env_json) as Record<string, string>, secrets, actorId: accountId };
         let created;
         if (newProfileId === undefined) {
-          const createdProfile = profiles.createProfile({ ...input, name: profile.name, agentType: profile.agent_type });
+          // Profiles of all imported Agents share the account library; a repeated name gets the Agent name.
+          const name = takenNames.has(`${profile.agent_type}\0${profile.name}`) ? `${profile.name}（${oldAgent.name}）` : profile.name;
+          const createdProfile = profiles.createProfile({ ...input, name, agentType: profile.agent_type });
+          takenNames.add(`${profile.agent_type}\0${name}`);
           newProfileId = createdProfile.id;
           created = createdProfile.latestRevision;
         } else {
@@ -143,11 +147,13 @@ function importAll(old: Database, db: DrizzleDB, accountId: string, oldCipher: A
       const oldSecrets = JSON.parse(plugin.secrets_json) as Record<string, EncryptedSecret & { revision: string }>;
       const secrets = Object.fromEntries(Object.entries(oldSecrets).map(([key, value]) => {
         const plaintext = oldCipher.decrypt({ ...value, profileId: `plugin:${oldAgent.id}:${plugin.plugin_id}`, revisionId: value.revision, key });
-        return [key, { ...cipher.encrypt({ profileId: `plugin:${agent.id}:${plugin.plugin_id}`, revisionId: revision, key, plaintext }), revision }];
+        return [key, { ...cipher.encrypt({ profileId: `plugin:${accountId}:${plugin.plugin_id}`, revisionId: revision, key, plaintext }), revision }];
       }));
-      db.insert(agentPluginConfigs).values({ agentId: agent.id, pluginId: plugin.plugin_id, revision, enabled: plugin.enabled === 1,
-        config: JSON.parse(plugin.config_json) as Record<string, unknown>, secrets, updatedByAccountId: accountId, updatedAt: Date.now() }).run();
-      plugins++;
+      // Plugin configuration is per account: the first imported Agent's configuration wins.
+      const inserted = db.insert(accountPluginConfigs).values({ accountId, pluginId: plugin.plugin_id, revision, enabled: plugin.enabled === 1,
+        config: JSON.parse(plugin.config_json) as Record<string, unknown>, secrets, updatedByAccountId: accountId, updatedAt: Date.now() })
+        .onConflictDoNothing().returning({ pluginId: accountPluginConfigs.pluginId }).get();
+      if (inserted) plugins++;
     }
     report.agents.push({ from: oldAgent.id, id: agent.id, name: oldAgent.name, shadows: shadowIds.size, channels, profiles: profileCount, plugins });
   }

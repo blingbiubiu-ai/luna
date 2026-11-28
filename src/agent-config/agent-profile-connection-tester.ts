@@ -33,7 +33,7 @@ export class AgentProfileConnectionTester {
   }
 
   async testSnapshot(
-    snapshot: Omit<AgentExecutionSnapshot, "executionDriver"> & { readonly executionDriver?: ExecutionDriver },
+    snapshot: Omit<AgentExecutionSnapshot, "executionDriver" | "agentId" | "activationSequence"> & { readonly executionDriver?: ExecutionDriver },
   ): Promise<{
     readonly success: boolean;
     readonly message: string;

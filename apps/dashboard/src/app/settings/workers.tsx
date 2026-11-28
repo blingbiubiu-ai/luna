@@ -46,7 +46,6 @@ interface Worker {
 
 interface Assignment {
   workerId: string;
-  status: "active" | "disabled";
   paused: boolean;
 }
 
@@ -80,7 +79,8 @@ function WorkersPage() {
 
 function AgentWorkers({ agent }: { agent: ReturnType<typeof useRouteAgent> }) {
   const client = useQueryClient();
-  const path = `/agents/${encodeURIComponent(agent.id)}/workers`;
+  // Workers belong to the signed-in account and serve all of its Agents.
+  const path = "/account/workers";
   const query = useQuery({
     queryKey: [path],
     queryFn: ({ signal }) => apiFetch<WorkerList>(path, { signal }),
@@ -97,10 +97,7 @@ function AgentWorkers({ agent }: { agent: ReturnType<typeof useRouteAgent> }) {
     staleTime: 30_000,
   });
   const assign = useMutation({
-    mutationFn: (workerId: string) => apiFetch(`${path}/${encodeURIComponent(workerId)}`, {
-      method: "PUT",
-      body: JSON.stringify({ status: "disabled" }),
-    }),
+    mutationFn: (workerId: string) => apiFetch(`${path}/${encodeURIComponent(workerId)}`, { method: "DELETE" }),
     onSuccess: () => client.invalidateQueries({ queryKey: [path] }),
   });
   const changeAdmission = useMutation({
@@ -110,7 +107,7 @@ function AgentWorkers({ agent }: { agent: ReturnType<typeof useRouteAgent> }) {
     ),
     onSuccess: () => client.invalidateQueries({ queryKey: [path] }),
   });
-  const assigned = query.data?.assignments.filter(row => row.status === "active") ?? [];
+  const assigned = query.data?.assignments ?? [];
   const canAssign = agent.status === "active";
   const latestWorkerVersion = releaseQuery.data?.worker.version ?? null;
 
@@ -213,10 +210,10 @@ function AgentWorkers({ agent }: { agent: ReturnType<typeof useRouteAgent> }) {
           </Button>}
           {canUnassign && <Button size="sm" variant="outline" disabled={assign.isPending}
             onClick={() => {
-              if (confirm("取消分配后，此 Agent 上已使用该 Worker 的分身将无法继续执行。确认取消分配？")) {
+              if (confirm("解绑后，你所有 Agent 中使用该 Worker 的分身都将无法继续执行。确认解绑？")) {
                 assign.mutate(workerId);
               }
-            }}>取消分配</Button>}
+            }}>解绑</Button>}
           {!showUpgradeButton && !canChangeAdmission && !canUnassign && "—"}
         </div>
       </TableCell>
@@ -228,21 +225,21 @@ function AgentWorkers({ agent }: { agent: ReturnType<typeof useRouteAgent> }) {
       <div>
         <h1 className="text-2xl font-semibold">Workers</h1>
         <p className="text-muted-foreground">
-          {agent.name} 的执行节点
+          我的执行节点，供你所有的 Agent 使用
           {latestWorkerVersion ? ` · 平台 Worker 版本 ${latestWorkerVersion}` : ""}
         </p>
       </div>
-      <BindWorkerDialog path={path} agentName={agent.name} disabled={!canAssign} />
+      <BindWorkerDialog path={path} disabled={!canAssign} />
     </div>
 
     {query.error && <p role="alert" className="text-destructive">无法加载 Worker。{query.error.message}</p>}
-    {assign.error && <p role="alert" className="text-destructive">无法更新分配。{assign.error.message}</p>}
+    {assign.error && <p role="alert" className="text-destructive">无法解绑 Worker。{assign.error.message}</p>}
     {changeAdmission.error && <p role="alert" className="text-destructive">无法更新接单状态。{changeAdmission.error.message}</p>}
     {query.isLoading && <p>正在加载…</p>}
     {query.data && <section className="space-y-3">
-      <h2 className="font-medium">已分配</h2>
+      <h2 className="font-medium">已绑定</h2>
       {assigned.length > 0 ? <div className="overflow-hidden rounded-lg border">
-        <Table aria-label="已分配的 Worker">
+        <Table aria-label="已绑定的 Worker">
           <TableHeader className="bg-muted/40">
             <TableRow>
               {["Worker", "连接", "执行环境", "接单", "负载", "项目", "最近心跳", "操作"].map(label =>
@@ -251,7 +248,7 @@ function AgentWorkers({ agent }: { agent: ReturnType<typeof useRouteAgent> }) {
           </TableHeader>
           <TableBody>{assigned.map(renderWorker)}</TableBody>
         </Table>
-      </div> : <p className="rounded-lg border p-4 text-sm text-muted-foreground">尚未分配 Worker。接入自己的 Worker 后即可为此 Agent 执行任务。</p>}
+      </div> : <p className="rounded-lg border p-4 text-sm text-muted-foreground">尚未绑定 Worker。接入自己的 Worker 后，你所有的 Agent 都可以用它执行任务。</p>}
     </section>}
   </main>;
 }

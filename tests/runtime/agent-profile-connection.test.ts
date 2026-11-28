@@ -54,10 +54,8 @@ describe("AgentProfileConnectionTester", () => {
     });
 
     const result = await tester.testSnapshot({
-      agentId: "connection-test-agent",
       profileId: "profile",
       revisionId: "revision",
-      activationSequence: 0,
       agentType: "codex",
       model: "gpt-5",
       resumeOnModelChange: true,
@@ -93,10 +91,8 @@ describe("AgentProfileConnectionTester", () => {
       }),
     });
     const result = await tester.testSnapshot({
-      agentId: "connection-test-agent",
       profileId: "p",
       revisionId: "r",
-      activationSequence: 0,
       agentType: "claude",
       model: "model",
       resumeOnModelChange: true,

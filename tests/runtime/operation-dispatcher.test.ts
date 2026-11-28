@@ -1,5 +1,5 @@
 import {fixtureOwnerUserId, fixtureScope} from "../helpers/platform-fixtures";
-import {AgentPluginStore} from "../../src/plugins/agent-plugin-store";
+import {AccountPluginStore} from "../../src/plugins/account-plugin-store";
 import { registerFixtureOperations } from "../helpers/operation-fixtures";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -276,7 +276,8 @@ function twoCapRegistry(
     () => ({ invoke }),
     {},
   );
-  new AgentPluginStore(database.db,registry).put("user_1",fixtureScope(database.db,"user_1").agentId,"alpha",{expectedRevision:null,enabled:true,config:{}});
+  fixtureScope(database.db,"user_1");
+  new AccountPluginStore(database.db,registry).put("user_1","alpha",{expectedRevision:null,enabled:true,config:{}});
   return registry;
 }
 
@@ -312,7 +313,8 @@ function alphaRegistry(
     () => ({ invoke }),
     pluginConfig,
   );
-  new AgentPluginStore(database.db,registry).put("user_1",fixtureScope(database.db,"user_1").agentId,"alpha",{expectedRevision:null,enabled:true,config:pluginConfig as Record<string,string|number|boolean|null>});
+  fixtureScope(database.db,"user_1");
+  new AccountPluginStore(database.db,registry).put("user_1","alpha",{expectedRevision:null,enabled:true,config:pluginConfig as Record<string,string|number|boolean|null>});
   return registry;
 }
 

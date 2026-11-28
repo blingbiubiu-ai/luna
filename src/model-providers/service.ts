@@ -5,18 +5,18 @@ import { ModelAccountSummary, ModelProviderReference, WORKER_MODEL_PROVIDER_CAPA
 import { ExecutionError } from "@luna/execution-store";
 import type { DrizzleDB } from "@/data";
 import { AgentStore, AgentError } from "@/agents/agent-store";
-import { AgentWorkerAccessStore } from "@/agents/agent-worker-access-store";
-import { AgentPluginStore,agentPluginWrite } from "@/plugins/agent-plugin-store";
+import { AccountWorkerStore } from "@/agents/account-worker-store";
+import { AccountPluginStore,accountPluginWrite } from "@/plugins/account-plugin-store";
 import type { PluginRegistry } from "@/plugins/registry";
 import type { Runtime } from "@/runtime/runtime";
 
 export class ModelProviderService {
-  private readonly plugins: AgentPluginStore;
-  private readonly access: AgentWorkerAccessStore;
+  private readonly plugins: AccountPluginStore;
+  private readonly access: AccountWorkerStore;
   private logins=new Map<string,{actor:string;agentId:string;workerId:string;pluginId:string;providerId:string;configRevision:string;callbackPath:string;expiresAt:number}>();
   constructor(private db: DrizzleDB, private registry: PluginRegistry, private runtime: () => Runtime | undefined) {
-    this.plugins = new AgentPluginStore(db, registry);
-    this.access = new AgentWorkerAccessStore(db,()=>this.runtime()?.config?.homeWorkerId);
+    this.plugins = new AccountPluginStore(db, registry);
+    this.access = new AccountWorkerStore(db,()=>this.runtime()?.config?.homeWorkerId);
   }
   callbackPaths():string[]{
     return [...new Set(["/api/model-providers/login/callback",...this.registry.listPlugins().flatMap(plugin=>
@@ -24,7 +24,7 @@ export class ModelProviderService {
   }
   providers(actor: string, agentId: string) {
     new AgentStore(this.db).requireOwner(actor, agentId);
-    const enabled = new Map(this.plugins.list(actor, agentId).map(p => [p.id, p.enabled]));
+    const enabled = new Map(this.plugins.list(actor).map(p => [p.id, p.enabled]));
     return this.registry.listPlugins().flatMap(plugin => (plugin.manifest.workerModelProviders ?? []).map(provider => ({
       pluginId: plugin.manifest.id, providerId: provider.id, name: provider.displayName,
       enabled: enabled.get(plugin.manifest.id) ?? false,
@@ -33,7 +33,8 @@ export class ModelProviderService {
   }
   workers(actor: string, agentId: string) {
     const workers = this.runtime()?.gateway?.scheduler.workers.list() ?? [];
-    return this.access.list(actor, agentId).filter(row => row.status === "active")
+    new AgentStore(this.db).requireOwner(actor, agentId);
+    return this.access.list(actor)
       .map(row => { const worker = workers.find(w => w.workerId === row.workerId);
         return { workerId: row.workerId, supported: !!worker?.health?.capabilities?.includes(WORKER_MODEL_PROVIDER_CAPABILITY),
           ready: !!worker?.health?.ready && Date.now() - worker.lastSeen < 30000 && !worker.draining, paused: row.paused }; });
@@ -118,8 +119,8 @@ export class ModelProviderService {
     if(!provider?.login)throw new AgentError("model_login_unsupported",409);
     this.access.requireWorkerAccess(actor,input.workerId);
     if(!this.access.allowed(agentId).includes(input.workerId))throw new AgentError("agent_worker_access_denied",403);
-    const current=this.plugins.get(actor,agentId,input.pluginId);
-    if(!current.enabled)this.plugins.put(actor,agentId,input.pluginId,agentPluginWrite.parse({expectedRevision:current.revision,enabled:true,config:current.config,secrets:{}}));
+    const current=this.plugins.get(actor,input.pluginId);
+    if(!current.enabled)this.plugins.put(actor,input.pluginId,accountPluginWrite.parse({expectedRevision:current.revision,enabled:true,config:current.config,secrets:{}}));
     const context=this.context(actor,agentId,input.workerId,input.pluginId,input.providerId);await this.install(context);
     for(const [id,record] of this.logins){if(record.expiresAt<Date.now())this.logins.delete(id);}
     if(this.logins.size>=128)throw new ExecutionError(429,"model_login_busy");

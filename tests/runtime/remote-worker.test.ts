@@ -66,7 +66,7 @@ test("remote Worker binds once, downloads its scoped snapshot and renders its ow
   let manager: EnvironmentManager | undefined;
   let workerServerInstance: ReturnType<typeof workerServer> | undefined;
   try {
-    const code = gateway.createCode({ ownerUserId: "owner", agentId: scope.agentId }).code;
+    const code = gateway.createCode({ accountId: "owner" }).code;
     const bind = () => fetch(new URL("/api/worker/bind", server.url), { method: "POST", body: JSON.stringify({ code }) });
     const response = await bind(); expect(response.status).toBe(200);
     const bound = await response.json() as { workerId: string; token: string };

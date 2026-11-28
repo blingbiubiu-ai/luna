@@ -14,16 +14,17 @@ import { modelKey, useModelCatalog, WorkerModels } from "./worker-models";
 interface PluginChoice { id: string; name: string; version: string; supported: boolean; enabled: boolean }
 interface PluginConfig { revision: string | null; enabled: boolean; config: Record<string, unknown>; secretKeys: string[] }
 interface SecretChange { key: string; value: string | null }
-const pluginsKey = (agentId: string) => ["luna", "agent-plugins", agentId] as const;
+/** Plugin activation and configuration belong to the account; one cache serves every Agent page. */
+const pluginsKey = ["luna", "account-plugins"] as const;
 
 export function AgentPluginsPage() {
   const auth = useDashboardAuthSession(); const agent = useRouteAgent();
-  return <section className="mx-auto w-full max-w-7xl p-4 pb-8 md:p-7"><header className="mb-6 flex items-end justify-between"><div><p className="mb-1 text-[11px] text-muted-foreground">工作空间 / 插件</p><h1 className="text-2xl font-semibold tracking-tight">Agent 插件</h1></div></header>{auth.error ? <p role="alert" className="text-destructive">无法加载 Agent。</p> : auth.isLoading ? <p>正在加载…</p> : auth.data?.account?.id === agent.ownerAccountId && agent.status === "active" ? <AgentPlugins key={agent.id} agentId={agent.id} /> : <p className="text-sm text-muted-foreground">只有 Agent 所有者可以配置启用中的 Agent。</p>}</section>;
+  return <section className="mx-auto w-full max-w-7xl p-4 pb-8 md:p-7"><header className="mb-6 flex items-end justify-between"><div><p className="mb-1 text-[11px] text-muted-foreground">工作空间 / 插件</p><h1 className="text-2xl font-semibold tracking-tight">插件</h1><p className="mt-1 text-xs text-muted-foreground">插件的启用与配置属于你的账号，对你所有的 Agent 生效。</p></div></header>{auth.error ? <p role="alert" className="text-destructive">无法加载 Agent。</p> : auth.isLoading ? <p>正在加载…</p> : auth.data?.account?.id === agent.ownerAccountId && agent.status === "active" ? <AgentPlugins key={agent.id} agentId={agent.id} /> : <p className="text-sm text-muted-foreground">只有 Agent 所有者可以配置启用中的 Agent。</p>}</section>;
 }
 function AgentPlugins({ agentId }: { agentId: string }) {
   const search = useSyncExternalStore(appHistory.subscribe, () => appHistory.location.search, () => "");
   const params = new URLSearchParams(search); const [selectedId, setSelectedId] = useState("");
-  const path = `/agents/${encodeURIComponent(agentId)}/plugins`; const key = pluginsKey(agentId);
+  const path = "/account/plugins"; const key = pluginsKey;
   const list = useQuery({ queryKey: [...key, "list"], queryFn: ({ signal }) => apiFetch<{ plugins: PluginChoice[] }>(path, { signal }) });
   const catalog = useModelCatalog(agentId);
   if (list.isPending) return <p className="py-6 text-sm text-muted-foreground">正在加载插件…</p>;
@@ -35,12 +36,12 @@ function AgentPlugins({ agentId }: { agentId: string }) {
   return <div className="grid items-start gap-6 lg:grid-cols-[204px_minmax(0,1fr)]"><aside className="rounded-2xl border bg-[#fafbf8] p-2 dark:bg-card"><p className="px-3 py-3 text-[10px] font-medium tracking-wider text-muted-foreground">已安装插件 · {plugins.length}</p><div className="flex gap-1 overflow-x-auto lg:flex-col">{plugins.map(plugin => <button type="button" key={plugin.id} aria-pressed={selected.id === plugin.id} onClick={() => choose(plugin.id)} className={`flex min-w-40 items-center gap-2.5 rounded-xl px-3 py-3 text-left transition-colors lg:w-full ${selected.id === plugin.id ? "bg-[#e9eee1] dark:bg-accent" : "hover:bg-muted"}`}><Puzzle className="size-4 shrink-0 text-[#657752] dark:text-muted-foreground" /><div className="min-w-0 flex-1"><span className="block truncate text-xs font-medium">{plugin.name}</span><span className="mt-1 block text-[10px] text-muted-foreground">v{plugin.version}{!plugin.supported ? " · 待适配" : ""}</span></div><span className={`size-1.5 shrink-0 rounded-full ${plugin.enabled ? "bg-[#7b9568]" : "bg-muted-foreground/40"}`} /></button>)}</div><p className="mt-3 border-t px-3 py-3 text-xs leading-5 text-muted-foreground">这里控制插件在当前 Agent 中的使用。</p></aside><PluginDetail key={`${agentId}/${selected.id}`} agentId={agentId} plugin={selected} path={`${path}/${encodeURIComponent(selected.id)}`} hasModels={selected.supported && !!catalog.data?.providers.some(p => p.pluginId === selected.id)} /></div>;
 }
 function PluginDetail({ agentId, plugin, path, hasModels }: { agentId: string; plugin: PluginChoice; path: string; hasModels: boolean }) {
-  const client = useQueryClient(); const key = [...pluginsKey(agentId), "config", plugin.id];
+  const client = useQueryClient(); const key = [...pluginsKey, "config", plugin.id];
   const query = useQuery({ queryKey: key, queryFn: ({ signal }) => apiFetch<PluginConfig>(path, { signal }) });
   const [tab, setTab] = useState("overview"); const [busy, setBusy] = useState(false); const [dirty, setDirty] = useState(false); const [error, setError] = useState(""); const [notice, setNotice] = useState("");
   async function save(input: { expectedRevision: string | null; enabled: boolean; config: Record<string, unknown>; secrets: Record<string, string | null> }) {
     const result = await apiFetch<PluginConfig>(path, { method: "PUT", body: JSON.stringify(input) });
-    client.setQueryData(key, result); await Promise.all([client.invalidateQueries({ queryKey: [...pluginsKey(agentId), "list"] }), client.invalidateQueries({ queryKey: modelKey(agentId) })]); setNotice("配置已保存。"); return result;
+    client.setQueryData(key, result); await Promise.all([client.invalidateQueries({ queryKey: [...pluginsKey, "list"] }), client.invalidateQueries({ queryKey: modelKey(agentId) })]); setNotice("配置已保存。"); return result;
   }
   async function toggle(enabled: boolean) {
     if (!query.data || busy || dirty) return; setBusy(true); setError(""); setNotice("");

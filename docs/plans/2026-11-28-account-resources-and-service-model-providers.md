@@ -2,8 +2,8 @@
 
 日期：2026-11-28（Asia/Singapore）。基于 `main` 的 `0ec2c521`。
 
-状态：计划已整理，未开工。等托管容器计划
-（[2026-11-28-hosted-containers.md](2026-11-28-hosted-containers.md)）一并确认后开始。
+状态：阶段 A 实施中（分支 `worktree-account-resources`）。阶段 0 与托管容器计划
+（[2026-11-28-hosted-containers.md](2026-11-28-hosted-containers.md)）随后进行。
 
 本文包含两个连续的阶段：
 
@@ -73,7 +73,7 @@ Shadow 指定哪台 Worker、Shadow 的 root 开关、插件操作的授权规�
 
 ### 4.2 迁移（一次性，线下执行）
 
-新增 `src/data/drizzle/0014_account_resources.sql`，在停机状态下随新版本启动执行一次：
+新增 `src/data/drizzle/0015_account_resources.sql`，在停机状态下随新版本启动执行一次：
 
 1. 模型配置：`account_id` 取原 Agent 的所有者。同账号下类型和名称重复的，名称后追加
    「（原 Agent 名）」。
@@ -130,6 +130,11 @@ SQL 做不了的两件事：
   配置库里选。
 - Agent 下的插件页和 Worker 页移除。Shadow 的 Worker 路由和模型选择保持原位。
 - 平台管理员的「插件管理」（安装与版本）不变。
+
+实施时的调整（2026-11-28）：模型配置页和插件页都和按 Agent 存放的 Worker 模型账号
+（`worker-models.tsx`）耦合，提前挪到账号级菜单会在阶段 0 再挪一次。因此阶段 A 保留三个页面
+原来的位置，数据改为账号级，页面上标明“属于账号，对所有 Agent 生效”；阶段 0 去掉该耦合后，
+再统一挪到账号级菜单。
 
 ### 4.5 完成条件
 
