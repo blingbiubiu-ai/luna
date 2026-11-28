@@ -111,6 +111,22 @@
         "typescript": "^5.0.0",
       },
     },
+    "apps/model-gateway": {
+      "name": "@luna/model-gateway",
+      "version": "0.1.0",
+      "bin": {
+        "luna-model-gateway": "dist/luna-model-gateway.js",
+      },
+      "dependencies": {
+        "@luna/execution-store": "workspace:*",
+        "@luna/runner-protocol": "workspace:*",
+        "zod": "^4.4.3",
+      },
+      "devDependencies": {
+        "@types/bun": "latest",
+        "typescript": "^5.0.0",
+      },
+    },
     "apps/worker": {
       "name": "@luna/worker",
       "version": "0.1.0",
@@ -284,6 +300,7 @@
     "@luna/executor": ["@luna/executor@workspace:apps/executor"],
 
     "@luna/host-runtime": ["@luna/host-runtime@workspace:packages/host-runtime"],
+    "@luna/model-gateway": ["@luna/model-gateway@workspace:apps/model-gateway"],
 
     "@luna/plugin-contracts": ["@luna/plugin-contracts@workspace:packages/plugin-contracts"],
 

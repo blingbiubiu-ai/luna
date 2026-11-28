@@ -2,21 +2,22 @@ import { describe, expect, test } from "bun:test";
 import { buildProfileRevision, initialProfileExecutionDriver, type ProfileDraft } from "../src/app/settings/model-profile-input";
 import { accountReference, resolveModelHint, type AccountTarget, type ModelAccount, type ProviderSource } from "../src/app/plugins/worker-models";
 
-const target: AccountTarget = { agentId: "agent-a", pluginId: "plugin-a", providerId: "provider-a", workerId: "worker-a" };
-const account: ModelAccount = { ...target, accountId: "account-a", credentialRevision: "credential-a", releaseSha256: "release-a", name: "Account", state: "ready", expiresAt: null, models: [{ id: "model-a", name: "Model A" }] };
+const target: AccountTarget = { agentId: "agent-a", pluginId: "plugin-a", providerId: "provider-a", workerId: "gateway" };
+const account: ModelAccount = { ownerId: "owner-a", pluginId: target.pluginId, providerId: target.providerId, accountId: "account-a", credentialRevision: "credential-a", releaseSha256: "release-a", name: "Account", state: "ready", expiresAt: null, models: [{ id: "model-a", name: "Model A" }] };
 const reference = accountReference(target, account)!;
 const source: ProviderSource = { key: "source-a", target, account, reference, provider: { pluginId: target.pluginId, providerId: target.providerId, name: "Provider", enabled: true, loginLabel: null }, worker: { workerId: target.workerId, ready: true, supported: true, paused: false }, ready: true, loading: false, error: false };
 const draft: ProfileDraft = { agentType: "codex", model: "model-a", executionDriver: "stdio", resume: true, gateway: true, workerMode: false, source: null, envText: "OPENAI_BASE_URL=https://gateway.test/v1\nCODEX_CUSTOM=retained", replacements: {}, newSecrets: [], configuredKeys: ["OPENAI_API_KEY", "CODEX_CUSTOM_SECRET"] };
 
 describe("Provider selection ownership", () => {
-  test("refuses accounts from a different Agent, plugin or Provider", () => {
-    for (const key of ["agentId", "pluginId", "providerId"] as const) expect(accountReference(target, { ...account, [key]: "other" })).toBeNull();
+  test("refuses accounts from a different plugin or Provider and names no Worker", () => {
+    for (const key of ["pluginId", "providerId"] as const) expect(accountReference(target, { ...account, [key]: "other" })).toBeNull();
     expect(accountReference(target, account)).toEqual(reference);
+    expect(reference).toEqual({ kind: "gateway-plugin", pluginId: "plugin-a", providerId: "provider-a", accountId: "account-a", credentialRevision: "credential-a", releaseSha256: "release-a" });
   });
   test("deep links require the exact ready source and a catalog model", () => {
     const hint = { ...target, model: "model-a" };
     expect(resolveModelHint(target.agentId, hint, [source])?.reference).toEqual(reference);
-    for (const key of ["pluginId", "providerId", "workerId", "model"] as const) expect(resolveModelHint(target.agentId, { ...hint, [key]: "other" }, [source])).toBeNull();
+    for (const key of ["pluginId", "providerId", "model"] as const) expect(resolveModelHint(target.agentId, { ...hint, [key]: "other" }, [source])).toBeNull();
     expect(resolveModelHint("other-agent", hint, [source])).toBeNull();
     expect(resolveModelHint(target.agentId, hint, [{ ...source, ready: false }])).toBeNull();
     expect(resolveModelHint(target.agentId, hint, [{ ...source, account: { ...account, state: "expired" } }])).toBeNull();

@@ -99,7 +99,7 @@ function createApp(
   resumeChannels?: (job: AgentLifecycleJob) => Promise<void>,
   feishuFetch?: FeishuFetch,
 ) {
-  const modelProviders=db && pluginRegistry ? new ModelProviderService(db,pluginRegistry,()=>getKernel().executionRuntime) : undefined;
+  const modelProviders=db && pluginRegistry ? new ModelProviderService(db,pluginRegistry) : undefined;
   return (
     new Hono()
       // CORS & gzip compression middleware

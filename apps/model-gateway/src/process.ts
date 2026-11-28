@@ -37,8 +37,11 @@ console.log(JSON.stringify({port:server.port}));
 process.on("SIGTERM",()=>{server.stop(true);process.exit(0)});
 `;
 
+/** One plugin adapter child per login owner and release; it exits after idling and restarts on demand. */
 export class ModelProviderProcess {
   private child: ReturnType<typeof Bun.spawn> | undefined;
+  private active = 0;
+  private lastUsed = Date.now();
   private port: number | undefined;
   private starting: Promise<void> | undefined;
   private readonly token = randomBytes(32).toString("base64url");
@@ -83,12 +86,32 @@ export class ModelProviderProcess {
     })().finally(() => { this.starting = undefined; });
     return this.starting;
   }
+  /** `done` must be called once the caller has finished reading the response, so idling is measured from then. */
   async call(path: string, body: unknown, signal: AbortSignal): Promise<Response> {
     await this.start(); signal.throwIfAborted();
+    this.active++; this.lastUsed = Date.now();
     try {
-      return await fetch(`http://127.0.0.1:${this.port}${path}`, { method: "POST", redirect: "error",
+      const response = await fetch(`http://127.0.0.1:${this.port}${path}`, { method: "POST", redirect: "error",
         headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" }, body: JSON.stringify(body), signal });
-    } catch { signal.throwIfAborted(); throw new ExecutionError(502, "model_provider_unavailable"); }
+      if (!response.body) { this.release(); return response; }
+      const reader = response.body.getReader();
+      let released = false;
+      const finish = () => { if (!released) { released = true; this.release(); } };
+      return new Response(new ReadableStream<Uint8Array>({
+        pull: async output => {
+          try { const next = await reader.read(); if (next.done) { finish(); output.close(); } else output.enqueue(next.value); }
+          catch (error) { finish(); output.error(error); }
+        },
+        cancel: async () => { finish(); await reader.cancel().catch(() => {}); },
+      }), { status: response.status, headers: response.headers });
+    } catch { this.release(); signal.throwIfAborted(); throw new ExecutionError(502, "model_provider_unavailable"); }
+  }
+  private release(): void { this.active = Math.max(0, this.active - 1); this.lastUsed = Date.now(); }
+  /** Stops an idle child; adapter state such as upstream multi-turn caches is rebuilt on the next request. */
+  async reapIfIdle(idleMs: number): Promise<boolean> {
+    if (!this.child || this.active > 0 || Date.now() - this.lastUsed < idleMs) return false;
+    const child = this.child; this.child = undefined; this.port = undefined; child.kill(); await child.exited;
+    return true;
   }
   async close(): Promise<void> { this.closed = true; this.child?.kill(); if (this.child) await this.child.exited; this.port = undefined; }
 }

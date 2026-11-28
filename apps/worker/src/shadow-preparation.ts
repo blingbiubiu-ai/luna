@@ -17,8 +17,11 @@ export class ShadowPreparation {
  private readonly layouts:WorkerShadowLayouts;
  private readonly mounts:WorkerShadowMounts;
  private readonly busy=new Set<string>();
+ /** Addresses the context's containers use: Service, and the model gateway when this Worker configures one. */
+ private readonly env:Record<string,string>;
  constructor(private readonly db:SqlDatabase,home:string,private readonly workerId:string,
-  private readonly origin:string,token:string){
+  private readonly origin:string,token:string,modelGatewayUrl?:string){
+  this.env={LUNA_SERVICE_URL:origin,...(modelGatewayUrl ? {LUNA_MODEL_GATEWAY_URL:modelGatewayUrl.replace(/\/$/,"")} : {})};
   this.download=new WorkerResourceDownload(home,origin,token);
   this.layouts=new WorkerShadowLayouts(db,home);this.mounts=new WorkerShadowMounts(db,home);
   this.store=new ShadowPreparationStore(db);
@@ -37,7 +40,7 @@ export class ShadowPreparation {
    const plan=this.mounts.prepare(input.scope,input.resources),{cwd,containerCwd}=this.layouts.context(input.scope,input.contextId,input.runnerId);
    if(prior.state==="prepared" && prior.reply){
     const reply=WorkerPreparedContext.parse(JSON.parse(prior.reply));
-    return {...reply,env:{LUNA_SERVICE_URL:this.origin}};
+    return {...reply,env:{...this.env}};
    }
    for(const directory of ["workspace",".luna"]){
     const path=join(cwd,directory),info=lstatSync(path,{throwIfNoEntry:false});
@@ -58,7 +61,7 @@ export class ShadowPreparation {
    finally{rmSync(temp,{force:true});}
    const reply=WorkerPreparedContext.parse({protocolVersion:2,scope:input.scope,resources:input.resources,workerId:this.workerId,
     home:plan.layout.home,cwd:containerCwd,hostCwd:cwd,instructionFingerprint:rendered.instructionFingerprint,resourceRevision:input.resources.digest,
-    env:{LUNA_SERVICE_URL:this.origin}});
+    env:{...this.env}});
    this.store.complete(input.invocationId,reply);
    return reply;
   }finally{this.busy.delete(key);}

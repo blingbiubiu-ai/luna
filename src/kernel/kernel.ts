@@ -1,6 +1,7 @@
 import { AgentMemoryStore } from "@/agents/agent-memory-store";
 import {InvocationResources} from "@/runners/invocation-resources";
 import {AccountWorkerStore} from "@/agents/account-worker-store";
+import {ModelJobGrants} from "@/model-providers/job-grants";
 import {ShadowWorkerRoutingStore} from "@/agents/shadow-worker-routing-store";
 import {AgentResourceBuilder} from "@/runners/agent-resource-builder";
 import {InvocationStore} from "@/runners/invocation-store";
@@ -540,6 +541,10 @@ class Kernel {
     await transport.client.verify();
     await verifyRuntimeContexts(this._database.db, transport.client);
     transport.recoverCancellations();
+    // Keys of model Jobs that ended while Service was down; a stopped gateway is checked at its next use.
+    void new ModelJobGrants(this._database.db).reconcile()
+      .then(result => { if (result.revoked) this._logger.info({ revoked: result.revoked }, "revoked model keys of ended jobs"); })
+      .catch(error => this._logger.warn({ err: error }, "model gateway key reconciliation skipped"));
   }
 
   private async _recoverExplicitTaskRuns(): Promise<void> {

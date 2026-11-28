@@ -17,7 +17,7 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "bun build src/index.ts --outdir dist --target bun && bun run --cwd apps/cli build && cp apps/cli/dist/luna-client.js dist/luna-client.js && bun build src/cli/server-main.ts --outfile dist/luna-service.js --target bun && bun run --cwd apps/worker build && cp apps/worker/dist/luna-worker.js dist/luna-worker.js && bun run --cwd apps/dashboard build",
+    "build": "bun build src/index.ts --outdir dist --target bun && bun run --cwd apps/cli build && cp apps/cli/dist/luna-client.js dist/luna-client.js && bun build src/cli/server-main.ts --outfile dist/luna-service.js --target bun && bun run --cwd apps/worker build && cp apps/worker/dist/luna-worker.js dist/luna-worker.js && bun run --cwd apps/model-gateway build && cp apps/model-gateway/dist/luna-model-gateway.js dist/luna-model-gateway.js && bun run --cwd apps/dashboard build",
     "test": "bun test",
     "typecheck": "NODE_OPTIONS=--max-old-space-size=4096 ./node_modules/.bin/tsc --noEmit -p tsconfig.base.json && bun run --cwd apps/dashboard typecheck"
   },

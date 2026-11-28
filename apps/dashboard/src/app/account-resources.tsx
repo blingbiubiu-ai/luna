@@ -58,9 +58,8 @@ export function AccountModelsPage() {
   );
 }
 
-/** Plugin enablement and configuration of the account. Worker model logins are still kept per Agent. */
+/** Plugin enablement, configuration and model logins of the account, shared by all of its Agents. */
 export function AccountPluginsPage() {
-  const state = useAccountAgent("plugins");
   return (
     <section className="mx-auto w-full max-w-7xl p-4 pb-8 md:p-7">
       <header className="mb-6 flex flex-wrap items-end justify-between gap-3">
@@ -68,9 +67,8 @@ export function AccountPluginsPage() {
           <h1 className="text-2xl font-semibold tracking-tight">插件</h1>
           <p className="mt-1 text-xs text-muted-foreground">插件的启用与配置属于你的账号，对你所有的 Agent 生效。</p>
         </div>
-        <AgentPicker label="模型账号所属 Agent" state={state} />
       </header>
-      <AgentRequired state={state}>{agentId => <AgentPlugins key={agentId} agentId={agentId} />}</AgentRequired>
+      <AgentPlugins agentId="" />
     </section>
   );
 }

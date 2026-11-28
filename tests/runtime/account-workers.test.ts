@@ -17,8 +17,6 @@ import {WorkerGateway} from "@/runtime/worker-gateway";
 import {RuntimeConfig} from "@/runtime/config";
 import {RuntimeScheduler} from "@/runtime/scheduler";
 import {AuthorizationRuleStore} from "@/server/policy/authorization-rule-store";
-import {ModelProviderService} from "@/model-providers/service";
-import {PluginRegistry} from "@/plugins/registry";
 let home:string,connection:DataConnection<typeof schema>,store:AccountWorkerStore;
 let a:ReturnType<typeof fixtureScope>,b:ReturnType<typeof fixtureScope>;
 beforeEach(()=>{home=mkdtempSync(join(tmpdir(),"luna-account-workers-"));setLunaHome(home);connection=new DataConnection(schema);a=fixtureScope(connection.db,"alice");b=fixtureScope(connection.db,"bob");fixturePlatformAdmin(connection.db,"admin");store=new AccountWorkerStore(connection.db);});
@@ -175,9 +173,6 @@ test("only platform administrators can bind, see and use the shared local Worker
    expect(response.status).toBe(403);
    expect(await response.json()).toMatchObject({code:"local_worker_admin_required"});
   }
-  const providers=new ModelProviderService(connection.db,new PluginRegistry(),()=>({config,gateway}) as any);
-  expect(providers.workers("alice",a.agentId)).toEqual([]);
-  await expect(providers.account("alice",a.agentId,workerId,"unknown-plugin","unknown-provider")).rejects.toThrow("local_worker_admin_required");
   expect(store.allowed(b.agentId)).toEqual([workerId]);
  } finally {
   runtimeDb.close();

@@ -26,6 +26,7 @@ import { verifyRuntimeContexts } from "./runtime-context-preflight";
 import { RunnerOutputState, _containerProtocolError, _containerProtocolErrorCode, _runnerFailure, type RunnerOutputHooks } from "./runner-output";
 
 import { RuntimeDetachedError } from "./runtime-detach";
+import { ModelJobGrants } from "@/model-providers/job-grants";
 export { RuntimeDetachedError } from "./runtime-detach";
 /** Platform-wide execution timeout: Task runs use `taskTimeoutMs`, Main and Work turns use `containerTimeoutMs`. */
 export function jobTimeoutMs(db: DrizzleDB, invocation: { readonly runnerKind: string; readonly agentId?: string }): number {
@@ -126,7 +127,7 @@ export class RuntimeAgentTransport implements AgentAttemptTransport {
         runnerContextId: options.runnerContextId, scopeKey, runnerKind: invocation.runnerKind,
         ...(projectId ? { projectId } : {}),
         ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}), ...(invocation.taskId ? { taskId: invocation.taskId } : {}), ...(invocation.taskRunId ? { taskRunId: invocation.taskRunId } : {}),
-        input: { runnerType, ...(invocation.agentConfig?.modelProvider ? { modelProvider: invocation.agentConfig.modelProvider } : {}), ...(executionDriver && executionDriver !== "stdio" ? { executionDriver, ...(ptyIdleTimeoutMs !== undefined ? { ptyIdleTimeoutMs } : {}) } : {}), prompt: extractTextContent(message), ...(model ? { model } : {}), ...(options.runnerSessionId ? { sessionId: options.runnerSessionId } : {}) },
+        input: { runnerType, ...(executionDriver && executionDriver !== "stdio" ? { executionDriver, ...(ptyIdleTimeoutMs !== undefined ? { ptyIdleTimeoutMs } : {}) } : {}), prompt: extractTextContent(message), ...(model ? { model } : {}), ...(options.runnerSessionId ? { sessionId: options.runnerSessionId } : {}) },
         retryPolicy: { maxConsecutiveRetries: new PlatformSettingsStore(this.db).get().execution.maxTransientRetries, maxTotalRetries: 10, baseDelayMs: 2000, maxDelayMs: 30000 },
         credentialsRevision: 1, timeoutMs: jobTimeoutMs(this.db, invocation) });
       job = this.store.createJob(this.client.runtimeId, request);
@@ -157,7 +158,15 @@ export class RuntimeAgentTransport implements AgentAttemptTransport {
           initialCredentials = renewInvocationCredentials(this.db, invocationId, initialCredentials.env, secret);
         }
         this.requireInvocationScope(invocationId);
-        const credentials = this.store.credentials(id, { ...initialCredentials, ...(job.request.input.modelProvider ? { modelProvider: job.request.input.modelProvider } : {}) });
+        // A plugin model is reached through the model gateway with a key scoped to this Job.
+        const modelProvider = invocation.agentConfig?.modelProvider;
+        if (modelProvider) {
+          const modelEnv = await new ModelJobGrants(this.db).issue({ jobId: job.request.jobId, agentId: invocation.agentId,
+            runnerContextId: options.runnerContextId, reference: modelProvider, model: invocation.agentConfig!.model,
+            expiresAt: initialCredentials.expiresAt, prepared: this.client.preparedContext?.(options.runnerContextId) });
+          initialCredentials = { ...initialCredentials, env: { ...initialCredentials.env, ...modelEnv } };
+        }
+        const credentials = this.store.credentials(id, initialCredentials);
         await this.updateCredentials(id, credentials, invocationId);
       }
       let output = new RunnerOutputState(message.session_id, hooks);
@@ -182,6 +191,8 @@ export class RuntimeAgentTransport implements AgentAttemptTransport {
         } else if (execution.kind === "terminal") terminal = execution.data;
       }
       if (this.detached.signal.aborted) throw new RuntimeDetachedError();
+      // The Job ended; its model key goes with it. A detached Service keeps it for the still-running Job.
+      if (invocation.agentConfig?.modelProvider) await new ModelJobGrants(this.db).revoke(job.request.jobId);
       if (cancelError) throw cancelError;
       if (options.signal?.aborted) throw options.signal.reason ?? new Error("Job cancelled");
       this.requireInvocationScope(invocationId);

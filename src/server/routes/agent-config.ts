@@ -34,9 +34,8 @@ export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
   const tester = new AgentProfileConnectionTester(options.connectionExecutor);
   const validate = async(c:Context, source:unknown, model:string) => {
     if(source == null)return;
-    if(!options.modelProviders)throw new AgentError("worker_model_provider_unsupported",409);
-    // Worker plugin accounts are still per Agent until they move to the model gateway.
-    await options.modelProviders.validateReference(actor(c),agentOf(c),source,model);
+    if(!options.modelProviders)throw new AgentError("model_provider_unsupported",409);
+    await options.modelProviders.validateReference(actor(c),source,model);
   };
 
   return new Hono()
@@ -110,8 +109,10 @@ export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
         const revisionId = c.req.param("id");
         if (!profiles(c).getRevision(revisionId)) return c.json({status:"error",code:"not_found"},404);
         const snapshot = active.resolveAccountRevision(actor(c), revisionId);
+        // A plugin model is tested like any gateway model, with a short-lived gateway key.
         const result = snapshot.modelProvider
-          ? await options.modelProviders!.test(actor(c),agentOf(c),snapshot.modelProvider,snapshot.model,snapshot.env,snapshot.executionDriver)
+          ? await options.modelProviders!.test(actor(c),snapshot.modelProvider,snapshot.model,
+            env=>tester.testSnapshot({...snapshot,env:{...snapshot.env,...env}}))
           : await tester.testSnapshot(snapshot);
         await validate(c,snapshot.modelProvider,snapshot.model);
         const revision = profiles(c).recordValidation(revisionId, result);

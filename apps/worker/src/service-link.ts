@@ -1,4 +1,4 @@
-import {proxyExecutor} from "./model-providers/executor-proxy";
+import {proxyExecutor} from "./executor-proxy";
 import {ShadowPreparation} from "./shadow-preparation";
 import { statSync } from "node:fs";
 import { z } from "zod";
@@ -8,8 +8,6 @@ import { CONTAINER_STREAM_PATH, CONTAINER_STREAM_TOKEN_HEADER, Id } from "@luna/
 import { ContainerStreams } from "./container-streams";
 import type { EnvironmentManager } from "./environment-manager";
 import type { WorkerUpgradeManager } from "./upgrade";
-import type { WorkerModelProviderManager } from "./model-providers/manager";
-import { WORKER_MODEL_PROVIDER_CAPABILITY } from "@luna/runner-protocol";
 
 export class ServiceLink {
   private readonly shadowPreparation:ShadowPreparation;
@@ -23,12 +21,12 @@ export class ServiceLink {
   private healthCheck: Promise<void> | undefined;
   private requests = new Set<string>();
   readonly streams: ContainerStreams;
-  constructor(private manager: EnvironmentManager, private grants: TokenAuthority, readonly origin: string, private token: string, private upgrade?: WorkerUpgradeManager, private models?: WorkerModelProviderManager) {
+  constructor(private manager: EnvironmentManager, private grants: TokenAuthority, readonly origin: string, private token: string, private upgrade?: WorkerUpgradeManager) {
     this.streams = new ContainerStreams(manager, manager.driver.config, (streamId, token) => {
       const url = new URL(CONTAINER_STREAM_PATH + streamId, this.origin); url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       return new WebSocket(url, { headers: { authorization: `Bearer ${this.token}`, [CONTAINER_STREAM_TOKEN_HEADER]: token } });
     });
-    this.shadowPreparation=new ShadowPreparation(manager.store.db,manager.driver.config.dataRoot,manager.driver.config.workerId,origin,token);
+    this.shadowPreparation=new ShadowPreparation(manager.store.db,manager.driver.config.dataRoot,manager.driver.config.workerId,origin,token,manager.driver.config.modelGatewayUrl);
   }
   get ready(): boolean { return this.localChecked && !this.localError && this.socket?.readyState === WebSocket.OPEN && this.protocolReady; }
   start(): void {
@@ -71,11 +69,10 @@ export class ServiceLink {
       ...(upgradeStatus && upgradeStatus.state !== "idle" ? { upgrade: upgradeStatus } : {}),
       capacity: config.capacity,
       occupied: this.manager.store.list().reduce((n, e) => n + this.manager.store.active(e.id).length, 0), ready: this.ready,
-      capabilities:["shadow-scope-v2","container-streams-v1","scope-reconcile-v1","home-upload-v1","owner-workspace-v1",...(this.models ? [WORKER_MODEL_PROVIDER_CAPABILITY] : []),...(this.upgrade ? ["worker-upgrade-v1"] : [])],
+      capabilities:["shadow-scope-v2","container-streams-v1","scope-reconcile-v1","home-upload-v1","owner-workspace-v1",...(this.upgrade ? ["worker-upgrade-v1"] : [])],
       error: this.localError ?? this.error, projects: config.projects.map(p => p.projectId) } });
   }
   events(jobId: string, instanceId: string, body: unknown): void {
-    this.models?.observeEvents(jobId,instanceId,body);
     if (this.socket?.readyState !== WebSocket.OPEN) throw new ExecutionError(503, "service_disconnected");
     this.send({ type: "events", jobId, instanceId, body });
   }
@@ -99,7 +96,7 @@ export class ServiceLink {
       if (request.path === "/v2/context-prepare") result = await this.shadowPreparation.prepare(request.body);
       else if(request.path==="/v2/context-preparations/release")result=this.shadowPreparation.store.release(request.body);
       else if (request.path === "/v1/executor") {
-        result = await proxyExecutor(this.manager,this.grants,this.models,request.body);
+        result = await proxyExecutor(this.manager,this.grants,request.body);
       } else {
         if (["/v1/environments/prepare", "/v1/files", "/v1/containers/provision"].includes(request.path) && !this.ready) throw new ExecutionError(503, "worker_not_ready");
         result = await new ExecutionClient(`http://127.0.0.1:${this.manager.driver.config.port}`, this.manager.driver.config.controlToken).call(request.method, request.path, request.body);

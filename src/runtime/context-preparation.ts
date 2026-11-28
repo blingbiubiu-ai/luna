@@ -1,5 +1,5 @@
 import {contentHash,ExecutionError,transaction,type SqlDatabase} from "@luna/execution-store";
-import {ContextPreparation,PreparedContext,WorkerPreparedContext,WORKER_MODEL_PROVIDER_CAPABILITY} from "@luna/runner-protocol";
+import {ContextPreparation,PreparedContext,WorkerPreparedContext} from "@luna/runner-protocol";
 import type {RuntimeScheduler} from "./scheduler";
 import {retryableDelivery} from "./delivery";
 import type {ShadowPlacement} from "./shadow-placements";
@@ -135,7 +135,6 @@ export class ContextPreparationManager {
   throw new ExecutionError(502,"worker_delivery_failed",{cause:String(lastError)});
  }
  private replace(input:ContextPreparation,placement:ShadowPlacement):ShadowPlacement|undefined {
-  if(input.modelProvider)return;
   return transaction(this.db,()=>{
    if(this.scheduler.isContextFileBusy(input.contextId) || this.scheduler.jobs.list(true).some(job=>
     job.job.runnerContextId===input.contextId && job.workerId && job.placementState!=="terminal"))return;
@@ -149,16 +148,7 @@ export class ContextPreparationManager {
   });
  }
  private allowed(input:ContextPreparation):readonly string[]{
-  const allowed=this.scheduler.allowedWorkers!(input.scope);
-  const reference=input.modelProvider;
-  if(!reference)return allowed;
-  if(!allowed.includes(reference.workerId))throw new ExecutionError(403,"agent_worker_access_denied");
-  const bound=this.scheduler.placements.boundWorkerId(input.scope);
-  const current=this.scheduler.placements.context(input.scope,input.contextId);
-  if((bound && bound!==reference.workerId) || (current && current.workerId!==reference.workerId))throw new ExecutionError(409,"model_worker_binding_conflict");
-  const worker=this.scheduler.workers.require(reference.workerId);
-  if(!worker.health?.capabilities?.includes(WORKER_MODEL_PROVIDER_CAPABILITY))throw new ExecutionError(409,"worker_model_provider_unsupported");
-  return [reference.workerId];
+  return this.scheduler.allowedWorkers!(input.scope);
  }
  /** Service settlement authorizes release on the current Worker; a replaced prepare can be released immediately. */
  async releaseSettled():Promise<void> {

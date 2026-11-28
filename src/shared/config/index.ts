@@ -8,6 +8,7 @@ import {
   AppConfig as AppConfigSchema,
   DEFAULT_SESSION_CONFIG,
   SandboxConfig as SandboxConfigSchema,
+  ModelGatewayConfig as ModelGatewayConfigSchema,
 } from "./schema";
 
 export { DEFAULT_SESSION_CONFIG };
@@ -95,6 +96,12 @@ export const config = {
       return SandboxConfigSchema.parse({});
     }
     return _appConfig.sandbox;
+  },
+  get modelGateway() {
+    if (!_appConfig) {
+      return ModelGatewayConfigSchema.parse({});
+    }
+    return _appConfig.modelGateway;
   },
   paths,
 };

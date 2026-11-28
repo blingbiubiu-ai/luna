@@ -1,59 +1,57 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {randomUUID} from "node:crypto";
-import { ModelAccountSummary, ModelProviderReference, WORKER_MODEL_PROVIDER_CAPABILITY, type WorkerModelRelease } from "@luna/runner-protocol";
-import { ExecutionError } from "@luna/execution-store";
+import { randomUUID } from "node:crypto";
+import { ModelAccountSummary, ModelProviderReference, type WorkerModelRelease } from "@luna/runner-protocol";
+import { AgentError } from "@/agents/agent-store";
 import type { DrizzleDB } from "@/data";
-import { AgentStore, AgentError } from "@/agents/agent-store";
-import { AccountWorkerStore } from "@/agents/account-worker-store";
-import { AccountPluginStore,accountPluginWrite } from "@/plugins/account-plugin-store";
+import { AccountPluginStore, accountPluginWrite } from "@/plugins/account-plugin-store";
 import type { PluginRegistry } from "@/plugins/registry";
-import type { Runtime } from "@/runtime/runtime";
+import { config } from "@/shared/config";
+import { containerModelBaseUrl, MODEL_GATEWAY_ROUTE_PREFIX, modelGatewayClient, type ModelGatewayClient } from "./gateway-client";
 
+interface LoginFlow { actor: string; pluginId: string; providerId: string; configRevision: string; callbackPath: string; expiresAt: number }
+
+/** The environment a Codex Runner needs to call a gateway model with a per-Job key. */
+export function gatewayModelEnv(baseUrl: string, apiKey: string): Record<string, string> {
+  return { CODEX_PROVIDER_MODE: "gateway", OPENAI_BASE_URL: baseUrl, OPENAI_API_KEY: apiKey, CODEX_WEB_SEARCH_MODE: "disabled" };
+}
+
+/**
+ * Dashboard-facing management of plugin model providers. Logins and credentials belong to the
+ * signed-in account and live in the model gateway; Service holds no provider credentials.
+ */
 export class ModelProviderService {
   private readonly plugins: AccountPluginStore;
-  private readonly access: AccountWorkerStore;
-  private logins=new Map<string,{actor:string;agentId:string;workerId:string;pluginId:string;providerId:string;configRevision:string;callbackPath:string;expiresAt:number}>();
-  constructor(private db: DrizzleDB, private registry: PluginRegistry, private runtime: () => Runtime | undefined) {
+  private logins = new Map<string, LoginFlow>();
+  constructor(private db: DrizzleDB, private registry: PluginRegistry, private gateway: ModelGatewayClient = modelGatewayClient()) {
     this.plugins = new AccountPluginStore(db, registry);
-    this.access = new AccountWorkerStore(db,()=>this.runtime()?.config?.homeWorkerId);
   }
-  callbackPaths():string[]{
-    return [...new Set(["/api/model-providers/login/callback",...this.registry.listPlugins().flatMap(plugin=>
-      (plugin.manifest.workerModelProviders??[]).flatMap(provider=>provider.login?.callbackPath?[provider.login.callbackPath]:[]))])];
+  callbackPaths(): string[] {
+    return [...new Set(["/api/model-providers/login/callback", ...this.registry.listPlugins().flatMap(plugin =>
+      (plugin.manifest.workerModelProviders ?? []).flatMap(provider => provider.login?.callbackPath ? [provider.login.callbackPath] : []))])];
   }
-  providers(actor: string, agentId: string) {
-    new AgentStore(this.db).requireOwner(actor, agentId);
+  providers(actor: string) {
     const enabled = new Map(this.plugins.list(actor).map(p => [p.id, p.enabled]));
     return this.registry.listPlugins().flatMap(plugin => (plugin.manifest.workerModelProviders ?? []).map(provider => ({
       pluginId: plugin.manifest.id, providerId: provider.id, name: provider.displayName,
       enabled: enabled.get(plugin.manifest.id) ?? false,
-      loginLabel:provider.login?.label??null,protocols:provider.protocols,
+      loginLabel: provider.login?.label ?? null, protocols: provider.protocols,
     })));
   }
-  workers(actor: string, agentId: string) {
-    const workers = this.runtime()?.gateway?.scheduler.workers.list() ?? [];
-    new AgentStore(this.db).requireOwner(actor, agentId);
-    return this.access.list(actor)
-      .map(row => { const worker = workers.find(w => w.workerId === row.workerId);
-        return { workerId: row.workerId, supported: !!worker?.health?.capabilities?.includes(WORKER_MODEL_PROVIDER_CAPABILITY),
-          ready: !!worker?.health?.ready && Date.now() - worker.lastSeen < 30000 && !worker.draining, paused: row.paused }; });
+  /** Gateway reachability for the Dashboard; a stopped gateway is reported rather than thrown. */
+  async status(): Promise<{ available: boolean }> {
+    try { await this.gateway.call("GET", "/v1/health", undefined, AbortSignal.timeout(3000)); return { available: true }; }
+    catch { return { available: false }; }
   }
-  private context(actor: string, agentId: string, workerId: string, pluginId: string, providerId: string) {
-    new AgentStore(this.db).requireOwner(actor, agentId);
-    this.access.requireWorkerAccess(actor,workerId);
-    if (!this.access.allowed(agentId).includes(workerId)) throw new AgentError("agent_worker_access_denied", 403);
-    const config = this.plugins.requireEnabled(agentId, pluginId);
+  private context(actor: string, pluginId: string, providerId: string) {
+    const current = this.plugins.get(actor, pluginId);
     const plugin = this.registry.getPlugin(pluginId);
     const provider = plugin?.manifest.workerModelProviders?.find(p => p.id === providerId);
     if (!plugin || !provider || !plugin.installedRelease) throw new AgentError("model_provider_not_installed", 409);
-    const workers = this.runtime()?.gateway?.scheduler.workers;
-    if (!workers) throw new ExecutionError(503,"worker_runtime_unavailable");
-    const worker = workers.require(workerId);
-    if (!worker.health?.capabilities?.includes(WORKER_MODEL_PROVIDER_CAPABILITY)) throw new AgentError("worker_model_provider_unsupported", 409);
-    if (!worker.health.ready || worker.draining || Date.now() - worker.lastSeen > 30000) throw new ExecutionError(503,"worker_model_provider_unavailable");
-    return { client: workers.client(workerId), plugin, provider, configRevision: config.revision };
+    if (!current.enabled || !current.revision) throw new AgentError("agent_plugin_disabled", 403);
+    return { plugin, provider, configRevision: current.revision };
   }
+  /** The gateway validates and caches each immutable release before loading it. */
   private async install(context: ReturnType<ModelProviderService["context"]>): Promise<void> {
     const release = context.plugin.installedRelease!;
     const checksums = readFileSync(join(release.path, "checksums.json"), "utf8");
@@ -62,137 +60,128 @@ export class ModelProviderService {
     }));
     const body: WorkerModelRelease = { pluginId: context.plugin.manifest.id, providerId: context.provider.id,
       releaseSha256: release.sha256, entrypoint: context.provider.entrypoint, checksums, files };
-    await context.client.call("POST", "/v1/model-providers/install", body, AbortSignal.timeout(30000));
+    await this.gateway.call("POST", "/v1/install", body, AbortSignal.timeout(30000));
   }
-  async account(actor: string, agentId: string, workerId: string, pluginId: string, providerId: string) {
-    const context = this.context(actor, agentId, workerId, pluginId, providerId);
-    const result = await context.client.call("POST", "/v1/model-providers/account", { agentId, pluginId, providerId });
-    this.context(actor, agentId, workerId, pluginId, providerId);
+  async account(actor: string, pluginId: string, providerId: string) {
+    this.context(actor, pluginId, providerId);
+    const result = await this.gateway.call("POST", "/v1/account", { ownerId: actor, pluginId, providerId });
     return result ? ModelAccountSummary.parse(result) : null;
   }
-  async importAccount(actor: string, agentId: string, input: { workerId: string; pluginId: string; providerId: string;
-    requestId: string; expectedRevision: string | null; credential: unknown }) {
-    const context = this.context(actor, agentId, input.workerId, input.pluginId, input.providerId);
+  async importAccount(actor: string, input: { pluginId: string; providerId: string; requestId: string; expectedRevision: string | null; credential: unknown }) {
+    const context = this.context(actor, input.pluginId, input.providerId);
     await this.install(context);
-    const summary = ModelAccountSummary.parse(await context.client.call("POST", "/v1/model-providers/import", {
-      agentId, pluginId: input.pluginId, providerId: input.providerId, requestId: input.requestId,
+    const summary = ModelAccountSummary.parse(await this.gateway.call("POST", "/v1/import", {
+      ownerId: actor, pluginId: input.pluginId, providerId: input.providerId, requestId: input.requestId,
       expectedRevision: input.expectedRevision, credential: input.credential, releaseSha256: context.plugin.installedRelease!.sha256,
     }, AbortSignal.timeout(35000)));
-    try{
-      const current = this.context(actor, agentId, input.workerId, input.pluginId, input.providerId);
-      if(current.configRevision!==context.configRevision)throw new AgentError("plugin_config_conflict",409);
-    }catch(error){
-      await context.client.call("POST", "/v1/model-providers/disable", { agentId, pluginId: input.pluginId }).catch(()=>{});
-      throw error;
+    if (this.context(actor, input.pluginId, input.providerId).configRevision !== context.configRevision) {
+      await this.gateway.call("POST", "/v1/disable", { ownerId: actor, pluginId: input.pluginId }).catch(() => {});
+      throw new AgentError("plugin_config_conflict", 409);
     }
-    if (summary.agentId !== agentId || summary.pluginId !== input.pluginId || summary.providerId !== input.providerId
-      || summary.releaseSha256 !== context.plugin.installedRelease!.sha256) throw new AgentError("model_account_scope_mismatch", 409);
-    this.remember(input.workerId, summary);
+    this.requireOwnSummary(actor, summary, input.pluginId, input.providerId, context.plugin.installedRelease!.sha256);
     return summary;
   }
-  private remember(workerId: string, summary: ModelAccountSummary): void {
-    this.db.$client.prepare(`INSERT INTO agent_model_provider_accounts VALUES (?,?,?,?,?,?)
-      ON CONFLICT(agent_id,worker_id,plugin_id,provider_id,revision) DO UPDATE SET summary_json=excluded.summary_json`)
-      .run(summary.agentId, workerId, summary.pluginId, summary.providerId, summary.credentialRevision, JSON.stringify(summary));
+  private requireOwnSummary(actor: string, summary: ModelAccountSummary, pluginId: string, providerId: string, releaseSha256?: string): void {
+    if (summary.ownerId !== actor || summary.pluginId !== pluginId || summary.providerId !== providerId
+      || (releaseSha256 !== undefined && summary.releaseSha256 !== releaseSha256)) throw new AgentError("model_account_scope_mismatch", 403);
   }
-  async validateReference(actor: string, agentId: string, raw: unknown, model: string): Promise<ModelProviderReference> {
+  /** A reference is usable only for its owner's enabled plugin, current release and listed model. */
+  async validateReference(actor: string, raw: unknown, model: string): Promise<ModelProviderReference> {
     const reference = ModelProviderReference.parse(raw);
-    const context = this.context(actor, agentId, reference.workerId, reference.pluginId, reference.providerId);
-    const row = this.db.$client.prepare("SELECT summary_json FROM agent_model_provider_accounts WHERE agent_id=? AND worker_id=? AND plugin_id=? AND provider_id=? AND revision=?")
-      .get(agentId, reference.workerId, reference.pluginId, reference.providerId, reference.credentialRevision) as { summary_json: string } | null;
-    if (!row) throw new AgentError("model_account_revision_missing", 409);
-    const account = ModelAccountSummary.parse(JSON.parse(row.summary_json));
-    if (account.accountId !== reference.accountId || account.releaseSha256 !== reference.releaseSha256) throw new AgentError("model_account_scope_mismatch", 403);
-    await context.client.call("POST", "/v1/model-providers/check", { agentId, reference, model });
-    this.context(actor, agentId, reference.workerId, reference.pluginId, reference.providerId);
+    const context = this.context(actor, reference.pluginId, reference.providerId);
+    if (reference.releaseSha256 !== context.plugin.installedRelease!.sha256) throw new AgentError("model_release_changed", 409);
+    await this.gateway.call("POST", "/v1/check", { ownerId: actor, reference, model });
     return reference;
   }
-  async refresh(actor: string, agentId: string, reference: ModelProviderReference) {
-    const context = this.context(actor, agentId, reference.workerId, reference.pluginId, reference.providerId);
-    const result = await context.client.call("POST", "/v1/model-providers/refresh", { agentId, reference });
-    this.context(actor, agentId, reference.workerId, reference.pluginId, reference.providerId);
-    return result;
+  async refresh(actor: string, reference: ModelProviderReference) {
+    this.context(actor, reference.pluginId, reference.providerId);
+    return this.gateway.call("POST", "/v1/refresh", { ownerId: actor, reference }, AbortSignal.timeout(35000));
   }
-  async startLogin(actor:string,agentId:string,input:{workerId:string;pluginId:string;providerId:string;expectedRevision:string|null},origin:string){
-    new AgentStore(this.db).requireOwner(actor,agentId);
-    const provider=this.registry.getPlugin(input.pluginId)?.manifest.workerModelProviders?.find(p=>p.id===input.providerId);
-    if(!provider?.login)throw new AgentError("model_login_unsupported",409);
-    this.access.requireWorkerAccess(actor,input.workerId);
-    if(!this.access.allowed(agentId).includes(input.workerId))throw new AgentError("agent_worker_access_denied",403);
-    const current=this.plugins.get(actor,input.pluginId);
-    if(!current.enabled)this.plugins.put(actor,input.pluginId,accountPluginWrite.parse({expectedRevision:current.revision,enabled:true,config:current.config,secrets:{}}));
-    const context=this.context(actor,agentId,input.workerId,input.pluginId,input.providerId);await this.install(context);
-    for(const [id,record] of this.logins){if(record.expiresAt<Date.now())this.logins.delete(id);}
-    if(this.logins.size>=128)throw new ExecutionError(429,"model_login_busy");
-    const callbackPath=provider.login.callbackPath??"/api/model-providers/login/callback";
-    const parsedOrigin=new URL(origin);
-    const isLoopback=["127.0.0.1","localhost"].includes(parsedOrigin.hostname);
-    const callbackOrigin=isLoopback?parsedOrigin.origin:"http://127.0.0.1:51121";
-    const flowId=randomUUID();const callback=new URL(callbackPath,callbackOrigin);
-    if(isLoopback)callback.searchParams.set("flowId",flowId);
-    this.logins.set(flowId,{actor,agentId,...input,configRevision:context.configRevision,callbackPath,expiresAt:Date.now()+600000});
-    try{
-      const started=await context.client.call<Record<string,unknown>>("POST","/v1/model-providers/login/start",{agentId,pluginId:input.pluginId,providerId:input.providerId,expectedRevision:input.expectedRevision,flowId,callbackUrl:callback.href,releaseSha256:context.plugin.installedRelease!.sha256},AbortSignal.timeout(30000));
-      return {...started,manualCallbackRecommended:!isLoopback};
-    }catch(error){this.logins.delete(flowId);throw error;}
+  async startLogin(actor: string, input: { pluginId: string; providerId: string; expectedRevision: string | null }, origin: string) {
+    const provider = this.registry.getPlugin(input.pluginId)?.manifest.workerModelProviders?.find(p => p.id === input.providerId);
+    if (!provider?.login) throw new AgentError("model_login_unsupported", 409);
+    const current = this.plugins.get(actor, input.pluginId);
+    if (!current.enabled) this.plugins.put(actor, input.pluginId, accountPluginWrite.parse({ expectedRevision: current.revision, enabled: true, config: current.config, secrets: {} }));
+    const context = this.context(actor, input.pluginId, input.providerId); await this.install(context);
+    for (const [id, record] of this.logins) { if (record.expiresAt < Date.now()) this.logins.delete(id); }
+    if (this.logins.size >= 128) throw new AgentError("model_login_busy", 409);
+    const callbackPath = provider.login.callbackPath ?? "/api/model-providers/login/callback";
+    const parsedOrigin = new URL(origin);
+    const isLoopback = ["127.0.0.1", "localhost"].includes(parsedOrigin.hostname);
+    const callbackOrigin = isLoopback ? parsedOrigin.origin : "http://127.0.0.1:51121";
+    const flowId = randomUUID(); const callback = new URL(callbackPath, callbackOrigin);
+    if (isLoopback) callback.searchParams.set("flowId", flowId);
+    this.logins.set(flowId, { actor, pluginId: input.pluginId, providerId: input.providerId, configRevision: context.configRevision, callbackPath, expiresAt: Date.now() + 600000 });
+    try {
+      const started = await this.gateway.call<Record<string, unknown>>("POST", "/v1/login/start", { ownerId: actor, pluginId: input.pluginId, providerId: input.providerId,
+        expectedRevision: input.expectedRevision, flowId, callbackUrl: callback.href, releaseSha256: context.plugin.installedRelease!.sha256 }, AbortSignal.timeout(30000));
+      return { ...started, manualCallbackRecommended: !isLoopback };
+    } catch (error) { this.logins.delete(flowId); throw error; }
   }
-  private loginContext(actor:string,agentId:string,flowId:string){
-    const flow=this.logins.get(flowId);if(!flow || flow.actor!==actor || flow.agentId!==agentId || flow.expiresAt<Date.now())throw new AgentError("model_login_inactive",409);
-    const context=this.context(actor,agentId,flow.workerId,flow.pluginId,flow.providerId);
-    if(context.configRevision!==flow.configRevision)throw new AgentError("plugin_config_conflict",409);
-    return {flow,context};
+  private loginContext(actor: string, flowId: string) {
+    const flow = this.logins.get(flowId); if (!flow || flow.actor !== actor || flow.expiresAt < Date.now()) throw new AgentError("model_login_inactive", 409);
+    const context = this.context(actor, flow.pluginId, flow.providerId);
+    if (context.configRevision !== flow.configRevision) throw new AgentError("plugin_config_conflict", 409);
+    return flow;
   }
-  async loginCallback(actor:string,flowId:string,params:Record<string,string>,callbackPath:string){
-    const flow=this.logins.get(flowId);if(!flow)throw new AgentError("model_login_inactive",409);
-    if(flow.callbackPath!==callbackPath)throw new AgentError("model_login_callback_mismatch",409);
-    const {context}=this.loginContext(actor,flow.agentId,flowId);
-    await context.client.call("POST","/v1/model-providers/login/callback",{agentId:flow.agentId,flowId,params},AbortSignal.timeout(10000));
-    this.loginContext(actor,flow.agentId,flowId);return {agentId:flow.agentId,workerId:flow.workerId,pluginId:flow.pluginId,providerId:flow.providerId};
+  async loginCallback(actor: string, flowId: string, params: Record<string, string>, callbackPath: string) {
+    const flow = this.logins.get(flowId); if (!flow) throw new AgentError("model_login_inactive", 409);
+    if (flow.callbackPath !== callbackPath) throw new AgentError("model_login_callback_mismatch", 409);
+    this.loginContext(actor, flowId);
+    await this.gateway.call("POST", "/v1/login/callback", { ownerId: actor, flowId, params }, AbortSignal.timeout(10000));
+    this.loginContext(actor, flowId); return { pluginId: flow.pluginId, providerId: flow.providerId };
   }
-  async submitCallbackUrl(actor:string,agentId:string,flowId:string,rawCallbackUrl:string){
-    const {flow}=this.loginContext(actor,agentId,flowId);
-    let url:URL;
-    try{url=new URL(rawCallbackUrl.trim());}catch{throw new AgentError("model_callback_invalid",400);}
-    if(!["http:","https:"].includes(url.protocol) || url.search.length>65536)throw new AgentError("model_callback_invalid",400);
-    if(url.pathname!==flow.callbackPath)throw new AgentError("model_login_callback_mismatch",409);
-    const flowIds=url.searchParams.getAll("flowId");
-    if(flowIds.length>1 || (flowIds.length===1 && flowIds[0]!==flowId))throw new AgentError("model_login_callback_mismatch",409);
-    const params:Record<string,string>={};
-    for(const [key,value] of url.searchParams){
-      if(key==="flowId")continue;
-      if(Object.hasOwn(params,key))throw new AgentError("model_callback_invalid",400);
-      params[key]=value;
+  async submitCallbackUrl(actor: string, flowId: string, rawCallbackUrl: string) {
+    const flow = this.loginContext(actor, flowId);
+    let url: URL;
+    try { url = new URL(rawCallbackUrl.trim()); } catch { throw new AgentError("model_callback_invalid", 400); }
+    if (!["http:", "https:"].includes(url.protocol) || url.search.length > 65536) throw new AgentError("model_callback_invalid", 400);
+    if (url.pathname !== flow.callbackPath) throw new AgentError("model_login_callback_mismatch", 409);
+    const flowIds = url.searchParams.getAll("flowId");
+    if (flowIds.length > 1 || (flowIds.length === 1 && flowIds[0] !== flowId)) throw new AgentError("model_login_callback_mismatch", 409);
+    const params: Record<string, string> = {};
+    for (const [key, value] of url.searchParams) {
+      if (key === "flowId") continue;
+      if (Object.hasOwn(params, key)) throw new AgentError("model_callback_invalid", 400);
+      params[key] = value;
     }
-    await this.loginCallback(actor,flowId,params,url.pathname);
-    return {accepted:true};
+    await this.loginCallback(actor, flowId, params, url.pathname);
+    return { accepted: true };
   }
-  async pollLogin(actor:string,agentId:string,flowId:string){
-    const {flow,context}=this.loginContext(actor,agentId,flowId);
-    const result=await context.client.call<any>("POST","/v1/model-providers/login/poll",{agentId,flowId},AbortSignal.timeout(35000));
-    try{this.loginContext(actor,agentId,flowId);}catch(error){await context.client.call("POST","/v1/model-providers/disable",{agentId,pluginId:flow.pluginId}).catch(()=>{});throw error;}
-    if(result.state==="ready"){
-      const account=ModelAccountSummary.parse(result.account);
-      if(account.agentId!==agentId || account.pluginId!==flow.pluginId || account.providerId!==flow.providerId)throw new AgentError("model_account_scope_mismatch",403);
-      this.remember(flow.workerId,account);return {state:"ready",account};
+  async pollLogin(actor: string, flowId: string) {
+    const flow = this.loginContext(actor, flowId);
+    const result = await this.gateway.call<{ state: string; account?: unknown }>("POST", "/v1/login/poll", { ownerId: actor, flowId }, AbortSignal.timeout(35000));
+    try { this.loginContext(actor, flowId); } catch (error) { await this.gateway.call("POST", "/v1/disable", { ownerId: actor, pluginId: flow.pluginId }).catch(() => {}); throw error; }
+    if (result.state === "ready") {
+      const account = ModelAccountSummary.parse(result.account);
+      this.requireOwnSummary(actor, account, flow.pluginId, flow.providerId);
+      return { state: "ready", account };
     }
-    return {state:"pending"};
+    return { state: "pending" };
   }
-  async cancelLogin(actor:string,agentId:string,flowId:string){const {flow,context}=this.loginContext(actor,agentId,flowId);this.logins.delete(flowId);await context.client.call("POST","/v1/model-providers/login/cancel",{agentId,flowId});return {cancelled:true};}
-  async info(actor:string,agentId:string,reference:ModelProviderReference){
-    const context=this.context(actor,agentId,reference.workerId,reference.pluginId,reference.providerId);
-    return context.client.call("POST","/v1/model-providers/info",{agentId,reference});
+  async cancelLogin(actor: string, flowId: string) {
+    this.loginContext(actor, flowId); this.logins.delete(flowId);
+    await this.gateway.call("POST", "/v1/login/cancel", { ownerId: actor, flowId });
+    return { cancelled: true };
   }
-  async test(actor: string, agentId: string, reference: ModelProviderReference, model: string, env: Readonly<Record<string, string>>, executionDriver: string) {
-    await this.validateReference(actor, agentId, reference, model);
-    const context = this.context(actor, agentId, reference.workerId, reference.pluginId, reference.providerId);
-    const result = await context.client.call("POST", "/v1/model-providers/test", { agentId, reference, model, env, executionDriver }, AbortSignal.timeout(65000));
-    this.context(actor, agentId, reference.workerId, reference.pluginId, reference.providerId);
-    return result as { success: boolean; message: string };
+  /** Protocol facts for clients; keys are always issued per Job, so no reusable credential is shown. */
+  async info(actor: string, reference: ModelProviderReference) {
+    this.context(actor, reference.pluginId, reference.providerId);
+    await this.gateway.call("POST", "/v1/summary", { ownerId: actor, reference });
+    return { protocol: "OpenAI Responses", baseUrl: `${config.modelGateway.modelUrl.replace(/\/$/, "")}${MODEL_GATEWAY_ROUTE_PREFIX}`,
+      responsesPath: "/responses", modelsPath: "/models", authentication: "execution-scoped" };
   }
-  async disable(actor: string, agentId: string, pluginId: string): Promise<void> {
-    new AgentStore(this.db).requireOwner(actor, agentId);
-    const workers = this.access.allowed(agentId, { includePaused: true });
-    await Promise.allSettled(workers.map(workerId => this.runtime()?.gateway?.scheduler.workers.client(workerId)
-      .call("POST", "/v1/model-providers/disable", { agentId, pluginId }, AbortSignal.timeout(3000))));
+  /** Runs `test` with a short-lived key that is revoked when it returns. */
+  async test<T>(actor: string, reference: ModelProviderReference, model: string, test: (env: Record<string, string>) => Promise<T>): Promise<T> {
+    await this.validateReference(actor, reference, model);
+    const grantId = randomUUID();
+    const issued = await this.gateway.call<{ apiKey: string }>("POST", "/v1/grants", {
+      grantId, ownerId: actor, reference, model, sessionId: `validation:${grantId}`, expiresAt: Date.now() + 90_000,
+    });
+    try { return await test(gatewayModelEnv(containerModelBaseUrl({ env: {}, local: true }), issued.apiKey)); }
+    finally { await this.gateway.call("POST", "/v1/grants/revoke", { grantId }).catch(() => {}); }
+  }
+  async disable(actor: string, pluginId: string): Promise<void> {
+    await this.gateway.call("POST", "/v1/disable", { ownerId: actor, pluginId }, AbortSignal.timeout(3000)).catch(() => {});
   }
 }

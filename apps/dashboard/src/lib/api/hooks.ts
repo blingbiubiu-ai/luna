@@ -1882,7 +1882,7 @@ export interface DashboardAgentProfileRevision {
   createdAt: number;
 }
 export interface DashboardModelProviderReference {
-  kind:"worker-plugin";pluginId:string;providerId:string;workerId:string;accountId:string;credentialRevision:string;releaseSha256:string;
+  kind:"gateway-plugin";pluginId:string;providerId:string;accountId:string;credentialRevision:string;releaseSha256:string;
 }
 
 export interface DashboardAgentProfile {

@@ -10,27 +10,33 @@ import type { DashboardModelProviderReference } from "@/lib/api/hooks";
 export interface ProviderModel { id: string; name: string; contextWindow?: number; capabilities?: { tools?: boolean; reasoning?: boolean } }
 export interface ModelProvider { pluginId: string; providerId: string; name: string; enabled: boolean; loginLabel: string | null }
 export interface ModelWorker { workerId: string; ready: boolean; supported: boolean; paused: boolean }
+/** Plugin models are served by the model gateway; it is the single source whose availability gates logins. */
 export interface ModelCatalog { providers: ModelProvider[]; workers: ModelWorker[] }
-export interface ModelAccount { agentId: string; pluginId: string; providerId: string; accountId: string; credentialRevision: string; releaseSha256: string; name: string; state: string; expiresAt: number | null; models: ProviderModel[] }
+const GATEWAY_SOURCE = "gateway";
+export interface ModelAccount { ownerId: string; pluginId: string; providerId: string; accountId: string; credentialRevision: string; releaseSha256: string; name: string; state: string; expiresAt: number | null; models: ProviderModel[] }
 export interface AccountTarget { agentId: string; pluginId: string; providerId: string; workerId: string }
-export const modelKey = (agentId: string) => ["luna", "worker-models", agentId] as const;
+/** Logins belong to the signed-in account, so one cache serves every Agent page. */
+export const modelKey = (_agentId?: string) => ["luna", "model-providers"] as const;
 export const accountKey = (target: AccountTarget) => [...modelKey(target.agentId), "account", target.pluginId, target.providerId, target.workerId] as const;
-const endpoint = (agentId: string, operation: string) => `/model-providers/${operation}?agentId=${encodeURIComponent(agentId)}`;
-const bodyTarget = ({ pluginId, providerId, workerId }: AccountTarget) => ({ pluginId, providerId, workerId });
+const endpoint = (_agentId: string, operation: string) => `/model-providers/${operation}`;
+const bodyTarget = ({ pluginId, providerId }: AccountTarget) => ({ pluginId, providerId });
 export function accountReference(target: AccountTarget, account?: ModelAccount | null): DashboardModelProviderReference | null {
-  if (!account || account.agentId !== target.agentId || account.pluginId !== target.pluginId || account.providerId !== target.providerId) return null;
-  return { kind: "worker-plugin", ...bodyTarget(target), accountId: account.accountId, credentialRevision: account.credentialRevision, releaseSha256: account.releaseSha256 };
+  if (!account || account.pluginId !== target.pluginId || account.providerId !== target.providerId) return null;
+  return { kind: "gateway-plugin", ...bodyTarget(target), accountId: account.accountId, credentialRevision: account.credentialRevision, releaseSha256: account.releaseSha256 };
 }
 export function useModelCatalog(agentId: string) {
-  return useQuery({ queryKey: [...modelKey(agentId), "providers"], queryFn: ({ signal }) => apiFetch<ModelCatalog>(endpoint(agentId, "providers"), { signal }) });
+  return useQuery({ queryKey: [...modelKey(agentId), "providers"], queryFn: async ({ signal }): Promise<ModelCatalog> => {
+    const result = await apiFetch<{ providers: ModelProvider[]; gateway: { available: boolean } }>(endpoint(agentId, "providers"), { signal });
+    return { providers: result.providers, workers: [{ workerId: GATEWAY_SOURCE, ready: result.gateway.available, supported: true, paused: false }] };
+  } });
 }
 export function useModelAccount(target: AccountTarget, enabled: boolean) {
   return useQuery({ queryKey: accountKey(target), queryFn: ({ signal }) => apiFetch<{ account: ModelAccount | null }>(endpoint(target.agentId, "account"), { method: "POST", body: JSON.stringify(bodyTarget(target)), signal }), enabled });
 }
 export interface ProviderSource { key: string; target: AccountTarget; provider: ModelProvider; worker: ModelWorker; account?: ModelAccount | null; reference: DashboardModelProviderReference | null; ready: boolean; loading: boolean; error: boolean }
-export interface ModelSelectionHint { pluginId: string; providerId: string; workerId: string; model?: string }
+export interface ModelSelectionHint { pluginId: string; providerId: string; model?: string }
 export function resolveModelHint(agentId: string, hint: ModelSelectionHint, sources: ProviderSource[]) {
-  const source = sources.find(s => s.target.agentId === agentId && s.target.pluginId === hint.pluginId && s.target.providerId === hint.providerId && s.target.workerId === hint.workerId);
+  const source = sources.find(s => s.target.agentId === agentId && s.target.pluginId === hint.pluginId && s.target.providerId === hint.providerId);
   if (!source?.ready || source.account?.state !== "ready") return null;
   const model = source.account.models.find(m => m.id === hint.model);
   const reference = accountReference(source.target, source.account);
@@ -55,16 +61,16 @@ export function ModelSearch({ value, onChange, placeholder = "搜索名称或模
   return <div className="relative"><Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input aria-label="搜索可用模型" className="h-9 border-border bg-muted/30 pl-9 text-xs shadow-none" value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} /></div>;
 }
 export function providerDetailsHref(agentId: string, source?: ProviderSource) {
-  const params = source ? new URLSearchParams({ plugin: source.provider.pluginId, modelPlugin: source.provider.pluginId, modelProvider: source.provider.providerId, modelWorker: source.worker.workerId }) : null;
+  const params = source ? new URLSearchParams({ plugin: source.provider.pluginId, modelPlugin: source.provider.pluginId, modelProvider: source.provider.providerId }) : null;
   return accountPageHref("plugins", agentId, params ? Object.fromEntries(params) : undefined);
 }
 export function modelConfigurationHref(agentId: string, reference: DashboardModelProviderReference, model: string) {
-  return accountPageHref("models", agentId, { addModel: model, modelPlugin: reference.pluginId, modelProvider: reference.providerId, modelWorker: reference.workerId });
+  return accountPageHref("models", agentId, { addModel: model, modelPlugin: reference.pluginId, modelProvider: reference.providerId });
 }
 
 export function ModelSourcePicker({ agentId, selected, initial, model, disabled = false, onSelect }: { agentId: string; selected?: DashboardModelProviderReference; initial?: ModelSelectionHint; model: string; disabled?: boolean; onSelect(reference: DashboardModelProviderReference | null, model: string, name?: string): void }) {
   const { catalog, sources } = useProviderSources(agentId);
-  const [choice, setChoice] = useState(selected ? `${selected.pluginId}/${selected.providerId}/${selected.workerId}` : initial ? `${initial.pluginId}/${initial.providerId}/${initial.workerId}` : "");
+  const [choice, setChoice] = useState(selected ? `${selected.pluginId}/${selected.providerId}/${GATEWAY_SOURCE}` : initial ? `${initial.pluginId}/${initial.providerId}/${GATEWAY_SOURCE}` : "");
   const [query, setQuery] = useState("");
   const applied = useRef(false);
   useEffect(() => { if (!initial?.model || applied.current) return; const result = resolveModelHint(agentId, initial, sources); if (result) { applied.current = true; onSelect(result.reference, result.model.id, result.model.name); } }, [agentId, initial, sources, onSelect]);
@@ -73,17 +79,17 @@ export function ModelSourcePicker({ agentId, selected, initial, model, disabled 
   if (catalog.isError) return <p role="alert" className="text-sm text-destructive">无法读取模型源，请刷新后重试。</p>;
   if (catalog.isPending) return <p className="py-6 text-sm text-muted-foreground">正在读取模型源…</p>;
   return <div className="space-y-5">
-    <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_200px]"><label className="space-y-2 text-xs"><span className="block text-muted-foreground">模型账号</span><select aria-label="选择模型 Provider" disabled={disabled} className="h-10 w-full rounded-lg border bg-background px-3 text-xs" value={source?.key ?? choice} onChange={e => { applied.current = true; setChoice(e.target.value); setQuery(""); onSelect(null, ""); }}><option value="">选择已登录 Provider</option>{sources.map(s => <option key={s.key} value={s.key}>{s.provider.name} · {s.worker.workerId}{s.ready ? "" : " · 未连接"}</option>)}</select></label><div className="space-y-2 text-xs"><span className="block text-muted-foreground">绑定 Worker</span><div className="flex h-10 items-center gap-2 rounded-lg border bg-muted/20 px-3"><Server className="size-3.5 text-muted-foreground" /><span className="truncate">{source?.worker.workerId ?? selected?.workerId ?? "尚未绑定"}</span></div></div></div>
+    <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_200px]"><label className="space-y-2 text-xs"><span className="block text-muted-foreground">模型账号</span><select aria-label="选择模型 Provider" disabled={disabled} className="h-10 w-full rounded-lg border bg-background px-3 text-xs" value={source?.key ?? choice} onChange={e => { applied.current = true; setChoice(e.target.value); setQuery(""); onSelect(null, ""); }}><option value="">选择已登录 Provider</option>{sources.map(s => <option key={s.key} value={s.key}>{s.provider.name} · {s.worker.workerId}{s.ready ? "" : " · 未连接"}</option>)}</select></label><div className="space-y-2 text-xs"><span className="block text-muted-foreground">绑定 Worker</span><div className="flex h-10 items-center gap-2 rounded-lg border bg-muted/20 px-3"><Server className="size-3.5 text-muted-foreground" /><span className="truncate">{source || selected ? "模型网关" : "尚未绑定"}</span></div></div></div>
     {source && <div className="flex items-center gap-2 rounded-xl border bg-[#f7f9f3] px-3 py-2.5 text-xs dark:bg-muted"><ShieldCheck className="size-3.5 shrink-0 text-[#718466]" /><span className="min-w-0 flex-1 truncate">{source.account?.name ?? (source.loading ? "读取账号中…" : "尚未连接账号")}</span><ModelStatus good={source.ready}>{source.ready ? "已连接 · 自动绑定" : "等待连接"}</ModelStatus></div>}
     {selected && source?.reference && selected.credentialRevision !== source.reference.credentialRevision && <p className="text-xs text-muted-foreground">此配置绑定较早的账号版本。重新选择模型可使用当前账号版本。</p>}
     <ModelSearch value={query} onChange={setQuery} />
     <div className="grid max-h-[420px] gap-3 overflow-y-auto sm:grid-cols-2">{models.map(m => <button type="button" key={m.id} disabled={disabled || !source?.ready} aria-pressed={model === m.id} onClick={() => { applied.current = true; onSelect(source?.reference ?? null, m.id, m.name); }} className={`space-y-3 rounded-xl border p-4 text-left transition-colors disabled:opacity-50 ${model === m.id ? "border-[#81946d] bg-[#f1f5ec] dark:bg-accent" : "hover:border-[#a3af97]"}`}><div className="flex items-center justify-between"><Sparkles className="size-4 text-muted-foreground" /><span className={`flex size-4 items-center justify-center rounded-full border ${model === m.id ? "border-[#718466] bg-[#718466] text-white" : "border-border"}`}>{model === m.id && <Check className="size-2.5" />}</span></div><span className="block truncate text-xs font-semibold">{m.name}</span><code className="block truncate text-[10px] text-muted-foreground">{m.id}</code></button>)}</div>
-    {(!models.length || !source?.ready) && <div className="rounded-xl border border-dashed px-4 py-6 text-center text-xs text-muted-foreground"><p>{source?.error ? "无法读取此账号，请检查 Worker 状态。" : source?.loading ? "正在读取目录…" : query ? "没有匹配的模型。" : "先在插件详情页登录账号，再选择模型。"}</p><a className="mt-3 inline-block underline underline-offset-4" href={providerDetailsHref(agentId, source)}>管理模型账号</a></div>}
+    {(!models.length || !source?.ready) && <div className="rounded-xl border border-dashed px-4 py-6 text-center text-xs text-muted-foreground"><p>{source?.error ? "无法读取此账号，请检查模型网关状态。" : source?.loading ? "正在读取目录…" : query ? "没有匹配的模型。" : "先在插件详情页登录账号，再选择模型。"}</p><a className="mt-3 inline-block underline underline-offset-4" href={providerDetailsHref(agentId, source)}>管理模型账号</a></div>}
   </div>;
 }
 
 export function ModelAccountSidebar({ agentId, sources, onAdd }: { agentId: string; sources: ProviderSource[]; onAdd(source: ProviderSource): void }) {
-  return <div className="rounded-2xl border p-4"><div className="mb-4 flex items-center gap-2"><Link2 className="size-3.5 text-muted-foreground" /><h3 className="text-xs font-semibold">模型账号</h3><a href={providerDetailsHref(agentId)} className="ml-auto text-[11px] text-muted-foreground">管理<ArrowUpRight className="ml-1 inline size-3" /></a></div><div className="space-y-4">{sources.map(source => <div key={source.key} className="space-y-2 rounded-xl border bg-muted/10 p-3"><div className="flex items-center justify-between gap-2"><span className="truncate text-xs font-medium">{source.provider.name}</span><span className={`size-1.5 shrink-0 rounded-full ${source.ready ? "bg-[#7b9568]" : "bg-muted-foreground/40"}`} /></div><span className="block truncate text-[11px] text-muted-foreground">{source.account?.name ?? (source.loading ? "读取账号中…" : "尚未连接账号")}</span><span className="block truncate text-[10px] text-muted-foreground">{source.worker.workerId}</span><div className="flex items-center justify-between border-t pt-2 text-[11px] text-muted-foreground"><span>{source.account?.models.length ?? 0} 个模型</span>{source.ready ? <button type="button" className="text-foreground" onClick={() => onAdd(source)}>添加模型 +</button> : <a href={providerDetailsHref(agentId, source)} className="underline">登录账号</a>}</div></div>)}</div>{!sources.length && <p className="text-xs leading-5 text-muted-foreground">暂无已启用且在线的 Provider。<a className="ml-1 underline" href={providerDetailsHref(agentId)}>管理插件与账号</a></p>}<div className="mt-4 flex gap-2"><ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-[#718466]" /><p className="text-xs leading-5 text-muted-foreground">Provider 模型自动绑定账号与 Worker，无需重复填写 API 信息。</p></div></div>;
+  return <div className="rounded-2xl border p-4"><div className="mb-4 flex items-center gap-2"><Link2 className="size-3.5 text-muted-foreground" /><h3 className="text-xs font-semibold">模型账号</h3><a href={providerDetailsHref(agentId)} className="ml-auto text-[11px] text-muted-foreground">管理<ArrowUpRight className="ml-1 inline size-3" /></a></div><div className="space-y-4">{sources.map(source => <div key={source.key} className="space-y-2 rounded-xl border bg-muted/10 p-3"><div className="flex items-center justify-between gap-2"><span className="truncate text-xs font-medium">{source.provider.name}</span><span className={`size-1.5 shrink-0 rounded-full ${source.ready ? "bg-[#7b9568]" : "bg-muted-foreground/40"}`} /></div><span className="block truncate text-[11px] text-muted-foreground">{source.account?.name ?? (source.loading ? "读取账号中…" : "尚未连接账号")}</span><span className="block truncate text-[10px] text-muted-foreground">{source.worker.workerId}</span><div className="flex items-center justify-between border-t pt-2 text-[11px] text-muted-foreground"><span>{source.account?.models.length ?? 0} 个模型</span>{source.ready ? <button type="button" className="text-foreground" onClick={() => onAdd(source)}>添加模型 +</button> : <a href={providerDetailsHref(agentId, source)} className="underline">登录账号</a>}</div></div>)}</div>{!sources.length && <p className="text-xs leading-5 text-muted-foreground">暂无已启用且在线的 Provider。<a className="ml-1 underline" href={providerDetailsHref(agentId)}>管理插件与账号</a></p>}<div className="mt-4 flex gap-2"><ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-[#718466]" /><p className="text-xs leading-5 text-muted-foreground">Provider 模型使用你登录的账号，经模型网关调用，无需填写 API 信息。</p></div></div>;
 }
 export function ProviderDirectory({ sources, onAdd }: { sources: ProviderSource[]; onAdd(source: ProviderSource, model: ProviderModel): void }) {
   const [choice, setChoice] = useState(""); const [query, setQuery] = useState("");
@@ -100,7 +106,7 @@ export function WorkerModels({ agentId, pluginId, onSelect, selected, model, onU
 function AccountWorkspace({ agentId, pluginId, onUseModel, view }: { agentId: string; pluginId?: string; onUseModel?: (reference: DashboardModelProviderReference, model: string) => Promise<unknown>; view: string }) {
   const catalog = useModelCatalog(agentId); const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
   const [choice, setChoice] = useState(params.get("modelPlugin") && params.get("modelProvider") ? `${params.get("modelPlugin")}/${params.get("modelProvider")}` : "");
-  const [workerId, setWorker] = useState(params.get("modelWorker") ?? "");
+  const [workerId, setWorker] = useState("");
   const providers = catalog.data?.providers.filter(p => !pluginId || p.pluginId === pluginId) ?? [];
   const provider = providers.find(p => `${p.pluginId}/${p.providerId}` === choice) ?? (!choice ? providers.find(p => p.loginLabel) ?? providers[0] : undefined);
   const worker = catalog.data?.workers.find(w => w.workerId === workerId) ?? (!workerId ? catalog.data?.workers.find(w => w.ready && w.supported && !w.paused) : undefined);
@@ -108,15 +114,15 @@ function AccountWorkspace({ agentId, pluginId, onUseModel, view }: { agentId: st
   if (catalog.isPending) return <p className="py-4 text-sm text-muted-foreground">正在读取模型源…</p>;
   if (!providers.length) return null;
   return <div className="space-y-4">
-    {(providers.length > 1 || !worker?.ready || !worker?.supported || view === "embedded") && <div className="grid gap-3 sm:grid-cols-2"><label className="space-y-2 text-xs"><span className="block text-muted-foreground">模型 Provider</span><select aria-label="模型插件" className="h-10 w-full rounded-lg border bg-background px-3" value={provider ? `${provider.pluginId}/${provider.providerId}` : choice} onChange={e => setChoice(e.target.value)}><option value="">选择 Provider</option>{providers.map(p => <option key={`${p.pluginId}/${p.providerId}`} value={`${p.pluginId}/${p.providerId}`}>{p.name}</option>)}</select></label><label className="space-y-2 text-xs"><span className="block text-muted-foreground">绑定 Worker</span><select aria-label="绑定 Worker" className="h-10 w-full rounded-lg border bg-background px-3" value={worker?.workerId ?? workerId} onChange={e => setWorker(e.target.value)}><option value="">选择 Worker</option>{catalog.data.workers.map(w => <option key={w.workerId} value={w.workerId} disabled={!w.ready || !w.supported || w.paused}>{w.workerId}{!w.supported ? " · 需升级" : !w.ready ? " · 离线" : w.paused ? " · 暂停" : ""}</option>)}</select></label></div>}
-    {provider && worker?.ready && worker.supported && !worker.paused ? <WorkerAccount key={`${agentId}/${provider.pluginId}/${provider.providerId}/${worker.workerId}`} {...{ agentId, provider, worker, onUseModel, view }} onWorkerChange={setWorker} workers={catalog.data.workers} /> : <p className="rounded-xl border border-dashed p-5 text-xs text-muted-foreground">选择在线且支持模型 Provider 的 Worker 后即可登录。</p>}
+    {(providers.length > 1 || view === "embedded") && <div className="grid gap-3 sm:grid-cols-2"><label className="space-y-2 text-xs"><span className="block text-muted-foreground">模型 Provider</span><select aria-label="模型插件" className="h-10 w-full rounded-lg border bg-background px-3" value={provider ? `${provider.pluginId}/${provider.providerId}` : choice} onChange={e => setChoice(e.target.value)}><option value="">选择 Provider</option>{providers.map(p => <option key={`${p.pluginId}/${p.providerId}`} value={`${p.pluginId}/${p.providerId}`}>{p.name}</option>)}</select></label></div>}
+    {provider && worker?.ready && worker.supported && !worker.paused ? <WorkerAccount key={`${agentId}/${provider.pluginId}/${provider.providerId}/${worker.workerId}`} {...{ agentId, provider, worker, onUseModel, view }} onWorkerChange={setWorker} workers={catalog.data.workers} /> : <p className="rounded-xl border border-dashed p-5 text-xs text-muted-foreground">模型网关未运行，请联系平台管理员启动后再登录。</p>}
   </div>;
 }
 function WorkerAccount({ agentId, provider, worker, workers, onWorkerChange, onUseModel, view }: { agentId: string; provider: ModelProvider; worker: ModelWorker; workers: ModelWorker[]; onWorkerChange(value: string): void; onUseModel?: (reference: DashboardModelProviderReference, model: string) => Promise<unknown>; view: string }) {
   const client = useQueryClient(); const target = { agentId, pluginId: provider.pluginId, providerId: provider.providerId, workerId: worker.workerId };
   const account = useModelAccount(target, provider.enabled); const value = account.data?.account; const reference = accountReference(target, value);
   const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
-  const [flowId, setFlow] = useState(params.get("modelPlugin") === provider.pluginId && params.get("modelProvider") === provider.providerId && params.get("modelWorker") === worker.workerId ? params.get("modelLogin") : null);
+  const [flowId, setFlow] = useState(params.get("modelPlugin") === provider.pluginId && params.get("modelProvider") === provider.providerId ? params.get("modelLogin") : null);
   const [authorizationUrl, setAuthorizationUrl] = useState(""); const [callbackInput, setCallbackInput] = useState(""); const [copiedUrl, setCopiedUrl] = useState(false); const [submittingCallback, setSubmittingCallback] = useState(false); const [credential, setCredential] = useState(""); const [error, setError] = useState(""); const [busy, setBusy] = useState(false); const [query, setQuery] = useState("");
   const alive = useRef(true); useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const flow = useQuery<{ state: string; account?: ModelAccount }>({ queryKey: [...accountKey(target), "login", flowId], enabled: !!flowId, retry: false, refetchInterval: q => q.state.error || q.state.data?.state === "ready" ? false : 2000, queryFn: ({ signal }) => apiFetch<{ state: string; account?: ModelAccount }>(endpoint(agentId, "login/poll"), { method: "POST", body: JSON.stringify({ flowId }), signal }) });
@@ -129,7 +135,7 @@ function WorkerAccount({ agentId, provider, worker, workers, onWorkerChange, onU
       if (!alive.current) { popup?.close(); await apiFetch(endpoint(agentId, "login/cancel"), { method: "POST", body: JSON.stringify({ flowId: result.flowId }) }).catch(() => {}); return; }
       if (alive.current) { setFlow(result.flowId); setAuthorizationUrl(result.authorizationUrl); void client.invalidateQueries({ queryKey: modelKey(agentId) }); void client.invalidateQueries({ queryKey: ["luna", "agent-plugins", agentId] }); }
       if (popup) popup.location.replace(result.authorizationUrl);
-    } catch { popup?.close(); if (alive.current) setError("无法启动授权，请检查 Worker 与插件状态。"); } finally { if (alive.current) setBusy(false); }
+    } catch { popup?.close(); if (alive.current) setError("无法启动授权，请检查模型网关与插件状态。"); } finally { if (alive.current) setBusy(false); }
   }
   async function submitCallback() {
     if (!flowId || !callbackInput.trim()) return;

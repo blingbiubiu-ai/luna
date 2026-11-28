@@ -15,7 +15,7 @@ interface SecretChange { key: string; value: string | null }
 /** Plugin activation and configuration belong to the account; one cache serves every Agent page. */
 const pluginsKey = ["luna", "account-plugins"] as const;
 
-/** Plugins of the signed-in account; Worker model logins on the models tab still belong to `agentId`. */
+/** Plugins and model logins of the signed-in account. `agentId` only scopes links back to an Agent's model page. */
 export function AgentPlugins({ agentId }: { agentId: string }) {
   const search = useSyncExternalStore(appHistory.subscribe, () => appHistory.location.search, () => "");
   const params = new URLSearchParams(search); const [selectedId, setSelectedId] = useState("");
@@ -27,7 +27,7 @@ export function AgentPlugins({ agentId }: { agentId: string }) {
   const plugins = list.data.plugins;
   if (!plugins.length) return <div className="rounded-2xl border border-dashed p-8 text-sm text-muted-foreground">平台尚未加载插件，请联系平台管理员安装。</div>;
   const selected = plugins.find(p => p.id === (params.get("plugin") ?? selectedId)) ?? plugins.find(p => catalog.data?.providers.some(provider => provider.pluginId === p.id && provider.loginLabel)) ?? plugins[0];
-  function choose(id: string) { setSelectedId(id); const url = new URL(window.location.href); url.searchParams.set("plugin", id); for (const key of ["modelLogin", "modelPlugin", "modelProvider", "modelWorker"]) url.searchParams.delete(key); appHistory.replace(url.pathname + url.search); }
+  function choose(id: string) { setSelectedId(id); const url = new URL(window.location.href); url.searchParams.set("plugin", id); for (const key of ["modelLogin", "modelPlugin", "modelProvider"]) url.searchParams.delete(key); appHistory.replace(url.pathname + url.search); }
   return <div className="grid items-start gap-6 lg:grid-cols-[204px_minmax(0,1fr)]"><aside className="rounded-2xl border bg-[#fafbf8] p-2 dark:bg-card"><p className="px-3 py-3 text-[10px] font-medium tracking-wider text-muted-foreground">已安装插件 · {plugins.length}</p><div className="flex gap-1 overflow-x-auto lg:flex-col">{plugins.map(plugin => <button type="button" key={plugin.id} aria-pressed={selected.id === plugin.id} onClick={() => choose(plugin.id)} className={`flex min-w-40 items-center gap-2.5 rounded-xl px-3 py-3 text-left transition-colors lg:w-full ${selected.id === plugin.id ? "bg-[#e9eee1] dark:bg-accent" : "hover:bg-muted"}`}><Puzzle className="size-4 shrink-0 text-[#657752] dark:text-muted-foreground" /><div className="min-w-0 flex-1"><span className="block truncate text-xs font-medium">{plugin.name}</span><span className="mt-1 block text-[10px] text-muted-foreground">v{plugin.version}{!plugin.supported ? " · 待适配" : ""}</span></div><span className={`size-1.5 shrink-0 rounded-full ${plugin.enabled ? "bg-[#7b9568]" : "bg-muted-foreground/40"}`} /></button>)}</div><p className="mt-3 border-t px-3 py-3 text-xs leading-5 text-muted-foreground">这里控制插件在当前 Agent 中的使用。</p></aside><PluginDetail key={`${agentId}/${selected.id}`} agentId={agentId} plugin={selected} path={`${path}/${encodeURIComponent(selected.id)}`} hasModels={selected.supported && !!catalog.data?.providers.some(p => p.pluginId === selected.id)} /></div>;
 }
 function PluginDetail({ agentId, plugin, path, hasModels }: { agentId: string; plugin: PluginChoice; path: string; hasModels: boolean }) {

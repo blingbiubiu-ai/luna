@@ -84,6 +84,19 @@ export const SandboxConfig = z
   .strict();
 export interface SandboxConfig extends z.infer<typeof SandboxConfig> {}
 
+/** The separately run model gateway (`luna-model-gateway`), on the Service host. */
+export const ModelGatewayConfig = z
+  .object({
+    /** Loopback management listener; authenticated with the gateway's admin token. */
+    adminUrl: z.url().default("http://127.0.0.1:8096"),
+    /** Model listener as seen from the Service host; containers of the local Worker reach it through the Docker host gateway. */
+    modelUrl: z.url().default("http://127.0.0.1:8095"),
+    /** Gateway home holding `admin.token`; defaults to `<Luna home>/model-gateway`. */
+    home: z.string().min(1).optional(),
+  })
+  .strict();
+export interface ModelGatewayConfig extends z.infer<typeof ModelGatewayConfig> {}
+
 /**
  * Bootstrap-only application configuration loaded from `$LUNA_HOME/config.yaml`.
  * Platform runtime settings live in SQLite (`platform_settings`) and are managed from Dashboard.
@@ -94,6 +107,7 @@ export const AppConfig = z
     paths: PathsConfig.default(() => PathsConfig.parse({})),
     logging: LoggingConfig.default(() => LoggingConfig.parse({})),
     sandbox: SandboxConfig.default(() => SandboxConfig.parse({})),
+    modelGateway: ModelGatewayConfig.default(() => ModelGatewayConfig.parse({})),
   })
   .strict();
 export interface AppConfig extends z.infer<typeof AppConfig> {}
