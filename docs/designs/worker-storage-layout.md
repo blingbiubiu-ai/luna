@@ -1,10 +1,9 @@
 # Service and Worker storage
 
-Worker model providers add immutable code under `plugins/releases/<plugin>/<digest>`, private child
-HOME under `agents/<agent>/model-providers/<plugin>`, and a 0600 key at
-`model-provider-secrets/master.key`. Account ciphertext, immutable revisions and grant hashes are
-Worker-owned SQLite records; these directories are never Runner mounts. Service stores masked
-account references only. See [Worker Model Providers](worker-model-providers.md).
+Plugin model logins and adapters live in the model gateway's own home (`<Service home>/model-gateway`:
+`gateway.sqlite`, `secrets/master.key`, `plugins/releases/`, `owners/`), never in Service data or a
+Runner mount. Workers keep no model data; directories left by earlier releases (`plugins/releases`,
+`model-provider-secrets`, `agents/*/model-providers`) are unused. See [Model Gateway](model-gateway.md).
 
 Service defaults to `~/.luna`; Worker defaults to `~/.luna-worker`. Local and
 remote Workers use the same configuration and binding model. Service does not

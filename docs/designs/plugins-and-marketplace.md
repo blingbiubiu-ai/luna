@@ -2,15 +2,15 @@
 
 ## Purpose
 
-Plugins may also contribute Agent-scoped Worker model providers through `workerModelProviders`.
-These use a lightweight Service entrypoint and a checksummed Worker entrypoint rather than operation
-invocation. See [Worker Model Providers](worker-model-providers.md) for release delivery, isolated
-processes, credential import and execution authorization. Operation runtimes retain their existing location.
+Plugins may also contribute model providers through `workerModelProviders`. These use a lightweight
+Service entrypoint and a checksummed adapter entrypoint run by the model gateway rather than operation
+invocation. See [Model Gateway](model-gateway.md) for release delivery, isolated processes, login and
+execution keys. Operation runtimes retain their existing location.
 
 Model providers can contribute an optional OAuth login label and adapter login methods. Dashboard
-links installed providers to the model configuration page, where browser authorization binds
-an account to the selected Worker using the existing encrypted account import. Provider Profiles
-reuse that binding and model catalog instead of requiring manual API settings.
+links installed providers to the model configuration page, where browser authorization stores
+the account's login in the model gateway. Provider Profiles reuse that login and model catalog
+instead of requiring manual API settings.
 
 Plugins keep Luna Core generic while allowing trusted extensions to contribute domain-specific operations, CLI commands, runner tools, and skills. Luna Core owns installation, authorization, runtime dispatch, artifact attribution, and Dashboard management. Plugin source code and release packages live outside the core repository.
 

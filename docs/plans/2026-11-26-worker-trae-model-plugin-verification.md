@@ -2,7 +2,7 @@
 
 基础版在 `codex/worker-trae-model-plugin`（Core）和 `codex/trae-provider-plugin`
 （外部插件）两个独立 worktree 完成。原始工作区的未提交修改未搬入。
-当前实现架构见 [Worker Model Providers](../designs/worker-model-providers.md)。
+当前实现架构见 [Worker Model Providers](../designs/model-gateway.md)。
 
 ## 已实现
 

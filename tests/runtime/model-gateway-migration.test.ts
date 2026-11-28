@@ -22,10 +22,10 @@ function migrationsBefore(tag:string):string {
  return root;
 }
 
-test("0016 drops Worker-held login summaries and rewrites stored plugin references to the gateway form",()=>{
+test("0017 drops Worker-held login summaries and rewrites stored plugin references to the gateway form",()=>{
  const sqlite=new Database(":memory:");
  sqlite.run("PRAGMA foreign_keys = ON");
- migrate(drizzle(sqlite),{migrationsFolder:migrationsBefore("0016_model_gateway")});
+ migrate(drizzle(sqlite),{migrationsFolder:migrationsBefore("0017_model_gateway")});
  const old=JSON.stringify({kind:"worker-plugin",workerId:"w1",pluginId:"trae-provider",providerId:"trae-code-cn",accountId:"acc",credentialRevision:"rev",releaseSha256:"a".repeat(64)});
  sqlite.run("PRAGMA foreign_keys = OFF");
  sqlite.exec(`

@@ -31,9 +31,9 @@ Agent. Agent pages (`/agent/*`, Agent router) add a collapsible Agent sidebar be
 the rail, headed by an Agent switcher (other Agents and 新建 Agent) and grouped into
 运行, 工作空间, 用户与权限 and 运行环境. Account and platform pages show only the rail.
 Account pages hold resources shared by all of the account's Agents. The model page
-selects which Agent's default model it shows and sets (`?agent=`), and the plugin page
-selects which Agent's Worker model logins it shows, because those logins are still per
-Agent; the selector appears only when the account has more than one active Agent. The
+selects which Agent's default model it shows and sets (`?agent=`); the selector appears
+only when the account has more than one active Agent. The plugin page and its model logins
+are account-level and need no Agent. The
 former Agent addresses (`settings/agents`, `settings/workers`, `plugins`) open the account
 page for that Agent, keeping query parameters such as a model login callback.
 

@@ -59,9 +59,19 @@ otherwise. Its persistent directories must be writable by that identity.
 | Worker control | 8092 | Loopback |
 | Linux Executor callback | Worker port + 100, normally 8192 | Local Docker network; callback-only |
 | Executor control | 41000–41100 | Local host |
+| Model gateway, model API | 8095 | Containers of every Worker; per-Job keys only |
+| Model gateway, admin | 8096 | Loopback; Service only |
 
 Worker initiates the connection to `/api/worker/connect`. Service does not need
-access to remote Worker control ports. Use an HTTPS Service origin without path,
+access to remote Worker control ports. Plugin models (TRAE) are served by the model
+gateway on the Service host: install `deploy/systemd/luna-model-gateway.service`
+next to `luna.service` (`systemctl enable --now luna-model-gateway`). Containers of the
+same-host Worker reach it through the Docker host gateway without configuration. A
+remote Worker needs a route to port 8095 — for example a reverse-proxy rule that
+forwards `/model/` to `127.0.0.1:8095` — and `modelGatewayUrl` in its `worker.json`
+(such as `https://luna.example.com`). Without it, plugin-model Jobs on that Worker fail
+with `model_gateway_not_configured_for_worker`. Updating Service does not restart the
+gateway; restart it only when updating the gateway bundle or plugin releases. Use an HTTPS Service origin without path,
 query or fragment, such as `https://luna.example.com`. Docker Desktop uses
 `host.docker.internal`; Linux uses a container-reachable host gateway. Adjust
 `callbackHost`/`callbackPort` if the default callback route is unsuitable.
@@ -305,7 +315,7 @@ Worker therefore updates them without a new image: an idle container whose
 Executor is older restarts at its next Job, keeping its system disk. Rebuild
 the Runner image only for system software and container scripts.
 
-### Upgrading to account-level resources (migration 0015)
+### Upgrading to account-level resources (migration 0016)
 
 This release moves model profiles, plugin configuration and Worker bindings from
 Agents to their owner accounts. Service and every Worker must be upgraded
@@ -315,10 +325,27 @@ together: the Worker's rebind reply no longer carries an Agent ID.
 2. Before upgrading, list plugin secrets that will be cleared (they were bound to
    an Agent and cannot be moved without re-entry):
    `sqlite3 /var/lib/luna/data/luna.db "SELECT agent_id, plugin_id, secrets_json <> '{}' FROM agent_plugin_configs"`.
-3. Start the new Service once; migration `0015_account_resources` runs at startup.
+3. Start the new Service once; migration `0016_account_resources` runs at startup.
    Profile names repeated across one account's Agents get the Agent name appended.
 4. Owners re-enter any cleared plugin secrets from the Plugins page.
 5. Pending Worker binding codes from before the upgrade are discarded; issue new ones.
+
+### Upgrading to the model gateway (migration 0017)
+
+Plugin-model logins move from Workers to the model gateway. Service, gateway and every
+Worker must be upgraded together (Job requests and credentials no longer carry a model
+source).
+
+1. Drain and stop Service and Workers; back up as above.
+2. Remove the retired keys from each `worker.json` if present:
+   `jq 'del(.modelPort, .modelHost)' worker.json > worker.json.new && mv worker.json.new worker.json`
+   (keep owner-only permissions). Add `modelGatewayUrl` on Workers not on the Service host.
+3. Install and start `luna-model-gateway.service`, then start Service; migration
+   `0017_model_gateway` runs at startup.
+4. Owners sign in to TRAE again on the Plugins page and re-select the model in each
+   plugin Profile; old logins were encrypted with Worker keys and cannot be moved.
+5. Worker directories `plugins/releases`, `model-provider-secrets` and
+   `agents/*/model-providers` are unused and can be removed after verification.
 
 Restore any account Worker admission settings paused for the update. To switch a
 Worker image, drain and stop it, back up its data, resolve the new digest with

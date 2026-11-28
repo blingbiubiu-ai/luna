@@ -22,10 +22,10 @@ function migrationsBefore(tag:string):string {
  return root;
 }
 
-test("0015 moves profiles, plugin configuration and Worker access from Agents to owner accounts", () => {
+test("0016 moves profiles, plugin configuration and Worker access from Agents to owner accounts", () => {
  const sqlite=new Database(":memory:");
  sqlite.run("PRAGMA foreign_keys = ON");
- migrate(drizzle(sqlite),{migrationsFolder:migrationsBefore("0015_account_resources")});
+ migrate(drizzle(sqlite),{migrationsFolder:migrationsBefore("0016_account_resources")});
  // Seed only the rows the migration reads; Shadows and users are outside its scope.
  sqlite.run("PRAGMA foreign_keys = OFF");
  sqlite.exec(`

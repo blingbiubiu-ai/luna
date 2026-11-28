@@ -1,14 +1,15 @@
 # Agent Configuration
 
-Codex Profiles can select a [Worker plugin model source](worker-model-providers.md). The nullable
-`model_provider_json` revision field pins Worker, provider, account, credential revision and release
-digest. This source participates in execution fingerprints and is retained when a revision omits
-the field; explicit null returns to ordinary connection mode. Gateway URL/Key and plugin source
-are mutually exclusive. Plugin validation runs on the binding Worker and is checked again before activation.
+Codex Profiles can select a [plugin model source](model-gateway.md). The nullable
+`model_provider_json` revision field names provider, provider account, credential revision and release
+digest; it names no Worker. This source participates in execution fingerprints and is retained when a
+revision omits the field; explicit null returns to ordinary connection mode. Gateway URL/Key and plugin
+source are mutually exclusive. Plugin validation runs through the model gateway with a short-lived key
+and is checked again before activation.
 
 The Model Configuration page exposes account login and catalog management. "Add from Provider"
-uses the same Profile store/test/activation workflow, resolves an authorized Worker and imported
-account reference, and automatically supplies connection settings. API URL and upstream credentials
+uses the same Profile store/test/activation workflow, resolves the account's imported login
+reference, and automatically supplies connection settings. API URL and upstream credentials
 are not copied into the Profile form. A manual gateway option remains available for other sources.
 
 ## Responsibility Boundary
@@ -147,7 +148,7 @@ rejected. Existing plaintext values are never fetched by the dashboard.
 
 `/api/agent-config` acts on the signed-in Dashboard account. Library routes (types, profiles, revisions, connection tests, deletion) need no Agent. `status` and `activate` require an `agentId` query parameter naming an Agent the account owns; an `agentId` for another owner's Agent is rejected even on library routes. A platform administrator does not receive implicit access to other accounts' configurations. Connection tests resolve the revision from the account library before any secret-bearing snapshot or connection executor is called.
 
-Worker plugin model sources still pin a per-Agent Worker account, so validating or testing a revision with such a source also requires `agentId` until those accounts move to the model gateway. Runtime overview reports service health rather than a global model.
+Plugin model sources are validated against the signed-in account's gateway login; they need no Agent. Runtime overview reports service health rather than a global model.
 
 Dashboard memory pages list Agent-scoped memory entries with their origin and
 revision history ([Agent memory](agent-memory.md)). A Shadow's persona is edited

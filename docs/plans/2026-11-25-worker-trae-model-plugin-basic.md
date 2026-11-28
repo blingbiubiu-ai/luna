@@ -3,7 +3,7 @@
 日期：2026-11-25（Asia/Singapore）。
 
 状态：基础版已在独立 Core / 外部插件 worktree 实施，完成自动化、本地 fixture 链路、真实 SSO、模型连接和缓存验证。
-当前架构见 `docs/designs/worker-model-providers.md`；验收摘要见
+当前架构见 `docs/designs/model-gateway.md`；验收摘要见
 `docs/plans/2026-11-26-worker-trae-model-plugin-verification.md`。
 本文保留原始范围与实施任务，最终验证结果与边界见验收摘要。
 
@@ -403,7 +403,7 @@ Claude 编辑器不提供本插件选项，并由后端同样拒绝不支持的�
 - `docs/designs/worker-storage-layout.md`。
 - `docs/designs/execution-runtime-foundation.md`。
 - `docs/designs/database-schema.md`。
-- 新增 `docs/designs/worker-model-providers.md`。
+- 新增 `docs/designs/model-gateway.md`。
 
 原有 `model-gateway-deployment.md` 描述外部 Magpie 部署，不能误改为本功能已替换它。
 在插件 README 写清依赖版本、凭据导入、Responses 支持范围和 Worker 绑定限制。

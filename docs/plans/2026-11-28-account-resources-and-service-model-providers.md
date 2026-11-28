@@ -2,8 +2,8 @@
 
 日期：2026-11-28（Asia/Singapore）。基于 `main` 的 `0ec2c521`。
 
-状态：阶段 A 实施中（分支 `worktree-account-resources`）。阶段 0 与托管容器计划
-（[2026-11-28-hosted-containers.md](2026-11-28-hosted-containers.md)）随后进行。
+状态：阶段 A 与阶段 0 已实施（分支 `worktree-account-resources`）。验证结果与未验证项见第 9 节。
+托管容器计划（[2026-11-28-hosted-containers.md](2026-11-28-hosted-containers.md)）尚未开始。
 
 本文包含两个连续的阶段：
 
@@ -73,7 +73,7 @@ Shadow 指定哪台 Worker、Shadow 的 root 开关、插件操作的授权规�
 
 ### 4.2 迁移（一次性，线下执行）
 
-新增 `src/data/drizzle/0015_account_resources.sql`，在停机状态下随新版本启动执行一次：
+新增 `src/data/drizzle/0016_account_resources.sql`，在停机状态下随新版本启动执行一次：
 
 1. 模型配置：`account_id` 取原 Agent 的所有者。同账号下类型和名称重复的，名称后追加
    「（原 Agent 名）」。
@@ -293,7 +293,7 @@ Executor 回调、Runtime 端口 8091。Service 不新开对外端口，也不�
   `database-schema.md`、`dashboard.md`：归属改为账号。
 - `execution-runtime-foundation.md`、`worker-storage-layout.md`：Worker 绑定到账号；去掉 Worker
   模型端口、模型账号目录和钉 Worker 的描述。
-- `worker-model-providers.md`：改写为模型网关的现状文档，改名为 `model-gateway.md`。
+- `model-gateway.md`：改写为模型网关的现状文档，改名为 `model-gateway.md`。
 - `architecture-principles.md` 或 `docs/overview.md` 的运行拓扑：新增网关进程。
 - `docs/runbooks/deploy-luna.md`：一次性迁移步骤；Service 和所有 Worker 必须一起升级
   （执行协议去掉了字段）；网关的 systemd 单元、端口、反向代理转发规则和远程 Worker 的
@@ -316,3 +316,30 @@ Executor 回调、Runtime 端口 8091。Service 不新开对外端口，也不�
 | TRAE 上游对单账号的并发限制 | 未验证，阶段 0 完成条件第 6 项 |
 | 网关成为插件模型的单点：网关挂了所有插件模型任务都用不了 | 已知，网关由 systemd 自动重启；不做多实例 |
 | 凭据集中存放在平台机器上，平台管理员技术上可解密 | 已告知用户，未收到异议；写进设计文档 |
+
+## 9. 实施记录（2026-11-28）
+
+与计划的差异：
+
+- 迁移编号：主工作区有未提交的 `0015_lineage_onboarding_proactive`（已在本机库执行），本分支的迁移
+  改为 `0016_account_resources`、`0017_model_gateway`，时间戳在其之后。若该迁移最终编号或时间戳
+  变化，需要重新核对顺序。
+- 网关以独立可执行文件 `luna-model-gateway` 和 systemd 单元 `luna-model-gateway.service` 运行，没有
+  做 `luna service gateway` 子命令。
+- 插件发布物经网关管理端口安装（沿用原 Worker 的校验代码），而不是由网关直接读 Service 目录。
+- 登录回调跳转到账号级插件页；插件页的 Agent 选择器已去掉，模型页保留（用于设置某个 Agent 的默认模型）。
+
+已验证：
+
+- 全部类型检查、构建；相关测试（网关 9 项、迁移 2 项、Service 侧 8 项等）通过；与 `main` 对比没有新增失败。
+- 在 8090 上用 `~/.luna` 的副本启动分支构建和网关：迁移执行；Dashboard 账号页、平台管理后台、旧地址跳转
+  在浏览器中正常；网关状态在停止时显示不可用。
+- 一个 15 秒的模型流经网关期间杀掉并重启 Service，15 段全部收到，未中断。
+- Service 启动对账：已结束任务的 Key 被作废，旧 Key 返回 401。
+- 分支迁移在本机真实库的副本上执行：15 → 17，无外键违规。
+
+未验证（需要条件）：
+
+- 真实 TRAE 登录（需要浏览器 SSO）与真实容器任务（本机 Docker 未运行、无本地 Worker）。
+- TRAE 上游对单账号的并发限制（完成条件第 6 项）。
+- HostB 经 relay 访问网关（需要 `kinit` 查看现场 relay 配置并加一路转发）。

@@ -1,12 +1,11 @@
 # Database schema
 
-Migration `0013_worker_model_providers.sql` adds `agent_profile_revisions.model_provider_json` and
-`agent_model_provider_accounts` (Agent/Worker/plugin/provider/credential-revision key plus summary JSON).
-These Service records contain references and metadata, not upstream tokens. Worker creates its own
-`worker_model_accounts`, `worker_model_current`, `worker_model_imports`, `worker_model_grants`,
-`worker_model_jobs` and `worker_model_releases` tables. Credentials are encrypted, revisions retained,
-grant keys stored as hashes, and accepted Job model bindings kept separately from Executor secrets.
-See [Worker Model Providers](worker-model-providers.md).
+`agent_profile_revisions.model_provider_json` (added in `0013`) holds a plugin model reference.
+Migration `0017_model_gateway.sql` drops `agent_model_provider_accounts` and rewrites stored
+references (revisions and invocation configuration) to the gateway form without a Worker. Logins,
+credentials and keys live in the model gateway's own `gateway.sqlite` (`model_accounts`,
+`model_current`, `model_imports`, `model_releases`, `model_grants`), never in the Service database.
+See [Model Gateway](model-gateway.md).
 
 Service stores its business database at `$LUNA_HOME/data/luna.db`.
 `src/data/schema/` contains domain-specific TypeScript ORM definitions.
@@ -48,7 +47,7 @@ Worker ID in automatic mode and a Worker ID in bound mode. Workers and their
 paused state live in `account_workers` per `(account_id, worker_id)`. Routing changes do not move historical
 session or task data.
 
-Migration `0015_account_resources.sql` moves model profiles (`agent_profiles.account_id`),
+Migration `0016_account_resources.sql` moves model profiles (`agent_profiles.account_id`),
 plugin configuration (`account_plugin_configs`) and Worker access (`account_workers`) from
 Agents to their owner accounts in one offline step. Profile names that collide within an
 account get the source Agent name appended; for plugins the enabled, most recently updated
