@@ -47,6 +47,10 @@ Worker ID in automatic mode and a Worker ID in bound mode. Workers and their
 paused state live in `account_workers` per `(account_id, worker_id)`. Routing changes do not move historical
 session or task data.
 
+Migration `0018_hosted_containers.sql` adds `hosted_specs`, `hosted_workers` and
+`hosted_instances` (one open instance per Shadow, enforced by a partial unique index);
+see [Hosted Containers](hosted-containers.md).
+
 Migration `0016_account_resources.sql` moves model profiles (`agent_profiles.account_id`),
 plugin configuration (`account_plugin_configs`) and Worker access (`account_workers`) from
 Agents to their owner accounts in one offline step. Profile names that collide within an

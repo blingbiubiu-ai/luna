@@ -330,6 +330,23 @@ together: the Worker's rebind reply no longer carries an Agent ID.
 4. Owners re-enter any cleared plugin secrets from the Plugins page.
 5. Pending Worker binding codes from before the upgrade are discarded; issue new ones.
 
+### Hosted container Workers
+
+A hosted Worker runs other users' Shadows with hard limits. Prepare its host:
+
+1. Put the Worker data root (`/var/lib/luna-worker`) and Docker's data root on XFS
+   mounted with `prjquota` (`/etc/fstab`: `... xfs defaults,prjquota 0 0`), with
+   Docker's `overlay2` storage driver. Install `xfsprogs` on the host; the runner image
+   must provide `nsenter` (util-linux).
+2. Remove any existing `luna-execution` network so the Worker recreates it with
+   inter-container traffic disabled.
+3. `luna worker init --hosted --image ...`, bind it to an administrator account, start it.
+4. In 平台管理 → 托管容器, register it with the allocatable CPU, memory, disk and the
+   per-instance system-disk size, and check that all three guarantees show as enforced;
+   the reasons are listed when they are not.
+
+Mount the data root `nosuid` as well if any instance may be allowed root.
+
 ### Upgrading to the model gateway (migration 0017)
 
 Plugin-model logins move from Workers to the model gateway. Service, gateway and every

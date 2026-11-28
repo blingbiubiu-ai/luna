@@ -36,6 +36,7 @@ Main components:
 - **Main Runner**: the session-level reasoning runner that executes task, session-state and message commands, then returns a completion marker.
 - **Task Runner**: the runner for long-running, deliverable, or evidence-heavy work.
 - **Model Gateway**: a separate process on the Service host that keeps each account's plugin-model logins (such as TRAE) and serves those models to runners with per-Job keys, so Service restarts do not interrupt model calls.
+- **Hosted Containers**: platform-run Workers where users without their own machine run a Shadow with a preset CPU/memory/disk spec, requested by the owner and approved by an administrator.
 - **Runner Sandbox**: the Docker-backed execution boundary for Main Runner and Task Runner. Service keeps scheduling, authorization, persistence, and delivery authority.
 - **Channel Adapter**: the boundary that normalizes external channel payloads into Luna message abstractions and renders outbound channel responses.
 - **Artifacts**: durable resources produced or received by Luna. Internal references use `artifact:<id>`; user access uses signed content or preview links.
@@ -98,6 +99,7 @@ Core rules:
 - [Agent And Shadow Ownership](designs/platform-agents-and-shadows.md)
 - [Agent Configuration](designs/agent-configuration.md)
 - [Model Gateway](designs/model-gateway.md)
+- [Hosted Containers](designs/hosted-containers.md)
 - [Worker Storage](designs/worker-storage-layout.md)
 - [Runner Images](designs/runner-image-variants.md)
 - [Database Schema](designs/database-schema.md)

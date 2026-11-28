@@ -306,7 +306,7 @@ while preserving writable Shadow HOME. Other
 Shadows retain their environments. Snapshot cleanup and physical process
 shutdown are separate from invocation settlement.
 
-Runtime `resources` are Service-wide requests. Each Worker caps the CPU quota
+Runtime `resources` are Service-wide defaults; a Shadow with an active hosted container uses its spec instead (CPU, memory, data and system disk), resolved per Shadow by `RuntimeScheduler.resources` and pinned to its hosted Worker. See [Hosted Containers](hosted-containers.md). Each Worker caps the CPU quota
 at the CPU count its Docker daemon reports, so a default larger than a small
 host still starts; memory and pids limits are passed through unchanged. Docker
 failures keep the daemon's stderr in the Worker log and error details.

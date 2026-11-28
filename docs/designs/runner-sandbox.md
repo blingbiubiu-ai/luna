@@ -146,6 +146,14 @@ same-origin `Origin`. Service logs one `container_console_session` line at start
 and end (user, Agent, Shadow, Worker, environment, kind, user, duration, reason);
 there is no audit table.
 
+## Hosted containers
+
+A Shadow can run in a platform-provided container on a hosted Worker
+([Hosted Containers](hosted-containers.md)). There its HOME has an XFS project quota,
+its writable system layer a `--storage-opt` size, and containers on the Worker cannot
+reach each other (the Docker network disables inter-container traffic). Root there
+also needs the administrator's per-instance allowance.
+
 ## Shadow root access
 
 Each Shadow has a root switch (off by default), set by the Agent owner on the

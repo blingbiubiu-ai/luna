@@ -200,7 +200,7 @@ export function useContainerConsoles(agentId: string) {
   const workers = query.data?.workers ?? [];
   const hasSupportedWorker = workers.some(worker => worker.supported && !worker.error);
   const coldHint = hasSupportedWorker ? undefined
-    : query.data && workers.length === 0 ? "请先在 Worker 页面为当前 Agent 绑定在线 Worker" : "当前没有支持容器控制台的在线 Worker";
+    : query.data && workers.length === 0 ? "请先在 Workers 页面为你的账号绑定在线 Worker，或在分身设置中申请托管容器" : "当前没有支持容器控制台的在线 Worker";
   return {
     query,
     consoles,

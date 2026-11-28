@@ -198,6 +198,14 @@ Artifact policy now receives the database and resolves the artifact's actual ses
 
 Artifacts retain polymorphic owner fields and also persist Agent and Shadow IDs. Managed storage is partitioned by Agent and Shadow. Deletion and surviving-reference handling use the artifact's persisted scope. Dashboard and CLI resource requests supply Agent scope or derive it from the authenticated invocation.
 
+## Hosted container authorization
+
+Specs, hosted Workers and instance approval (`/api/platform/hosted`) require platform
+administrator authority. Only the Agent owner requests, withdraws or releases a
+Shadow's instance; administrators can also release. Registering a hosted Worker
+requires it to be bound to the administrator's account; it then serves only hosted
+instances. See [Hosted Containers](hosted-containers.md).
+
 ## Account Worker authorization
 
 `account_workers` stores the Workers bound to an account, their admission pause

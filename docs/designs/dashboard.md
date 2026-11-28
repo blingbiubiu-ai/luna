@@ -37,7 +37,7 @@ are account-level and need no Agent. The
 former Agent addresses (`settings/agents`, `settings/workers`, `plugins`) open the account
 page for that Agent, keeping query parameters such as a model login callback.
 
-平台管理 is an administrator-only console with its own menu: 插件管理
+平台管理 is an administrator-only console with its own menu: 托管容器 (`/platform/hosted`, see [Hosted Containers](hosted-containers.md)), 插件管理
 (`/platform/plugins`), 账号管理 (`/platform/accounts`) and 平台设置
 (`/platform/settings`); `/platform` opens the first. The console checks the
 administrator flag before mounting any section.
