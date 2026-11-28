@@ -32,6 +32,7 @@ export interface PreparedEnvironment { handle: EnvironmentHandle; controlCredent
 export interface ContainerSummary {
   environmentId: string; shadowId: string; mode: EnvironmentSpec["mode"]; state: EnvironmentRecord["state"]; running: boolean;
   activeJobs: number; activeStreams: number; idleSince: number | null; resources: EnvironmentSpec["resources"]; imageDigest: string;
+  dataDiskUsedBytes?: number;
   /** Root as the container runs it: off, on, or requested/refused by this host. */
   root: { requested: boolean; effective: boolean; hostAllowed: boolean; reason?: string };
 }
@@ -82,7 +83,8 @@ export class EnvironmentManager {
         && new ShadowPreparationStore(this.store.db).newer(request.spec.scope, request.spec.resourceSelection.digest, previous.spec.resourceSelection.digest);
       const target = previous && !resourcesChanged ? { ...request.spec, resourceSelection: previous.spec.resourceSelection } : request.spec;
       const limitsChanged = previous && contentHash(previous.spec.resources) !== contentHash(request.spec.resources);
-      if (previous && (previous.spec.imageDigest !== request.spec.imageDigest || rootChanged)) {
+      const systemDiskChanged = previous && previous.spec.resources.systemDiskGib !== request.spec.resources.systemDiskGib;
+      if (previous && (previous.spec.imageDigest !== request.spec.imageDigest || rootChanged || systemDiskChanged)) {
         // A new image is a new system disk, and the root switch is a launch option
         // (no-new-privileges): either way the container is replaced once idle.
         this.store.beginReplacement(id, target);
@@ -90,7 +92,9 @@ export class EnvironmentManager {
       } else if (previous && (resourcesChanged || limitsChanged)) {
         // Snapshots switch through the HOME link and limits through `docker update`, so the
         // container and its writable system layer stay. Limits still wait for an idle container.
-        if (limitsChanged && this.store.active(id).length) throw new ExecutionError(503, "environment_mount_pending");
+        // A data-disk change applies at once; CPU, memory and pids wait for an idle container.
+        if (limitsChanged && !onlyDataDiskChanged(previous.spec.resources, request.spec.resources) && this.store.active(id).length)
+          throw new ExecutionError(503, "environment_mount_pending");
         if (limitsChanged) await this.driver.updateLimits(previous, request.spec.resources);
         this.store.retarget(id, target);
       }
@@ -308,8 +312,12 @@ export class EnvironmentManager {
   /** Dashboard view of one Agent's environments on this Worker. */
   async containers(agentId: string): Promise<ContainerSummary[]> {
     const states = await this.driver.containerStates();
-    return this.store.list().filter(environment => environment.spec.scope.agentId === agentId)
-      .map(environment => this.summarize(environment, states.get(this.driver.name(environment)) === true));
+    return Promise.all(this.store.list().filter(environment => environment.spec.scope.agentId === agentId)
+      .map(async environment => {
+        const summary = this.summarize(environment, states.get(this.driver.name(environment)) === true);
+        const used = await this.driver.dataDiskUsage(environment);
+        return used === undefined ? summary : { ...summary, dataDiskUsedBytes: used };
+      }));
   }
 
   /** List live warm PTY sessions across all running containers belonging to `agentId`. */
@@ -408,7 +416,7 @@ export class EnvironmentManager {
         const rootChanged = (environment.spec.rootAccess === true) !== (spec.rootAccess === true);
         const resourcesChanged = contentHash(environment.spec.resourceSelection) !== contentHash(spec.resourceSelection);
         const limitsChanged = contentHash(environment.spec.resources) !== contentHash(spec.resources);
-        if (environment.spec.imageDigest !== spec.imageDigest || rootChanged) {
+        if (environment.spec.imageDigest !== spec.imageDigest || rootChanged || environment.spec.resources.systemDiskGib !== spec.resources.systemDiskGib) {
           this.store.beginReplacement(id, spec);
           await this.resumeReplacement(id);
           environment = this.store.require(id);
@@ -651,6 +659,10 @@ export class EnvironmentManager {
   }
 }
 
+function onlyDataDiskChanged(before: EnvironmentSpec["resources"], after: EnvironmentSpec["resources"]): boolean {
+  const { dataDiskGib: _before, ...restBefore } = before; const { dataDiskGib: _after, ...restAfter } = after;
+  return contentHash(restBefore) === contentHash(restAfter);
+}
 function withRootAccess(spec: EnvironmentSpec, rootAccess: boolean): EnvironmentSpec {
   const { rootAccess: _, ...rest } = spec;
   return rootAccess ? { ...rest, rootAccess: true } : rest;

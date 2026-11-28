@@ -32,7 +32,7 @@ export class RuntimeFiles {
       return await this.scheduler.workers.client(route.workerId).call("POST", "/v1/files", {
         ...request, spec: { protocolVersion:2,scope:prepared.scope,resourceSelection:prepared.resources,environmentId: this.scheduler.config.environmentId, scopeKey: request.scopeKey,
           mode: this.scheduler.config.mode, imageDigest: this.scheduler.workers.imageDigest(route.workerId),
-          callbackRuntimeId: this.scheduler.config.runtimeId, resources: this.scheduler.config.resources },
+          callbackRuntimeId: this.scheduler.config.runtimeId, resources: this.scheduler.resources(prepared.scope) },
       });
     } finally {
       if (--active.count === 0) this.active.delete(request.contextId);

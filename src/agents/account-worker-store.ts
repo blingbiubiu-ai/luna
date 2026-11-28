@@ -1,6 +1,6 @@
 import {and,asc,eq} from "drizzle-orm";
 import type {DrizzleDB} from "@/data";
-import {accountWorkers} from "@/data/schema";
+import {accountWorkers,hostedWorkers} from "@/data/schema";
 import {AgentError,AgentStore} from "./agent-store";
 import {existsSync} from "node:fs";
 import {join} from "node:path";
@@ -27,12 +27,15 @@ export class AccountWorkerStore {
  requireWorkerAccess(accountId:string,workerId:string):void {
   if(!this.canUse(accountId,workerId))throw new AgentError("local_worker_admin_required",403);
  }
- list(accountId:string){
+ /** Platform Workers registered for hosted containers serve only hosted instances, never the owner's Agents. */
+ private hosted():Set<string>{return new Set(this.db.select({id:hostedWorkers.workerId}).from(hostedWorkers).all().map(row=>row.id));}
+ list(accountId:string,options?:{includeHosted?:boolean}){
+  const hosted=options?.includeHosted ? new Set<string>() : this.hosted();
   return this.db.select().from(accountWorkers).where(eq(accountWorkers.accountId,accountId)).orderBy(asc(accountWorkers.workerId)).all()
-   .filter(row=>this.canUse(accountId,row.workerId));
+   .filter(row=>this.canUse(accountId,row.workerId) && !hosted.has(row.workerId));
  }
  owns(accountId:string,workerId:string):boolean {
-  return this.canUse(accountId,workerId) && !!this.row(accountId,workerId);
+  return this.canUse(accountId,workerId) && !!this.row(accountId,workerId) && !this.hosted().has(workerId);
  }
  requireOwned(accountId:string,workerId:string):void {
   this.requireWorkerAccess(accountId,workerId);
@@ -57,9 +60,11 @@ export class AccountWorkerStore {
  allowed(agentId:string,options?:{includePaused?:boolean}):string[] {
   const agent=new AgentStore(this.db).get(agentId);
   if(agent.status!=="active")throw new AgentError("agent_disabled",409);
-  return this.db.select({id:accountWorkers.workerId}).from(accountWorkers)
+  const ids=this.db.select({id:accountWorkers.workerId}).from(accountWorkers)
    .where(and(eq(accountWorkers.accountId,agent.ownerAccountId),options?.includePaused ? undefined : eq(accountWorkers.paused,false)))
    .orderBy(asc(accountWorkers.workerId)).all().map(row=>row.id).filter(id=>this.canUse(agent.ownerAccountId,id));
+  const hosted=this.hosted();
+  return ids.filter(id=>!hosted.has(id));
  }
  private row(accountId:string,workerId:string){
   return this.db.select().from(accountWorkers).where(and(eq(accountWorkers.accountId,accountId),eq(accountWorkers.workerId,workerId))).get();

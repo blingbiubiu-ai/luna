@@ -5,7 +5,7 @@ import { CONTEXT_RESET_NOTICE, retryableDelivery } from "./delivery";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { Assignment, Credentials, EnvironmentHandle, JobSnapshot, isTerminal, JobRequest } from "@luna/runner-protocol";
+import { Assignment, Credentials, EnvironmentHandle, JobSnapshot, isTerminal, JobRequest, type EnvironmentSpec } from "@luna/runner-protocol";
 import { contentHash, ExecutionError, transaction, readPrivateJson, writePrivateJson, type SqlDatabase } from "@luna/execution-store";
 import { ExecutionClient, TokenAuthority, type RpcClient } from "@luna/execution-transport";
 import { SchedulerStore, type ScheduledJob } from "./scheduler-store";
@@ -21,6 +21,8 @@ interface PrivateCredential { credentialId: string; token: string; }
 interface PreparationReply { handle: unknown; controlCredential: PrivateCredential; }
 interface CancelPreparationReply { state: string; handle?: unknown; controlCredential?: PrivateCredential; }
 
+/** Per-Shadow container limits from Service (hosted containers); undefined uses the Runtime-wide defaults. */
+export type ResourceOverride = (scope: ResourceScope) => { cpus: number; memory: string; dataDiskGib: number; systemDiskGib: number } | undefined;
 export type AllowedWorkers = (scope: ResourceScope, options?: {includePaused?: boolean}) => readonly string[];
 
 /** Reconciles durable assignments; uncertain execution always stays on its original Worker. */
@@ -35,10 +37,15 @@ export class RuntimeScheduler {
   readonly placements:ShadowPlacements;
   readonly preparation: ContextPreparationManager;
   readonly mode: RuntimeModeController;
+  /** The container limits of a Shadow's environment: its hosted spec, or the Runtime-wide defaults. */
+  resources(scope: ResourceScope): EnvironmentSpec["resources"] {
+    const override = this.resourceOverride?.(scope);
+    return override ? { ...this.config.resources, ...override } : this.config.resources;
+  }
   isContextFileBusy: (contextId: string) => boolean = () => false;
   private readonly inflight = new Set<string>();
   private stopping = false;
-  constructor(private readonly db: SqlDatabase, readonly config: RuntimeConfig, private readonly grants: TokenAuthority, readonly allowedWorkers?: AllowedWorkers,readonly preparationSettled?:(id:string)=>boolean,boundWorker?: BoundWorkerResolver) {
+  constructor(private readonly db: SqlDatabase, readonly config: RuntimeConfig, private readonly grants: TokenAuthority, readonly allowedWorkers?: AllowedWorkers,readonly preparationSettled?:(id:string)=>boolean,boundWorker?: BoundWorkerResolver,private readonly resourceOverride?: ResourceOverride) {
     this.jobs = new SchedulerStore(db); this.events = new RuntimeEventStore(db);
     this.workers = new WorkerRegistry(db, config.homeWorkerId); this.contexts = new ContextRouter(db, this.workers);
     this.placements=new ShadowPlacements(db,this.workers,boundWorker);
@@ -361,7 +368,7 @@ export class RuntimeScheduler {
 
   private prepareRequest(job: ScheduledJob) {
     return { requestId: `prep_${job.assignmentId}`, ...(job.job.resourceRevision ? { resourceRevision: job.job.resourceRevision } : {}), ...(job.job.projectId ? { projectId: job.job.projectId } : {}), occupant: { kind: "job", invocationId:job.job.invocationId,scope:job.job.scope, jobId: job.jobId, assignmentId: job.assignmentId, requestHash: job.requestHash, scopeKey: job.job.scopeKey, contextId: job.job.runnerContextId },
-      spec: { protocolVersion:2,scope:job.job.scope,resourceSelection:job.job.resources,...(job.job.rootAccess ? { rootAccess: true } : {}),environmentId: job.job.environmentId, scopeKey: job.job.scopeKey, mode: this.config.mode, imageDigest: this.workers.imageDigest(job.workerId!), callbackRuntimeId: this.config.runtimeId, resources: this.config.resources } };
+      spec: { protocolVersion:2,scope:job.job.scope,resourceSelection:job.job.resources,...(job.job.rootAccess ? { rootAccess: true } : {}),environmentId: job.job.environmentId, scopeKey: job.job.scopeKey, mode: this.config.mode, imageDigest: this.workers.imageDigest(job.workerId!), callbackRuntimeId: this.config.runtimeId, resources: this.resources(job.job.scope) } };
   }
   private ingestCredential(instanceId: string): PrivateCredential {
     const file = this.secretPath("ingest", instanceId);

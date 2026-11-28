@@ -1,4 +1,5 @@
 import {CONTAINER_HOME,WorkerShadowLayouts,containerPath} from "./shadow-layout";
+import { HostedDisk } from "./hosted-disk";
 import {WorkerShadowMounts,type ShadowMountPlan} from "./shadow-mounts";
 import type {ResourceScope} from "@luna/host-runtime/scoped-runner-resources";
 import { execFile } from "node:child_process";
@@ -31,8 +32,11 @@ export class DockerEnvironmentDriver {
    * or tests) containers run the copies baked into the image.
    */
   private readonly runtime: RunnerRuntime | undefined;
+  /** Hard disk limits and readiness of a Worker running hosted containers (`hosted: true`). */
+  readonly hosted: HostedDisk | undefined;
   constructor(private readonly db: SqlDatabase, readonly config: WorkerConfig, runtime?: RunnerRuntime) {
     this.runtime = runtime;
+    this.hosted = config.hosted ? new HostedDisk(db, args => this.docker(args), config) : undefined;
     this.contexts = new WorkerContextStore(db);
     mkdirSync(config.dataRoot,{recursive:true});
     this.layouts = new WorkerShadowLayouts(db,config.dataRoot);
@@ -77,7 +81,12 @@ export class DockerEnvironmentDriver {
     }
     this.imageRepoDigest = extractImageRepoDigestFromInspect(inspected);
     try { await this.docker(["network", "inspect", this.config.network]); }
-    catch { await this.docker(["network", "create", this.config.network]); }
+    catch { await this.docker(this.hosted ? HostedDisk.networkCreateArgs(this.config.network) : ["network", "create", this.config.network]); }
+    // A hosted Worker that cannot enforce a guarantee still runs; its heartbeat tells the platform why.
+    if (this.hosted) {
+      const readiness = await this.hosted.check();
+      if (readiness.reasons.length) console.error(JSON.stringify({ level: "warn", msg: "Hosted container limits not fully enforced", reasons: readiness.reasons }));
+    }
     await this.applyHostResourceGuardrails();
   }
   /** Prevent small hosts (e.g. 2C/4G devboxes) from overcommitting capacity or holding idle containers too long. */
@@ -145,6 +154,8 @@ export class DockerEnvironmentDriver {
       "--user", "0:0", "--oom-score-adj", "500", "--cap-drop", "ALL", ...["CHOWN", "DAC_OVERRIDE", "KILL", "SETUID", "SETGID", "SETPCAP"].flatMap((cap) => ["--cap-add", cap]),
       ...(this.rootAllowed(environment) ? [] : ["--security-opt", "no-new-privileges"]), "--tmpfs", "/tmp:rw,exec,nosuid,nodev,mode=1777", "--network", this.config.network,
       "--add-host", "host.docker.internal:host-gateway", "--publish", `${this.config.publishHost}:${deployment.port}:8080`,
+      // The system-disk size is a launch option: a different size replaces the container once idle.
+      ...(this.hosted?.systemDiskArgs(environment.spec.resources.systemDiskGib) ?? []),
       "--mount", `type=volume,src=${volume},dst=/data`, "--mount", `type=bind,src=${configFile},dst=/run/luna/executor.json,readonly`,
     ];
     for (const { source, destination, readonly } of mounts.sort((a, b) => a.destination.localeCompare(b.destination))) {
@@ -189,13 +200,24 @@ export class DockerEnvironmentDriver {
     new WorkerShadowMounts(this.db, this.config.dataRoot).activate(plan);
     writePrivateJson(configFile, executorConfig);
     await this.docker(["volume", "create", "--label", `luna.worker=${this.config.workerId}`, volume]);
+    await this.applyDataDisk(environment, environment.spec.resources);
     args.push(...await this.limitArgs(environment.spec.resources), "--label", `luna.configuration=${configuration}`, ...command);
     const id = (await this.docker(args)).trim();
     this.startedExecutor(environment);
     return id;
   }
+  /** The hosted data-disk limit is on the HOME directory, so it applies at once, with or without a container. */
+  async applyDataDisk(environment: EnvironmentRecord, resources: EnvironmentRecord["spec"]["resources"]): Promise<void> {
+    if (this.hosted && resources.dataDiskGib) await this.hosted.apply(environment.spec.scope, this.layouts.ensure(environment.spec.scope).homeSource, resources.dataDiskGib);
+  }
+  /** Bytes used on a hosted Shadow HOME, when measured. */
+  async dataDiskUsage(environment: EnvironmentRecord): Promise<number | undefined> {
+    if (!this.hosted || !environment.spec.resources.dataDiskGib) return undefined;
+    return this.hosted.usage(environment.spec.scope, this.layouts.ensure(environment.spec.scope).homeSource).catch(() => undefined);
+  }
   /** Apply changed limits in place; a missing container takes them at creation. */
   async updateLimits(environment: EnvironmentRecord, resources: EnvironmentRecord["spec"]["resources"]): Promise<void> {
+    await this.applyDataDisk(environment, resources);
     const prior = await this.inspect(environment);
     if (!prior) return;
     const hostMem = await this.dockerHostMemoryBytes();
@@ -276,6 +298,8 @@ export class DockerEnvironmentDriver {
    * container root created can be unremovable for the Worker user; a root helper removes them.
    */
   async purgeShadowFiles(scope: ResourceScope): Promise<void> {
+    // Lift a hosted quota before the tree goes, so the project ID is free and no limit lingers.
+    if (this.hosted) await this.hosted.remove(scope, this.layouts.ensure(scope).homeSource);
     for (const directory of this.layouts.remove(scope)) {
       try { rmSync(directory, { recursive: true, force: true }); continue; }
       catch (error) { if (!["EACCES", "EPERM", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error; }

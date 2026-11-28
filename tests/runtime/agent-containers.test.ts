@@ -39,6 +39,7 @@ function fakeGateway(hostAllowed = true) {
     resetError: undefined as ExecutionError | undefined,
     scheduler: {
       config: { environmentId: "luna", mode: "shared" as const, runtimeId: "runtime", resources: { memory: "2g", cpus: 2, pidsLimit: 512 }, sharedProject: undefined },
+      resources: () => ({ memory: "2g", cpus: 2, pidsLimit: 512 }),
       placements: {
         route: (_scope: unknown, allowed: readonly string[]) => {
           if (!allowed.length) throw new ExecutionError(409, "agent_workers_not_configured");

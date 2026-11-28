@@ -12,7 +12,9 @@ export const EnvironmentSpec = z.object({
   protocolVersion:z.literal(2),scope:ExecutionScope,resourceSelection:ResourceSelection,
   environmentId: Id, scopeKey: z.string().min(1).max(512), mode: z.literal("shared"),
   imageDigest: z.string().regex(/^sha256:[a-f0-9]{64}$/), callbackRuntimeId: Id,
-  resources: z.object({ memory: z.string().regex(/^\d+[mg]$/i), cpus: z.number().positive().max(256), pidsLimit: z.number().int().min(32).max(65536) }).strict(),
+  resources: z.object({ memory: z.string().regex(/^\d+[mg]$/i), cpus: z.number().positive().max(256), pidsLimit: z.number().int().min(32).max(65536),
+    /** Hosted containers only: hard limit of the Shadow HOME (data disk) and of the writable system layer. */
+    dataDiskGib: z.number().int().min(1).max(65536).optional(), systemDiskGib: z.number().int().min(1).max(65536).optional() }).strict(),
   /** The Shadow's root switch: the container allows sudo (still gated per Job by `privileged`). */
   rootAccess: z.boolean().optional(),
 }).strict();

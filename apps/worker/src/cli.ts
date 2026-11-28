@@ -24,7 +24,7 @@ function readOption(argv: readonly string[], name: string): string | undefined {
 
 export async function runWorkerCli(argv: string[], env: Env = process.env): Promise<CliResult> {
   const command = argv[0];
-  if (!command || command === "help" || argv.includes("--help") || argv.includes("-h")) return { status: "ok", output: "luna worker init [--image IMAGE] [--port PORT] [--home DIR] [--config FILE]; luna worker bind --service URL [--local] [--runtime-config FILE] [--home DIR] [--config FILE]; luna worker start|status [--home DIR] [--config FILE]; luna worker prune [--keep AGENT_ID]... [--yes] [--home DIR] [--config FILE]" };
+  if (!command || command === "help" || argv.includes("--help") || argv.includes("-h")) return { status: "ok", output: "luna worker init [--image IMAGE] [--hosted] [--port PORT] [--home DIR] [--config FILE]; luna worker bind --service URL [--local] [--runtime-config FILE] [--home DIR] [--config FILE]; luna worker start|status [--home DIR] [--config FILE]; luna worker prune [--keep AGENT_ID]... [--yes] [--home DIR] [--config FILE]" };
   const home = resolve(readOption(argv, "--home") ?? env.LUNA_WORKER_HOME ?? (readOption(argv, "--config") ? dirname(resolve(readOption(argv, "--config")!)) : defaultWorkerHome(env)));
   env = loadLunaEnvAt(home, { ...env, LUNA_WORKER_HOME: home });
   const file = resolve(readOption(argv, "--config") ?? join(home, "worker.json"));
@@ -98,6 +98,8 @@ export async function runWorkerCli(argv: string[], env: Env = process.env): Prom
         : recommendedWorkerCapacity(availableParallelism(), totalmem());
       const config = WorkerLocalConfig.parse({ dataRoot: dirname(file), imageDigest, imageRef,
         ...(imageVariant ? { imageVariant } : {}),
+        // A platform Worker for hosted containers: disk quotas and network isolation (luna worker init --hosted).
+        ...(argv.includes("--hosted") ? { hosted: true } : {}),
         capacity,
         projects: [{ projectId: "shared", hostPath: resolveSharedWorkspacePath({ home, configured: env.LUNA_WORKER_PROJECTS_DIR ?? join(home, "projects") }) }],
         port: Number(readOption(argv, "--port") ?? 8092) });

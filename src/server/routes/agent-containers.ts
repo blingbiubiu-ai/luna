@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { HostedContainerStore } from "@/hosted/hosted-container-store";
 import type { Server } from "bun";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
@@ -35,7 +36,10 @@ const Id = z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/);
 const Summary = z.object({
   environmentId: Id, shadowId: Id, mode: z.string(), state: z.string(), running: z.boolean(), activeJobs: z.number().int(),
   activeStreams: z.number().int().optional(),
-  idleSince: z.number().nullable(), resources: z.object({ memory: z.string(), cpus: z.number(), pidsLimit: z.number() }),
+  idleSince: z.number().nullable(), resources: z.object({ memory: z.string(), cpus: z.number(), pidsLimit: z.number(),
+    dataDiskGib: z.number().optional(), systemDiskGib: z.number().optional() }),
+  /** Hosted containers: bytes used on the Shadow HOME, when the Worker can measure it. */
+  dataDiskUsedBytes: z.number().nonnegative().optional(),
   imageDigest: z.string().optional(),
   root: z.object({ requested: z.boolean(), effective: z.boolean(), hostAllowed: z.boolean().optional(), reason: z.string().optional() }).optional(),
 });
@@ -73,9 +77,11 @@ export function createAgentContainerRoutes(
 ) {
   const agents = new AgentStore(db);
   const access = new AccountWorkerStore(db,()=>getGateway()?.scheduler.config.homeWorkerId);
+  const hosted = new HostedContainerStore(db);
+  /** The owner's Workers plus the hosted Workers running this Agent's hosted containers. */
   const assignedWorkers = (accountId: string, agentId: string) => {
     agents.requireOwner(accountId, agentId);
-    return new Set(access.list(accountId).map(row => row.workerId));
+    return new Set([...access.list(accountId).map(row => row.workerId), ...hosted.agentWorkerIds(agentId)]);
   };
 
   return new Hono().onError((error, c) => {
@@ -115,11 +121,15 @@ export function createAgentContainerRoutes(
     const shadow = agents.requireScope(ownerUserId, { agentId: agent.id, shadowId });
     const gateway = getGateway();
     if (!gateway) return c.json({ status: "error", code: "runtime_not_ready" }, 503);
-    const allowed = access.allowed(agent.id);
+    const hostedLimits = hosted.limits(shadowId);
+    const allowed = hostedLimits ? [hostedLimits.workerId] : access.allowed(agent.id);
     if (requestedWorkerId && !allowed.includes(requestedWorkerId)) throw new AgentError("worker_assignment_not_found", 404);
     try {
-      const placement = gateway.scheduler.placements.route(
-        { agentId: agent.id, shadowId },
+      const scope = { agentId: agent.id, shadowId };
+      // A hosted Shadow already placed elsewhere keeps its placement generation and starts on its hosted Worker.
+      const prior = hostedLimits ? gateway.scheduler.placements.find(scope) : undefined;
+      const placement = prior ? { ...prior, workerId: hostedLimits!.workerId } : gateway.scheduler.placements.route(
+        scope,
         requestedWorkerId ? [requestedWorkerId] : allowed,
         gateway.scheduler.config.sharedProject?.projectId,
       );
@@ -137,7 +147,7 @@ export function createAgentContainerRoutes(
         mode: gateway.scheduler.config.mode,
         imageDigest: gateway.scheduler.workers.imageDigest(placement.workerId),
         callbackRuntimeId: gateway.scheduler.config.runtimeId,
-        resources: gateway.scheduler.config.resources,
+        resources: gateway.scheduler.resources({ agentId: agent.id, shadowId }),
         ...(rootAccess ? { rootAccess: true } : {}),
       };
       const reply = await gateway.scheduler.workers.client(placement.workerId)
@@ -238,6 +248,10 @@ export function createAgentContainerRoutes(
     if (!container) throw new AgentError("container_not_found", 404);
     if (query.kind === "pty" && !query.contextId) {
       return c.json({ status: "error", code: "invalid_request" }, 400);
+    }
+    const hostedRoot = hosted.limits(container.shadowId);
+    if (query.kind === "terminal" && query.user === "root" && hostedRoot && !hostedRoot.rootAllowed) {
+      return c.json({ status: "error", code: "hosted_root_not_allowed", message: "平台未允许此托管容器使用 Root" }, 403);
     }
     if (query.kind === "terminal" && query.user === "root" && container.root?.hostAllowed === false) {
       const code = container.root.reason ?? "root_not_allowed";

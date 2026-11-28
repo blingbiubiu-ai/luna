@@ -11,6 +11,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { PluginDetailDashboard, PluginsDashboard } from "@/app/plugins/plugins-dashboard";
 import { PlatformAccountsPage } from "@/app/platform-accounts";
 import { PlatformSettingsPage } from "@/app/platform-settings";
+import { PlatformHostedPage } from "@/app/platform-hosted";
 import { LineageInvitePage } from "@/app/lineage-invite";
 import {
   useDashboardAgents, useDashboardMe, useDisablePlugin, useEnablePlugin, usePlugin, usePlugins,
@@ -25,6 +26,7 @@ import type { DashboardAgentChoice } from "@/lib/api/hooks";
 /** Platform administration sections, in the order of the console menu. */
 export const PLATFORM_CONSOLE_SECTIONS = [
   { title: "插件管理", href: "/platform/plugins" },
+  { title: "托管容器", href: "/platform/hosted" },
   { title: "账号管理", href: "/platform/accounts" },
   { title: "平台设置", href: "/platform/settings" },
 ] as const;
@@ -64,6 +66,7 @@ function PlatformConsole({ path }: { readonly path: string }) {
   const detail = /^\/platform\/plugins\/([^/]+)$/.exec(path);
   const page = path === "/platform/settings" ? <PlatformSettingsPage />
     : path === "/platform/accounts" ? <PlatformAccountsPage currentAccountId={me.data?.account?.id} />
+    : path === "/platform/hosted" ? <PlatformHostedPage />
     : detail ? <PlatformPluginDetail pluginId={decodeURIComponent(detail[1]!)} />
     : path === "/platform/plugins" ? <PlatformPlugins />
     : <p role="status" className="p-6 text-sm text-muted-foreground">页面不存在。</p>;

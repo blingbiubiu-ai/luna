@@ -10,7 +10,7 @@ import { Id, Sequence, type Credentials, type JobRequest, type RuntimeEvent } fr
 import { RuntimeConfig } from "./config";
 import type { ExecutionRuntime, PreparedContext, ContextPreparation } from "./execution-runtime";
 import { RuntimeFiles } from "./files";
-import { RuntimeScheduler, type AllowedWorkers } from "./scheduler";
+import { RuntimeScheduler, type AllowedWorkers, type ResourceOverride } from "./scheduler";
 import { runtimeServer } from "./server";
 import { OrphanCleanupStore } from "./orphan-cleanup";
 
@@ -44,14 +44,14 @@ export class Runtime implements ExecutionRuntime {
   ) {}
   get config(): RuntimeConfig { return this.scheduler.config; }
 
-  static async start(file: string, allowedWorkers?: AllowedWorkers, resourceSource?:WorkerResourceSource,preparationSettled?:(id:string)=>boolean, assignBoundWorker?: AssignBoundWorker,boundWorker?: BoundWorkerResolver): Promise<Runtime> {
+  static async start(file: string, allowedWorkers?: AllowedWorkers, resourceSource?:WorkerResourceSource,preparationSettled?:(id:string)=>boolean, assignBoundWorker?: AssignBoundWorker,boundWorker?: BoundWorkerResolver,resourceOverride?: ResourceOverride): Promise<Runtime> {
     const config = RuntimeConfig.parse(readPrivateJson(file));
     const db = openPlatformExecutionDatabase(join(config.dataRoot, "runtime.sqlite"));
     let runtime: Runtime;
     try {
       const grants = new TokenAuthority(db);
       grants.register("deployment-admin", config.adminToken, { role: "runtime", id: config.runtimeId });
-      const scheduler = new RuntimeScheduler(db, config, grants, allowedWorkers,preparationSettled,boundWorker);
+      const scheduler = new RuntimeScheduler(db, config, grants, allowedWorkers,preparationSettled,boundWorker,resourceOverride);
       runtime = new Runtime(scheduler, new RuntimeFiles(scheduler), config.sharedProject);
       runtime.db = db;
       runtime.gateway = new WorkerGateway(db, scheduler, resourceSource, assignBoundWorker);
@@ -141,6 +141,21 @@ export class Runtime implements ExecutionRuntime {
       }
       this.scheduler.preparation.forgetShadow(scope.shadowId);
       this.scheduler.placements.forget(scope);
+    }, signal);
+  }
+  /**
+   * Remove a Shadow's data from one Worker only (a released hosted container), keeping its
+   * placement elsewhere. Refused while any of the Shadow's work runs; the caller retries.
+   */
+  purgeShadowFromWorker(scope: ResourceScope, workerId: string, signal?: AbortSignal): Promise<void> {
+    return this.run(async () => {
+      if (this.fileOperations.isBusy(scope.shadowId) || this.scheduler.preparation.hasActiveShadow(scope.shadowId) ||
+        this.scheduler.jobs.list(true).some(job => job.job.scope.shadowId === scope.shadowId && job.workerId === workerId))
+        throw new ExecutionError(409, "shadow_execution_pending");
+      await this.scheduler.workers.client(workerId).call("DELETE",
+        `/v1/shadows/${encodeURIComponent(scope.agentId)}/${encodeURIComponent(scope.shadowId)}`, undefined,
+        AbortSignal.any([this.stopped.signal, AbortSignal.timeout(120000), ...(signal ? [signal] : [])]));
+      this.scheduler.placements.forgetWorker(scope, workerId);
     }, signal);
   }
   /** Shadows that still have a placement (and possibly Worker data). */

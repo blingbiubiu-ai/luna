@@ -1,4 +1,5 @@
 import { and, eq } from "drizzle-orm";
+import { HostedContainerStore } from "@/hosted/hosted-container-store";
 import type { DrizzleDB } from "@/data";
 import { shadowWorkerRouting } from "@/data/schema";
 import { AgentError, AgentStore, type AgentScope } from "./agent-store";
@@ -27,6 +28,8 @@ export class ShadowWorkerRoutingStore {
   save(actor: string, scope: AgentScope, routing: WorkerRouting): WorkerRouting {
     return this.db.transaction(() => {
       this.authorize(actor, scope);
+      // A hosted container fixes the Shadow's Worker until it is released.
+      if (new HostedContainerStore(this.db).limits(scope.shadowId)) throw new AgentError("hosted_instance_routes_shadow", 409);
       const agents = new AgentStore(this.db);
       agents.requireAccess(agents.ownerUserId(scope.agentId), scope.agentId);
       if (routing.mode === "bound") {

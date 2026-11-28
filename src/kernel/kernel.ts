@@ -2,6 +2,7 @@ import { AgentMemoryStore } from "@/agents/agent-memory-store";
 import {InvocationResources} from "@/runners/invocation-resources";
 import {AccountWorkerStore} from "@/agents/account-worker-store";
 import {ModelJobGrants} from "@/model-providers/job-grants";
+import {HostedContainerStore} from "@/hosted/hosted-container-store";
 import {ShadowWorkerRoutingStore} from "@/agents/shadow-worker-routing-store";
 import {AgentResourceBuilder} from "@/runners/agent-resource-builder";
 import {InvocationStore} from "@/runners/invocation-store";
@@ -521,9 +522,12 @@ class Kernel {
   private async _prepareContainerRuntimeForStartup(): Promise<void> {
     const file = runtimeConfigFile(config.paths.home, config.sandbox);
     const workerAccess=new AccountWorkerStore(this._database.db);
+    const hosted=new HostedContainerStore(this._database.db);
     this._executionRuntime = await Runtime.start(file, (scope, options)=>{
       new TaskScopeResolver(this._database.db).active(scope);
-      return workerAccess.allowed(scope.agentId, options);
+      // A Shadow with an active hosted container runs only on its hosted Worker.
+      const instance=hosted.limits(scope.shadowId);
+      return instance ? [instance.workerId] : workerAccess.allowed(scope.agentId, options);
     },(scope,digest)=>new InvocationResources(this._database.db,config.paths.home).download(scope,digest),
     id=>new InvocationStore(this._database.db).canReleasePreparation(id),
     ({accountId},workerId)=>{
@@ -534,8 +538,14 @@ class Kernel {
         throw error;
       }
     },scope=>{
+      const instance=hosted.limits(scope.shadowId);
+      if(instance)return instance.workerId;
       const routing=new ShadowWorkerRoutingStore(this._database.db).get(scope);
       return routing.mode==="bound" ? routing.workerId : undefined;
+    },scope=>{
+      // Hosted Shadows run with their spec; others use the Runtime-wide defaults (undefined).
+      const instance=hosted.limits(scope.shadowId);
+      return instance ? {cpus:instance.cpus,memory:`${instance.memoryMib}m`,dataDiskGib:instance.dataDiskGib,systemDiskGib:instance.systemDiskGib} : undefined;
     });
     const transport = this.runtimeAgentTransport;
     await transport.client.verify();
@@ -669,6 +679,14 @@ class Kernel {
     for (const scope of lifecycle.purgeable(runtime.placedShadows())) {
       try { await runtime.purgeShadow(scope); }
       catch (error) { this._logger.warn({error, ...scope}, "Deleted Shadow data purge remains pending"); }
+    }
+    // Released hosted containers: purge the Shadow's data from the hosted Worker, then return the capacity.
+    const hosted = new HostedContainerStore(this._database.db);
+    for (const instance of hosted.releasing()) {
+      try {
+        await runtime.purgeShadowFromWorker({agentId: instance.agentId, shadowId: instance.shadowId}, instance.workerId!);
+        hosted.finishRelease(instance.id);
+      } catch (error) { this._logger.warn({error, instanceId: instance.id}, "Hosted container release remains pending"); }
     }
   }
 

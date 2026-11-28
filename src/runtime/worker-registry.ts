@@ -30,7 +30,10 @@ export interface Health {
   desiredRevision?: string | undefined;
   error?: string | undefined;
   projects?: string[] | undefined;
+  /** A Worker in hosted mode reports whether each hosted-container guarantee is enforced on its host. */
+  hosted?: HostedReadiness | undefined;
 }
+export interface HostedReadiness { dataDiskQuota: boolean; systemDiskLimit: boolean; networkIsolation: boolean; reasons: string[] }
 export interface WorkerRecord { reverse?: boolean | undefined; workerId: string; endpoint: string; executorHost: string; executorPortStart: number; executorPortEnd: number; draining: boolean; lastSeen: number; lastHeartbeatAt?: number; health: Health | null; }
 
 /** Placement reads public state; control tokens stay in the private Runtime database. */

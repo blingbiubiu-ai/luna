@@ -60,6 +60,8 @@ const healthSchema = z.object({
   desiredRevision: z.string().optional(),
   error: z.string().max(512).optional(),
   projects: z.array(Id).max(256),
+  hosted: z.object({ dataDiskQuota: z.boolean(), systemDiskLimit: z.boolean(), networkIsolation: z.boolean(),
+    reasons: z.array(z.string().max(512)).max(16) }).strict().optional(),
 });
 /** The public Service listener authenticates Worker traffic independently of dashboard sessions. */
 export class WorkerGateway {

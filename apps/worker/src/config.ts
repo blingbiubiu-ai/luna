@@ -15,6 +15,8 @@ const workerFields = z.object({
   workerId: Id, runtimeId: Id, dataRoot: z.string().min(1),
   callbackPort: z.number().int().min(1024).max(65535).optional(),
   callbackHost: z.string().default("0.0.0.0"),
+  /** Runs platform hosted containers: hard disk limits and container network isolation (see hosted-disk.ts). */
+  hosted: z.boolean().default(false),
   /** How this Worker's containers reach the Luna model gateway; needed only when it is not on the Service host. */
   modelGatewayUrl: z.url().refine(value => { const url = new URL(value); return !url.username && !url.password && !url.search && !url.hash && (url.protocol === "https:" || url.protocol === "http:"); }, "HTTP(S) gateway origin required").optional(),
   runtimeEndpoint: z.url().refine((value) => new URL(value).protocol === "http:"),

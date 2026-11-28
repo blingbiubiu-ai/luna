@@ -112,6 +112,14 @@ export class ShadowPlacements {
    this.db.prepare("DELETE FROM shadow_placements WHERE shadow_id=? AND agent_id=?").run(scope.shadowId,scope.agentId);
   });
  }
+ /** Contexts routed to a Worker whose copy of the Shadow was purged rebuild on another Worker. */
+ forgetWorker(scope:ResourceScope,workerId:string):void {
+  transaction(this.db,()=>{
+   const contexts=this.db.prepare("SELECT context_id FROM shadow_context_routes WHERE shadow_id=? AND worker_id=?").all(scope.shadowId,workerId) as {context_id:string}[];
+   for(const row of contexts)this.db.prepare("DELETE FROM runtime_prepared_contexts WHERE context_id=?").run(row.context_id);
+   this.db.prepare("DELETE FROM shadow_context_routes WHERE shadow_id=? AND worker_id=?").run(scope.shadowId,workerId);
+  });
+ }
  workerIds(scope:ResourceScope):string[] {
   const shadow=this.find(scope);
   if(!shadow)return [];

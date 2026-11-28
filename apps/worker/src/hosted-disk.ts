@@ -1,0 +1,141 @@
+import { existsSync, readFileSync } from "node:fs";
+import { platform } from "node:os";
+import { resolve } from "node:path";
+import { ExecutionError, type SqlDatabase } from "@luna/execution-store";
+import type { ResourceScope } from "@luna/host-runtime/scoped-runner-resources";
+
+export type DockerRunner = (args: string[]) => Promise<string>;
+export interface HostedReadiness { dataDiskQuota: boolean; systemDiskLimit: boolean; networkIsolation: boolean; reasons: string[] }
+
+/** First project ID handed out; lower IDs are left to the host administrator. */
+const FIRST_PROJECT_ID = 100_000;
+const NETWORK_ICC = "com.docker.network.bridge.enable_icc";
+
+interface MountEntry { mountPoint: string; fsType: string; options: string[] }
+
+/** The mount containing `path`, from /proc/self/mountinfo (Linux only). */
+export function mountFor(path: string, mountinfo: string): MountEntry | undefined {
+  const target = resolve(path);
+  let best: MountEntry | undefined;
+  for (const line of mountinfo.split("\n")) {
+    const [left, right] = line.split(" - ");
+    if (!left || !right) continue;
+    const fields = left.split(" ");
+    const mountPoint = (fields[4] ?? "").replace(/\\040/g, " ");
+    const [fsType = "", , superOptions = ""] = right.split(" ");
+    if (!(target === mountPoint || target.startsWith(mountPoint.endsWith("/") ? mountPoint : `${mountPoint}/`))) continue;
+    if (!best || mountPoint.length >= best.mountPoint.length)
+      best = { mountPoint, fsType, options: [...(fields[5] ?? "").split(","), ...superOptions.split(",")] };
+  }
+  return best;
+}
+
+/** XFS with project quotas enabled (`prjquota`/`pquota`, reported by the kernel as `prjquota`). */
+export function projectQuotaReason(path: string, mount: MountEntry | undefined): string | undefined {
+  if (!mount) return `no mount found for ${path}`;
+  if (mount.fsType !== "xfs") return `${path} is on ${mount.fsType}, not XFS`;
+  if (!mount.options.some(option => ["prjquota", "pquota"].includes(option))) return `${mount.mountPoint} is not mounted with prjquota`;
+  return undefined;
+}
+
+/**
+ * Hard limits for hosted containers. The Shadow HOME gets an XFS project quota; setting it needs
+ * host root, so a short-lived privileged helper container enters the host's namespaces and runs
+ * the host's `xfs_quota`. Arguments are passed positionally, never interpolated into the script.
+ */
+export class HostedDisk {
+  readiness: HostedReadiness = { dataDiskQuota: false, systemDiskLimit: false, networkIsolation: false, reasons: ["not checked"] };
+  constructor(private readonly db: SqlDatabase, private readonly docker: DockerRunner,
+    private readonly config: { dataRoot: string; imageDigest: string; network: string }) {
+    db.exec(`CREATE TABLE IF NOT EXISTS worker_quota_projects (shadow_id TEXT PRIMARY KEY, project_id INTEGER NOT NULL UNIQUE)`);
+  }
+
+  /** Check the host once at startup; a Worker that is not ready still runs, and the platform shows why. */
+  async check(): Promise<HostedReadiness> {
+    const reasons: string[] = [];
+    const linux = platform() === "linux" && existsSync("/proc/self/mountinfo");
+    const mountinfo = linux ? readFileSync("/proc/self/mountinfo", "utf8") : "";
+    const dataReason = linux ? projectQuotaReason(this.config.dataRoot, mountFor(this.config.dataRoot, mountinfo)) : "disk quotas need a Linux host";
+    if (dataReason) reasons.push(`data disk: ${dataReason}`);
+    let systemReason: string | undefined = linux ? undefined : "disk quotas need a Linux host";
+    if (linux) {
+      try {
+        const info = JSON.parse(await this.docker(["info", "--format", "{{json .}}"])) as { Driver?: string; DockerRootDir?: string; DriverStatus?: [string, string][] };
+        const backing = info.DriverStatus?.find(([key]) => key === "Backing Filesystem")?.[1];
+        if (info.Driver !== "overlay2") systemReason = `storage driver is ${info.Driver}, not overlay2`;
+        else if (backing !== "xfs") systemReason = `Docker data is on ${backing}, not XFS`;
+        else systemReason = projectQuotaReason(info.DockerRootDir ?? "/var/lib/docker", mountFor(info.DockerRootDir ?? "/var/lib/docker", mountinfo));
+      } catch { systemReason = "docker info failed"; }
+    }
+    if (systemReason) reasons.push(`system disk: ${systemReason}`);
+    let networkReason: string | undefined;
+    try {
+      const [network] = JSON.parse(await this.docker(["network", "inspect", this.config.network])) as { Options?: Record<string, string> }[];
+      if (network?.Options?.[NETWORK_ICC] !== "false") networkReason = `network ${this.config.network} allows container-to-container traffic; remove it so the Worker recreates it isolated`;
+    } catch { networkReason = `network ${this.config.network} is missing`; }
+    if (networkReason) reasons.push(networkReason);
+    this.readiness = { dataDiskQuota: !dataReason, systemDiskLimit: !systemReason, networkIsolation: !networkReason, reasons };
+    return this.readiness;
+  }
+
+  /** `docker network create` options for a hosted Worker: no traffic between containers. */
+  static networkCreateArgs(network: string): string[] { return ["network", "create", "-o", `${NETWORK_ICC}=false`, network]; }
+
+  /** `docker run` options limiting the writable system layer. */
+  systemDiskArgs(systemDiskGib: number | undefined): string[] {
+    return systemDiskGib && this.readiness.systemDiskLimit ? ["--storage-opt", `size=${systemDiskGib}G`] : [];
+  }
+
+  projectId(scope: ResourceScope): number {
+    const row = this.db.prepare("SELECT project_id FROM worker_quota_projects WHERE shadow_id=?").get(scope.shadowId) as { project_id: number } | undefined;
+    if (row) return row.project_id;
+    const next = (this.db.prepare("SELECT MAX(project_id) AS id FROM worker_quota_projects").get() as { id: number | null }).id;
+    const id = Math.max(FIRST_PROJECT_ID, (next ?? 0) + 1);
+    this.db.prepare("INSERT INTO worker_quota_projects VALUES (?,?)").run(scope.shadowId, id);
+    return id;
+  }
+
+  /** Tag the HOME tree with the Shadow's project and set its hard block limit. Takes effect immediately. */
+  async apply(scope: ResourceScope, home: string, gib: number): Promise<void> {
+    if (!this.readiness.dataDiskQuota) return;
+    if (!Number.isInteger(gib) || gib < 1) throw new ExecutionError(422, "invalid_disk_limit");
+    await this.quota(`mnt=$(df --output=target "$1" | tail -n 1); xfs_quota -x -c "project -s -p $1 $2" "$mnt" >/dev/null; xfs_quota -x -c "limit -p bhard=$3g $2" "$mnt"`,
+      [home, String(this.projectId(scope)), String(gib)]);
+  }
+
+  /** Bytes the Shadow HOME uses under its project quota, or undefined when not measured. */
+  async usage(scope: ResourceScope, home: string): Promise<number | undefined> {
+    if (!this.readiness.dataDiskQuota) return undefined;
+    const row = this.db.prepare("SELECT project_id FROM worker_quota_projects WHERE shadow_id=?").get(scope.shadowId) as { project_id: number } | undefined;
+    if (!row) return undefined;
+    const output = await this.quota(`mnt=$(df --output=target "$1" | tail -n 1); xfs_quota -x -c "quota -p -N -b $2" "$mnt"`, [home, String(row.project_id)]);
+    return parseQuotaUsage(output);
+  }
+
+  /** Lift the limit and clear the project tag before the HOME is deleted. */
+  async remove(scope: ResourceScope, home: string): Promise<void> {
+    const row = this.db.prepare("SELECT project_id FROM worker_quota_projects WHERE shadow_id=?").get(scope.shadowId) as { project_id: number } | undefined;
+    if (!row) return;
+    if (this.readiness.dataDiskQuota && existsSync(home)) {
+      await this.quota(`mnt=$(df --output=target "$1" | tail -n 1); xfs_quota -x -c "limit -p bhard=0 $2" "$mnt"; xfs_quota -x -c "project -C -p $1 $2" "$mnt" >/dev/null`,
+        [home, String(row.project_id)]);
+    }
+    this.db.prepare("DELETE FROM worker_quota_projects WHERE shadow_id=?").run(scope.shadowId);
+  }
+
+  private quota(script: string, args: string[]): Promise<string> {
+    return this.docker(HostedDisk.helperArgs(this.config.imageDigest, script, args));
+  }
+  /** A privileged one-shot container in the host's PID namespace; nsenter runs the script in the host's mount namespace. */
+  static helperArgs(image: string, script: string, args: string[]): string[] {
+    return ["run", "--rm", "--privileged", "--pid=host", "--network", "none", "--user", "0:0", "--entrypoint", "nsenter", image,
+      "-t", "1", "-m", "--", "sh", "-c", `set -e; ${script}`, "luna-quota", ...args];
+  }
+}
+
+/** `xfs_quota -c "quota -p -N -b <id>"` prints `<device> <used KiB> <soft> <hard> ...`. */
+export function parseQuotaUsage(output: string): number | undefined {
+  const line = output.split("\n").map(item => item.trim()).find(Boolean);
+  const used = line?.split(/\s+/)[1];
+  return used && /^\d+$/.test(used) ? Number(used) * 1024 : undefined;
+}

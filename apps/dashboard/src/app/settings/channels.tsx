@@ -1,5 +1,6 @@
 import { randomId } from "@/lib/random-id";
 import { WorkerRoutingFields } from "@/components/worker-routing-fields";
+import { HostedContainerSection, useHostedActive } from "@/components/hosted-container-section";
 import { ModelSelectionField, type ShadowModelChoice } from "@/components/model-selection-field";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -114,6 +115,7 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
   const [creation, setCreation] = useState<{ key: string; name: string; shadow?: ChannelShadow } | null>(null);
   const [configureBot, setConfigureBot] = useState(false);
   const [target, setTarget] = useState<ChannelShadow | null>(null);
+  const hostedActive = useHostedActive(agent.id, target?.id);
   const [shadowName, setShadowName] = useState("");
   const [form, setForm] = useState(blank);
   const [busy, setBusy] = useState(false);
@@ -269,6 +271,8 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
     if (!row) return { env: { state: "cold" } };
     return { row, env: {
       state: row.running ? "running" : "stopped", workerId: row.workerId, cpus: row.resources.cpus, memory: row.resources.memory,
+      ...(row.resources.dataDiskGib !== undefined ? { dataDiskGib: row.resources.dataDiskGib } : {}),
+      ...(row.dataDiskUsedBytes !== undefined ? { dataDiskUsedBytes: row.dataDiskUsedBytes } : {}),
       imageCurrent: imageCurrent(row, containerWorkers), activeJobs: row.activeJobs, activeStreams: row.activeStreams,
       elsewhere: containers.filter(other => other.shadowId === shadow.id && other !== row).map(other => ({ workerId: other.workerId, running: other.running })),
     } };
@@ -407,8 +411,9 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
                 }} />
             </label>
             <WorkerRoutingFields mode={routingMode} workerId={boundWorkerId} workers={routingOptions}
-              disabled={busy || !agentActive || workers.isLoading || workers.isError}
+              disabled={busy || !agentActive || workers.isLoading || workers.isError || hostedActive}
               onModeChange={setRoutingMode} onWorkerChange={setBoundWorkerId} />
+            {target && <HostedContainerSection agentId={agent.id} shadowId={target.id} disabled={busy || !agentActive} />}
             <ModelSelectionField value={modelChoice} choices={modelChoices}
               activeLabel={modelStatus.data?.active ? `${modelStatus.data.active.name} · ${modelStatus.data.active.model}` : null}
               disabled={busy || !agentActive || modelProfiles.isLoading || modelProfiles.isError} onChange={setModelChoice} />

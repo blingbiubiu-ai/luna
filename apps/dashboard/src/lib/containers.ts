@@ -9,7 +9,8 @@ export interface ContainerRow {
   running: boolean;
   activeJobs: number;
   activeStreams?: number;
-  resources: { memory: string; cpus: number; pidsLimit: number };
+  resources: { memory: string; cpus: number; pidsLimit: number; dataDiskGib?: number; systemDiskGib?: number };
+  dataDiskUsedBytes?: number;
   imageDigest?: string;
   root?: { requested: boolean; effective: boolean; hostAllowed?: boolean; reason?: string };
   supported: boolean;

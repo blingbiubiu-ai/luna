@@ -11,6 +11,9 @@ export interface ShadowEnvironment {
   workerId?: string;
   cpus?: number;
   memory?: string;
+  /** Hosted containers: the data-disk limit and, when the Worker measures it, the bytes used. */
+  dataDiskGib?: number;
+  dataDiskUsedBytes?: number;
   /** Whether the container runs its Worker's current image; undefined when unknown. */
   imageCurrent?: boolean;
   activeJobs?: number;
@@ -53,6 +56,7 @@ export function ShadowCard({ id, avatarUrl, name, isBody, subtitle, statusTag, b
     : [
       env.workerId && `Worker ${env.workerId}`,
       env.cpus !== undefined && `${env.cpus} CPU · ${env.memory}`,
+      env.dataDiskGib !== undefined && `磁盘 ${env.dataDiskUsedBytes !== undefined ? `${(env.dataDiskUsedBytes / 1024 ** 3).toFixed(1)}G / ` : ""}${env.dataDiskGib}G`,
       env.imageCurrent === true ? "镜像最新" : env.imageCurrent === false ? "镜像待更新" : undefined,
       env.activeJobs ? `${env.activeJobs} 个任务进行中` : "空闲",
       env.activeStreams ? `${env.activeStreams} 个控制台已打开` : undefined,
