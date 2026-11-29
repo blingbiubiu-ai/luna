@@ -354,9 +354,9 @@ Worker must be upgraded together (Job requests and credentials no longer carry a
 source).
 
 1. Drain and stop Service and Workers; back up as above.
-2. Remove the retired keys from each `worker.json` if present:
-   `jq 'del(.modelPort, .modelHost)' worker.json > worker.json.new && mv worker.json.new worker.json`
-   (keep owner-only permissions). Add `modelGatewayUrl` on Workers not on the Service host.
+2. The new Worker removes the retired keys `modelPort` and `modelHost` from its `worker.json` when it
+   reads the file, so Workers upgraded remotely with one-click upgrade keep starting. Add
+   `modelGatewayUrl` on Workers not on the Service host.
 3. Install and start `luna-model-gateway.service`, then start Service; migration
    `0019_model_gateway` runs at startup.
 4. Owners sign in to TRAE again on the Plugins page and re-select the model in each

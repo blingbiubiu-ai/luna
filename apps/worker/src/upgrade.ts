@@ -4,8 +4,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { ExecutionError, readPrivateJson, writePrivateJson } from "@luna/execution-store";
-import { WorkerLocalConfig, type WorkerConfig } from "./config";
+import { ExecutionError, writePrivateJson } from "@luna/execution-store";
+import { readWorkerLocalConfig, type WorkerConfig } from "./config";
 import { extractImageRepoDigestFromInspect } from "./docker-driver";
 
 const execFileAsync = promisify(execFile);
@@ -169,7 +169,7 @@ export class WorkerUpgradeManager {
         }
         if (inspected !== this.config.imageDigest || targetImage !== this.config.imageRef) {
           if (existsSync(this.configFile)) {
-            const local = WorkerLocalConfig.parse(readPrivateJson(this.configFile));
+            const local = readWorkerLocalConfig(this.configFile);
             writePrivateJson(this.configFile, { ...local, imageDigest: inspected, imageRef: targetImage });
           }
           this.config.imageDigest = inspected;

@@ -17,7 +17,7 @@ import { RuntimeConfig } from "@/runtime/config";
 import { RuntimeScheduler } from "@/runtime/scheduler";
 import { WorkerGateway, WORKER_UPGRADE_CAPABILITY } from "@/runtime/worker-gateway";
 import { renderWorkerInstallScript } from "@/runtime/worker-release";
-import { WorkerConfig } from "../../apps/worker/src/config";
+import { readWorkerLocalConfig, WorkerConfig } from "../../apps/worker/src/config";
 import { extractImageRefFromInspect, extractImageRepoDigestFromInspect } from "../../apps/worker/src/docker-driver";
 import { WorkerUpgradeManager } from "../../apps/worker/src/upgrade";
 
@@ -276,4 +276,23 @@ test("POST /workers/:workerId/upgrade enforces account ownership and forwards up
     runtimeDb.close();
     connection.close();
   }
+});
+
+test("a Worker upgraded in place drops retired keys from its old worker.json once and starts", () => {
+  const file = join(home, "worker.json");
+  // Written by Worker 813f2bc11812 (release ca446239): modelHost was always present.
+  const old = { dataRoot: home, callbackHost: "0.0.0.0", listenHost: "127.0.0.1", port: 8092, executorHost: "127.0.0.1",
+    publishHost: "127.0.0.1", executorPortStart: 41000, executorPortEnd: 41100, imageDigest: `sha256:${"a".repeat(64)}`,
+    network: "luna-execution", runnerUid: 999, runnerGid: 996, capacity: 8, idleTimeoutMs: 600000, projects: [],
+    modelHost: "0.0.0.0", modelPort: 8093 };
+  writePrivateJson(file, old);
+  const config = readWorkerLocalConfig(file);
+  expect(config.imageDigest).toBe(old.imageDigest);
+  const stored = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+  expect("modelHost" in stored || "modelPort" in stored).toBe(false);
+  expect(stored.runnerUid).toBe(999);
+  // Any other unknown key is still rejected, and the file is left untouched.
+  writePrivateJson(file, { ...stored, surprise: true });
+  expect(() => readWorkerLocalConfig(file)).toThrow();
+  expect((JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>).surprise).toBe(true);
 });

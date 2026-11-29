@@ -6,7 +6,7 @@ import { join, resolve, dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { defaultLunaHome, loadLunaEnvAt } from "@luna/host-runtime/env";
-import { defaultWorkerHome, WorkerConfig, WorkerLocalConfig, WorkerBindingConfig } from "./config";
+import { defaultWorkerHome, readWorkerLocalConfig, WorkerConfig, WorkerLocalConfig, WorkerBindingConfig } from "./config";
 import { recommendedWorkerCapacity } from "./docker-driver";
 import { readPrivateJson, writePrivateJson } from "@luna/execution-store";
 import { ExecutionClient } from "@luna/execution-transport";
@@ -33,7 +33,7 @@ export async function runWorkerCli(argv: string[], env: Env = process.env): Prom
     if (command === "bind") {
       if (argv.includes("--image") || argv.includes("--image-digest")) return { status: "error", code: "worker_local_option", message: "Select the image with luna worker init --image IMAGE" };
       if (!existsSync(file)) return { status: "error", code: "worker_not_initialized", message: "Run luna worker init before binding" };
-      const localConfig = WorkerLocalConfig.parse(readPrivateJson(file));
+      const localConfig = readWorkerLocalConfig(file);
       const serviceUrl = readOption(argv, "--service");
       if (!serviceUrl) throw new Error("Service URL required");
       const origin = new URL(serviceUrl);
@@ -107,7 +107,7 @@ export async function runWorkerCli(argv: string[], env: Env = process.env): Prom
       return { status: "ok", output: JSON.stringify({ configFile: file }) };
     }
     if (!existsSync(file)) return { status: "error", code: "worker_not_initialized", message: "Run luna worker init first" };
-    const localConfig = WorkerLocalConfig.parse(readPrivateJson(file));
+    const localConfig = readWorkerLocalConfig(file);
     if (!existsSync(bindingFile)) return { status: "error", code: "worker_not_bound", message: "Run luna worker bind --service URL before starting" };
     const binding = WorkerBindingConfig.parse(readPrivateJson(bindingFile));
     const config = WorkerConfig.parse({ ...localConfig, ...binding, runtimeEndpoint: `http://host.docker.internal:${localConfig.port}` });
