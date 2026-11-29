@@ -18,6 +18,10 @@ export class ContextPreparationManager {
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_previous_preparations(
    invocation_id TEXT NOT NULL,input_json TEXT NOT NULL,worker_id TEXT NOT NULL,generation INTEGER NOT NULL,state TEXT NOT NULL,error TEXT,
    PRIMARY KEY(invocation_id,worker_id))`);
+  // One-time cleanup: preparations stored before the model gateway carry `modelProvider`, which the strict
+  // ContextPreparation schema no longer accepts. Job records keep it; they are never parsed again.
+  for(const table of ["runtime_preparation_intents","runtime_previous_preparations","runtime_prepared_contexts"])
+   db.exec(`UPDATE ${table} SET input_json=json_remove(input_json,'$.modelProvider') WHERE json_type(input_json,'$.modelProvider') IS NOT NULL`);
  }
  isBusy(id:string):boolean{return this.busy.has(id);}
  hasActiveShadow(shadowId: string): boolean {
@@ -157,7 +161,13 @@ export class ContextPreparationManager {
    for(const intent of intents){
     if(table==="runtime_preparation_intents" && (!this.scheduler.preparationSettled?.(intent.invocation_id)
       || this.scheduler.jobs.list(true).some(job=>job.job.invocationId===intent.invocation_id && job.placementState!=="terminal")))continue;
-    const input=ContextPreparation.parse(JSON.parse(intent.input_json));
+    // One unreadable record must not stop the release of every preparation after it.
+    const parsed=ContextPreparation.safeParse(JSON.parse(intent.input_json));
+    if(!parsed.success){
+     this.db.prepare(`UPDATE ${table} SET error='invalid_preparation_record' WHERE invocation_id=? AND worker_id=?`).run(intent.invocation_id,intent.worker_id);
+     continue;
+    }
+    const input=parsed.data;
     if(this.isBusy(input.contextId))continue;
     try{
      await this.scheduler.workers.client(intent.worker_id).call("POST","/v2/context-preparations/release",{
