@@ -164,7 +164,7 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
     setError(null);
   }
 
-  function openEditor(shadow?: ChannelShadow, row?: Channel) {
+  function openEditor(shadow?: ChannelShadow, row?: Channel, precheckBot = false) {
     const selection=shadow?.modelSelection;
     const selected=selection?.mode==="fixed" ? selection.revisionId! : "inherit";
     setModelChoice(selected);setInitialModelChoice(selected);
@@ -177,7 +177,7 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
     setShadowName(shadow?.name ?? "");
     setCreation(shadow ? null : { key: randomId(), name: "" });
     setEditing(row ?? null);
-    setConfigureBot(Boolean(row));
+    setConfigureBot(Boolean(row) || precheckBot);
     selectBot(row, row?.enabled);
     setNotice(null);
   }
@@ -309,29 +309,30 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
           </DropdownMenuItem>
           <DropdownMenuSeparator />
         </>}
-        <DropdownMenuLabel className="text-xs text-muted-foreground">{isBody ? "本体" : "分身"}</DropdownMenuLabel>
+        <DropdownMenuLabel className="text-xs text-muted-foreground">{isBody ? "默认分身" : "分身"}</DropdownMenuLabel>
         <DropdownMenuItem disabled={!agentActive} onSelect={() => openEditor(shadow, bot)}>编辑设置</DropdownMenuItem>
         {row && <DropdownMenuItem disabled={isBlocked(row) || consoles.reset.isPending}
           onSelect={() => consoles.confirmReset(row, shadow.name)}>重置系统盘…</DropdownMenuItem>}
         {agentActive && <>
           <DropdownMenuItem onSelect={() => setLifecycle({ shadowId: shadow.id, request: "status" })}>
-            {shadow.status === "active" ? "停用" : "恢复"}{isBody ? "本体" : "分身"}
+            {shadow.status === "active" ? "停用" : "恢复"}{isBody ? "默认分身" : "分身"}
           </DropdownMenuItem>
           {!isBody && <DropdownMenuItem variant="destructive" onSelect={() => setLifecycle({ shadowId: shadow.id, request: "delete" })}>删除分身…</DropdownMenuItem>}
         </>}
       </DropdownMenuContent>
     </DropdownMenu>;
     return <ShadowCard key={shadow.id} id={shadow.id} avatarUrl={shadow.avatarUrl} name={shadow.name} isBody={isBody} subtitle={subtitle}
-      statusTag={!agentActive ? "Agent 已停用" : shadow.status !== "active" ? `${isBody ? "本体" : "分身"}已停用` : undefined}
+      statusTag={!agentActive ? "Agent 已停用" : shadow.status !== "active" ? `${isBody ? "默认分身" : "分身"}已停用` : undefined}
       bot={<ShadowBotRow channel="飞书" name={bot ? bot.botIdentity?.displayName ?? bot.name : null} status={status ?? undefined}
         busy={botToggle.isPending || !agentActive}
+        onBind={() => openEditor(shadow, bot, true)}
         onAction={action => { if (action === "resecret") openEditor(shadow, bot); else if (bot) botToggle.mutate({ id: bot.id, enabled: true }); }} />}
       environment={env} coldHint={consoles.coldHint} compact={compact} selected={compact && selectedShadow === shadow.id}
       root={<ShadowRootSwitch agentId={agent.id} shadowId={shadow.id} disabled={!active}
         hostRefusal={row?.root?.hostAllowed === false ? rootReasons[row.root.reason ?? ""] ?? "当前 Worker 主机不允许使用容器 Root" : undefined} />}
       menu={menu}
       footer={agentActive && <AgentLifecycleActions agentId={agent.id} shadowId={shadow.id} name={shadow.name} status={shadow.status}
-        entityLabel={isBody ? "本体" : "分身"} canDelete={!isBody} request={lifecycleRequest}
+        entityLabel={isBody ? "默认分身" : "分身"} canDelete={!isBody} request={lifecycleRequest}
         onRequestChange={request => setLifecycle(request ? { shadowId: shadow.id, request } : null)} />}
       onOpen={kind => consoles.openShadow(shadow.id, kind)} openBlocked={openBlocked} />;
   }
@@ -379,7 +380,6 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
         {alerts}
         {query.isLoading || shadows.isLoading ? <p>正在加载…</p> : query.data && shadows.data && <div className="space-y-3">
           {cards.map(shadow => card(shadow, false))}
-          {digitalShadows.length === 0 && <p className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">尚未添加分身。</p>}
         </div>}
       </main>}
       <AlertDialog open={Boolean(unbinding)} onOpenChange={value => { if (!value && !busy) setUnbinding(null); }}>
@@ -419,7 +419,7 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
               disabled={busy || !agentActive || modelProfiles.isLoading || modelProfiles.isError} onChange={setModelChoice} />
             {modelProfiles.isError && <p role="alert" className="text-sm text-destructive">无法加载模型配置，请刷新后重试。</p>}
             {workers.isError && <p role="alert" className="text-sm text-destructive">无法加载 Worker，请刷新后重试。</p>}
-            {canConfigureBot && target?.id !== agent.defaultShadowId && !editing && <label className="flex items-center gap-2 text-sm">
+            {canConfigureBot && !editing && <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={configureBot} disabled={busy} onChange={event => setConfigureBot(event.target.checked)} />
               绑定飞书机器人
             </label>}

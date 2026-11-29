@@ -103,22 +103,43 @@
     {
       "idx": 14,
       "version": "7",
-      "when": 1796515200000,
-      "tag": "0016_account_resources",
+      "when": 1796342400000,
+      "tag": "0015_lineage_onboarding_proactive",
       "breakpoints": true
     },
     {
       "idx": 15,
       "version": "7",
-      "when": 1796601600000,
-      "tag": "0017_model_gateway",
+      "when": 1796428800000,
+      "tag": "0016_generic_shadow_onboardings",
       "breakpoints": true
     },
     {
       "idx": 16,
       "version": "7",
+      "when": 1796515200000,
+      "tag": "0017_default_shadow_uses_agent_name",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796601600000,
+      "tag": "0018_account_resources",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
       "when": 1796688000000,
-      "tag": "0018_hosted_containers",
+      "tag": "0019_model_gateway",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796774400000,
+      "tag": "0020_hosted_containers",
       "breakpoints": true
     }
   ]

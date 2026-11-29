@@ -80,6 +80,10 @@ export function createPlatformAgentRoutes(db: DrizzleDB, resumeChannels?: (job: 
       return c.json({agent: withOwnerUser(agent)}, 201);
     })
     .get("/:agentId", c => c.json({agent: withOwnerUser(store.requireOwner(actor(c), c.req.param("agentId")))}))
+    .patch("/:agentId", async c => {
+      const agent = store.rename(actor(c), c.req.param("agentId"), nameInput.parse(await c.req.json()));
+      return c.json({agent: withOwnerUser(agent)});
+    })
     .get("/:agentId/lifecycle/:jobId", c => {
       const job = new AgentLifecycleStore(db).getStatus(actor(c), c.req.param("agentId"), c.req.param("jobId"));
       return c.json({job});

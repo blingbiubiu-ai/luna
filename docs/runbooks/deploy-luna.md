@@ -315,7 +315,7 @@ Worker therefore updates them without a new image: an idle container whose
 Executor is older restarts at its next Job, keeping its system disk. Rebuild
 the Runner image only for system software and container scripts.
 
-### Upgrading to account-level resources (migration 0016)
+### Upgrading to account-level resources (migration 0018)
 
 This release moves model profiles, plugin configuration and Worker bindings from
 Agents to their owner accounts. Service and every Worker must be upgraded
@@ -325,7 +325,7 @@ together: the Worker's rebind reply no longer carries an Agent ID.
 2. Before upgrading, list plugin secrets that will be cleared (they were bound to
    an Agent and cannot be moved without re-entry):
    `sqlite3 /var/lib/luna/data/luna.db "SELECT agent_id, plugin_id, secrets_json <> '{}' FROM agent_plugin_configs"`.
-3. Start the new Service once; migration `0016_account_resources` runs at startup.
+3. Start the new Service once; migration `0018_account_resources` runs at startup.
    Profile names repeated across one account's Agents get the Agent name appended.
 4. Owners re-enter any cleared plugin secrets from the Plugins page.
 5. Pending Worker binding codes from before the upgrade are discarded; issue new ones.
@@ -347,7 +347,7 @@ A hosted Worker runs other users' Shadows with hard limits. Prepare its host:
 
 Mount the data root `nosuid` as well if any instance may be allowed root.
 
-### Upgrading to the model gateway (migration 0017)
+### Upgrading to the model gateway (migration 0019)
 
 Plugin-model logins move from Workers to the model gateway. Service, gateway and every
 Worker must be upgraded together (Job requests and credentials no longer carry a model
@@ -358,7 +358,7 @@ source).
    `jq 'del(.modelPort, .modelHost)' worker.json > worker.json.new && mv worker.json.new worker.json`
    (keep owner-only permissions). Add `modelGatewayUrl` on Workers not on the Service host.
 3. Install and start `luna-model-gateway.service`, then start Service; migration
-   `0017_model_gateway` runs at startup.
+   `0019_model_gateway` runs at startup.
 4. Owners sign in to TRAE again on the Plugins page and re-select the model in each
    plugin Profile; old logins were encrypted with Worker keys and cannot be moved.
 5. Worker directories `plugins/releases`, `model-provider-secrets` and

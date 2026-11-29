@@ -1,3 +1,4 @@
+import { Plus } from "lucide-react";
 import { IdentityAvatar } from "@/components/identity-link";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
@@ -72,7 +73,7 @@ export function ShadowCard({ id, avatarUrl, name, isBody, subtitle, statusTag, b
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
             <h2 className="truncate text-[15px] font-semibold">{name}</h2>
-            {isBody && <span className="shrink-0 rounded-full bg-muted px-2 text-[11px] text-muted-foreground">本体</span>}
+            {isBody && <span className="shrink-0 rounded-full bg-muted px-2 text-[11px] text-muted-foreground">默认</span>}
             {statusTag && <span className="shrink-0 rounded-full bg-amber-500/10 px-2 text-[11px] text-amber-700 dark:text-amber-400">{statusTag}</span>}
           </div>
           {!compact && subtitle && <p className="mt-0.5 truncate text-[12.5px] text-muted-foreground">{subtitle}</p>}
@@ -129,12 +130,20 @@ const actionLabel: Record<NonNullable<BotStatus["action"]>, string> = { enable: 
  * The channel bot row on a Shadow card, labelled 渠道机器人 so its status is never read as the
  * Shadow's. `name` is null when no bot is bound.
  */
-export function ShadowBotRow({ channel, name, status, busy, onAction }: {
-  channel: string; name: string | null; status?: BotStatus; busy?: boolean; onAction?: (action: NonNullable<BotStatus["action"]>) => void;
+export function ShadowBotRow({ channel, name, status, busy, onAction, onBind }: {
+  channel: string; name: string | null; status?: BotStatus; busy?: boolean; onAction?: (action: NonNullable<BotStatus["action"]>) => void; onBind?: () => void;
 }) {
   return <div className="mx-2.5 mb-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-1.5 text-[12.5px]">
     <span className="shrink-0 text-muted-foreground">渠道机器人</span>
-    {name === null ? <span className="text-muted-foreground">未绑定</span> : <>
+    {name === null ? <>
+      <span className="text-muted-foreground">未绑定</span>
+      {onBind && (
+        <Button size="xs" variant="default" className="ml-auto h-7 gap-1 px-2.5 text-xs" disabled={busy} onClick={onBind}>
+          <Plus className="size-3.5" />
+          绑定机器人
+        </Button>
+      )}
+    </> : <>
       <span className="min-w-0 truncate">{channel} · {name}</span>
       {status && <span title={status.detail} className={cn("shrink-0 rounded-full px-2 text-[11.5px]", toneClass[status.tone])}>{status.label}</span>}
       {status?.action && onAction && <Button size="xs" variant="outline" disabled={busy} onClick={() => onAction(status.action!)}>{actionLabel[status.action]}</Button>}

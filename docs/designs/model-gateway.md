@@ -135,7 +135,7 @@ rotation, automatic credential renewal or Anthropic compatibility is provided.
 
 ## Upgrading from Worker-held logins
 
-Migration `0017_model_gateway` drops `agent_model_provider_accounts` and rewrites
+Migration `0019_model_gateway` drops `agent_model_provider_accounts` and rewrites
 stored references to the gateway form. Logins kept by Workers were encrypted with
 each Worker's key and cannot be moved: owners sign in again, then re-select the model
 in each plugin Profile. Until then such Profiles fail with

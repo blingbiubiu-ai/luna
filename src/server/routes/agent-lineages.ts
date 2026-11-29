@@ -1,10 +1,16 @@
 import {Hono, type Context} from "hono";
 import {HTTPException} from "hono/http-exception";
-import {inArray} from "drizzle-orm";
+import {and, eq, inArray, sql} from "drizzle-orm";
 import {z} from "zod";
 import type {DrizzleDB} from "@/data";
 import {
+  accountPluginConfigs,
   accounts,
+  activeAgentConfig,
+  agentShadows,
+  channelConfigs,
+  lineageMemories,
+  shadowOnboardings,
   LINEAGE_CONTRIBUTION_KINDS,
   LINEAGE_CONTRIBUTION_STATUSES,
   LINEAGE_MAINTAINER_ROLES,
@@ -14,7 +20,10 @@ import {
 } from "@/data/schema";
 import {AgentError, AgentStore} from "@/agents/agent-store";
 import {AgentMemoryStore} from "@/agents/agent-memory-store";
+import {agentHasWorker, launchAgentOnboarding, onboardingScopeKey} from "@/agents/lineage-onboarding-routine";
 import {LineageConflictError, LineageMemoryStore, type LineageMemoryRecord} from "@/agents/lineage-memory-store";
+import {sessionCommandsFor} from "@/messaging/session-command-service";
+import {getKernel} from "./kernel";
 import {isGuardResponse, requireDashboardOnly} from "../auth/guards";
 
 const personaTemplateSchema = z.object({
@@ -23,11 +32,35 @@ const personaTemplateSchema = z.object({
   body: z.string().trim().min(1).max(8192),
 }).strict();
 
+const onboardingToolSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  checkCommand: z.string().trim().max(200).optional(),
+  installHint: z.string().trim().max(400).optional(),
+}).strict();
+
+const onboardingRepoSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  url: z.string().trim().min(1).max(400),
+  targetDir: z.string().trim().max(200).optional(),
+  postCloneHint: z.string().trim().max(400).optional(),
+}).strict();
+
+const onboardingConfigSchema = z.object({
+  autoInitiate: z.boolean().optional(),
+  welcomeNote: z.string().trim().max(1000).optional(),
+  personaChecklist: z.string().trim().max(2000).optional(),
+  tools: z.array(onboardingToolSchema).max(20).optional(),
+  gitSshGuide: z.string().trim().max(2000).optional(),
+  repos: z.array(onboardingRepoSchema).max(20).optional(),
+  customInstructions: z.string().trim().max(2000).optional(),
+}).strict();
+
 const templateSchema = z.object({
   defaultAgentNamePrefix: z.string().trim().max(60).optional(),
   personaTemplates: z.array(personaTemplateSchema).max(5).optional(),
   recommendedPlugins: z.array(z.string().trim().min(1).max(128)).max(20).optional(),
   recommendedSkills: z.array(z.string().trim().min(1).max(128)).max(20).optional(),
+  onboarding: onboardingConfigSchema.optional(),
 }).strict();
 
 const upsertLineageBody = z.object({
@@ -360,6 +393,70 @@ export function createAgentLineageRoutes(db: DrizzleDB) {
       const input = lineageDecisionBody.parse(await c.req.json());
       const result = store.lineageDecideContribution(accountId, lineage.id, c.req.param("contributionId"), input);
       return c.json(result);
+    })
+
+    // ── Onboarding Readiness & Launch Guide ──────────────────────────────────
+
+    .get("/:agentId/onboarding", c => {
+      const accountId = requireAccount(c);
+      const agentId = c.req.param("agentId");
+      const agent = agentStore.requireOwner(accountId, agentId);
+      const current = store.getActiveSubscription(agentId);
+      const memoryCount = current?.lineage
+        ? (db.select({n: sql<number>`count(*)`}).from(lineageMemories)
+            .where(and(eq(lineageMemories.lineageId, current.lineage.id), eq(lineageMemories.status, "active"))).get()?.n ?? 0)
+        : 0;
+      const hasModel = Boolean(db.select({agentId: activeAgentConfig.agent_id}).from(activeAgentConfig)
+        .where(eq(activeAgentConfig.agent_id, agentId)).get());
+      const hasWorker = agentHasWorker(db, agentId);
+      const hasChannel = Boolean(db.select({id: channelConfigs.id}).from(channelConfigs)
+        .where(and(eq(channelConfigs.agentId, agentId), eq(channelConfigs.enabled, true))).get());
+      const enabledPlugins = db.select({pluginId: accountPluginConfigs.pluginId}).from(accountPluginConfigs)
+        .where(and(eq(accountPluginConfigs.accountId, agent.ownerAccountId), eq(accountPluginConfigs.enabled, true))).all()
+        .map(row => row.pluginId);
+      const activeShadows = db.select().from(agentShadows)
+        .where(and(eq(agentShadows.agentId, agentId), eq(agentShadows.status, "active"))).all();
+      const scopeKey = onboardingScopeKey(current?.subscription?.id);
+      const shadowOnboardingMap = new Map(
+        db.select().from(shadowOnboardings)
+          .where(eq(shadowOnboardings.scopeKey, scopeKey)).all()
+          .map(row => [row.shadowId, row]),
+      );
+      return c.json({
+        agent: {id: agent.id, name: agent.name, defaultShadowId: agent.defaultShadowId},
+        subscription: current?.subscription ?? null,
+        lineage: current?.lineage ?? null,
+        sourceAgentName: current?.sourceAgentName ?? null,
+        memoryCount,
+        checks: {
+          hasModel,
+          hasWorker,
+          hasChannel,
+          enabledPlugins,
+        },
+        shadowOnboardings: activeShadows.map(shadow => {
+          const record = shadowOnboardingMap.get(shadow.id);
+          return {
+            shadowId: shadow.id,
+            shadowName: shadow.name,
+            sessionId: record?.sessionId ?? null,
+            triggeredAt: record?.triggeredAt ?? null,
+          };
+        }),
+      });
+    })
+
+    .post("/:agentId/onboarding/launch", async c => {
+      const accountId = requireAccount(c);
+      const agentId = c.req.param("agentId");
+      agentStore.requireOwner(accountId, agentId);
+      const raw = await c.req.text();
+      const input = raw.trim()
+        ? z.object({shadowId: z.string().min(1).optional()}).strict().parse(JSON.parse(raw))
+        : {};
+      const commands = sessionCommandsFor(db, id => getKernel().replyChannel(id));
+      const launched = launchAgentOnboarding(db, commands, agentId, {shadowId: input.shadowId});
+      return c.json({launched});
     })
 
     // ── Subscriber (Disciple Agent) Routes ───────────────────────────────────

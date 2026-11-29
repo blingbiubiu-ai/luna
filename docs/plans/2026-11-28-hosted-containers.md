@@ -211,7 +211,7 @@ macOS 上两项能力都不就绪，仍可用托管模式做本地联调。
 
 与计划的差异：
 
-- 迁移编号为 `0018_hosted_containers`。
+- 迁移编号为 `0020_hosted_containers`。
 - 设置目录配额的提权方式：特权辅助容器进入宿主机 PID 命名空间，用 `nsenter` 在宿主机挂载命名空间里运行宿主机的
   `xfs_quota`（需要宿主机装 `xfsprogs`、镜像有 `nsenter`），未用 sudo 规则。
 - 释放时数据清理沿用 Shadow 删除的规则：该 Shadow 在托管 Worker 上仍有任务或准备记录时等待，每分钟重试。

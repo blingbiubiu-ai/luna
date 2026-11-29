@@ -34,12 +34,13 @@ test("rail user menu renders the authenticated dashboard user", () => {
   expect(profileHtml).not.toContain("Super Individual");
 });
 
-test("rail brand uses the Luna moon icon instead of an emoji", () => {
+test("rail brand renders the custom Luna monogram icon", () => {
   const html = renderToStaticMarkup(createElement(RailBrandForTest));
 
   expect(html).toContain('data-testid="luna-brand-icon"');
-  expect(html).toContain("lucide-moon-star");
+  expect(html).toContain("<svg");
   expect(html).toContain("Luna");
+  expect(html).not.toContain("lucide-moon-star");
   expect(html).not.toContain("📯");
 });
 

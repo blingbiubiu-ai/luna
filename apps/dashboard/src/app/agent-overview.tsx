@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useState } from "react";
 
 import { ShadowPicker, useShadowScope } from "@/components/shadow-picker";
 import { useAgentBasePath, useRouteAgent } from "@/lib/agent-route";
@@ -9,8 +10,10 @@ import {
   useSessions,
   useTasks,
 } from "@/lib/api";
+import { useAgentOnboarding } from "@/lib/api/lineage";
 
 import { HomeOverview } from "./home-overview";
+import { AgentOnboardingView } from "./onboarding";
 
 export const Route = createFileRoute("/$agentId/")({ component: AgentOverview });
 
@@ -19,6 +22,10 @@ function AgentOverview() {
   const base = useAgentBasePath();
   const selection = useShadowScope();
   const { scope } = selection;
+  const [showRuntimeOverview, setShowRuntimeOverview] = useState(false);
+
+  const onboardingQuery = useAgentOnboarding(agent.id);
+  const onboarding = onboardingQuery.data;
   const { data: tasks = [], isLoading: tasksLoading } = useTasks(scope);
   const { data: sessions = [], isLoading: sessionsLoading } = useSessions(scope);
   const { data: proactivity } = useProactivityOverview(scope);
@@ -32,6 +39,21 @@ function AgentOverview() {
   const activeModelLabel = activeProfile
     ? `${activeProfile.agentType} · ${activeProfile.model}`
     : undefined;
+
+  const hasCoreConfig = Boolean(onboarding?.checks.hasModel && onboarding?.checks.hasWorker);
+  const hasLaunchedOrUsed = Boolean(
+    onboarding?.shadowOnboardings.some(s => Boolean(s.sessionId)) || sessions.length > 0,
+  );
+  const needsOnboarding = Boolean(onboarding && (!hasCoreConfig || !hasLaunchedOrUsed));
+
+  if (needsOnboarding && !showRuntimeOverview) {
+    return (
+      <AgentOnboardingView
+        embedded
+        onViewOverview={() => setShowRuntimeOverview(true)}
+      />
+    );
+  }
 
   return (
     <HomeOverview

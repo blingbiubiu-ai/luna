@@ -73,7 +73,7 @@ Shadow 指定哪台 Worker、Shadow 的 root 开关、插件操作的授权规�
 
 ### 4.2 迁移（一次性，线下执行）
 
-新增 `src/data/drizzle/0016_account_resources.sql`，在停机状态下随新版本启动执行一次：
+新增 `src/data/drizzle/0018_account_resources.sql`，在停机状态下随新版本启动执行一次：
 
 1. 模型配置：`account_id` 取原 Agent 的所有者。同账号下类型和名称重复的，名称后追加
    「（原 Agent 名）」。
@@ -321,9 +321,8 @@ Executor 回调、Runtime 端口 8091。Service 不新开对外端口，也不�
 
 与计划的差异：
 
-- 迁移编号：主工作区有未提交的 `0015_lineage_onboarding_proactive`（已在本机库执行），本分支的迁移
-  改为 `0016_account_resources`、`0017_model_gateway`，时间戳在其之后。若该迁移最终编号或时间戳
-  变化，需要重新核对顺序。
+- 迁移编号：合入 main 时 main 已有 `0015`–`0017`（lineage 与 onboarding），本分支的迁移最终为
+  `0018_account_resources`、`0019_model_gateway`、`0020_hosted_containers`，时间戳在 main 的 `0017` 之后。
 - 网关以独立可执行文件 `luna-model-gateway` 和 systemd 单元 `luna-model-gateway.service` 运行，没有
   做 `luna service gateway` 子命令。
 - 插件发布物经网关管理端口安装（沿用原 Worker 的校验代码），而不是由网关直接读 Service 目录。

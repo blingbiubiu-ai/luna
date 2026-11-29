@@ -1,7 +1,7 @@
 # Database schema
 
 `agent_profile_revisions.model_provider_json` (added in `0013`) holds a plugin model reference.
-Migration `0017_model_gateway.sql` drops `agent_model_provider_accounts` and rewrites stored
+Migration `0019_model_gateway.sql` drops `agent_model_provider_accounts` and rewrites stored
 references (revisions and invocation configuration) to the gateway form without a Worker. Logins,
 credentials and keys live in the model gateway's own `gateway.sqlite` (`model_accounts`,
 `model_current`, `model_imports`, `model_releases`, `model_grants`), never in the Service database.
@@ -47,11 +47,11 @@ Worker ID in automatic mode and a Worker ID in bound mode. Workers and their
 paused state live in `account_workers` per `(account_id, worker_id)`. Routing changes do not move historical
 session or task data.
 
-Migration `0018_hosted_containers.sql` adds `hosted_specs`, `hosted_workers` and
+Migration `0020_hosted_containers.sql` adds `hosted_specs`, `hosted_workers` and
 `hosted_instances` (one open instance per Shadow, enforced by a partial unique index);
 see [Hosted Containers](hosted-containers.md).
 
-Migration `0016_account_resources.sql` moves model profiles (`agent_profiles.account_id`),
+Migration `0018_account_resources.sql` moves model profiles (`agent_profiles.account_id`),
 plugin configuration (`account_plugin_configs`) and Worker access (`account_workers`) from
 Agents to their owner accounts in one offline step. Profile names that collide within an
 account get the source Agent name appended; for plugins the enabled, most recently updated
@@ -90,6 +90,8 @@ Task progress shares `timeline_events`: `runner.tool` inserts on start and updat
 Migration 0010 (`0010_agent_proactivity.sql`) adds proactivity persistence: `shadow_heartbeats` (per-Shadow dedicated Heartbeat local session, activity cursor, covered window and latest command), `correlated_requests` (unified `ask` and `handoff` tracking with options, resolution payload, expiry and callback command), and `schedule_failure_notifications` (rate-limited owner DM notifications for failed schedules), alongside `task.run` schedule actions and `deferred` quiet-hours command state. See [Agent Proactivity](agent-proactivity.md).
 
 Migration 0014 (`0014_inherited_memory_lineage.sql`) adds physically isolated inherited memory tables: `agent_lineages`, `lineage_maintainers`, `lineage_invites`, `lineage_subscriptions` (with a partial unique index limiting each Agent to at most one active/pending subscription), `lineage_memories`, `lineage_memory_revisions`, FTS5 `lineage_memory_terms`, `lineage_memory_overrides`, and `lineage_contributions`. See [Agent Memory](agent-memory.md).
+
+Migrations 0015–0017 (`0015_lineage_onboarding_proactive.sql`, `0016_generic_shadow_onboardings.sql`, `0017_default_shadow_uses_agent_name.sql`) add `shadow_onboardings(scope_key, shadow_id, session_id, triggered_at)` to track per-Shadow onboarding launches (`scope_key = 'default'` or `'lineage:<subscriptionId>'`) and align existing default Shadow names with their parent Agent name.
 
 ## Process-data retention
 

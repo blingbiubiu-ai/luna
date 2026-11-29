@@ -41,7 +41,7 @@ export class AgentStore {
       tx.insert(lunaAgents).values({id, ownerAccountId: accountId, name, defaultShadowId: shadowId, status: "active", createdAt: now, updatedAt: now}).run();
       tx.insert(users).values({id: randomUUID(), agentId: id, accountId, kind: "human", displayName: account.displayName,
         avatarUrl: account.avatarUrl, status: "active", profileSource: "dashboard", createdAt: timestamp, updatedAt: timestamp}).run();
-      store.insertShadow(id, shadowId, "本体", now);
+      store.insertShadow(id, shadowId, name, now);
       store.saveReceipt(accountId, "agent.create", key, hash, id, now);
       return store.get(id);
     });
@@ -119,6 +119,18 @@ export class AgentStore {
    * The owner names a Shadow; the name then stays even if its bot is renamed.
    * An empty name hands the name back to the Shadow's bot.
    */
+  rename(accountId: string, agentId: string, input: {name: string}): AgentRecord {
+    const name = validName(input.name);
+    return this.db.transaction(tx => {
+      const store = new AgentStore(tx);
+      const agent = store.requireOwner(accountId, agentId);
+      if (agent.status === "deleted") throw new AgentError("agent_deleted", 409);
+      const now = Date.now();
+      tx.update(lunaAgents).set({name, updatedAt: now}).where(eq(lunaAgents.id, agentId)).run();
+      return {...agent, name, updatedAt: now};
+    });
+  }
+
   renameShadow(accountId: string, scope: AgentScope, input: {name: string}): ShadowRecord {
     const follow = input.name.trim() === "";
     const name = follow ? "" : validName(input.name);

@@ -42,7 +42,11 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
         : { mode: "attach_agent" as const, agentId: resolvedAgentId };
     accept.mutate(payload, {
       onSuccess: res => {
-        appHistory.push(`/agent/${encodeURIComponent(res.agentId)}/memory`);
+        appHistory.push(
+          mode === "create_agent"
+            ? `/agent/${encodeURIComponent(res.agentId)}/onboarding`
+            : `/agent/${encodeURIComponent(res.agentId)}/memory`,
+        );
       },
     });
   };

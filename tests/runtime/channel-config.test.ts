@@ -84,11 +84,10 @@ test("replacing a Shadow's Feishu application preserves history and rejects old 
  expect(() => sessions.requireReplyUserId(otherSession.id)).toThrow("session_binding_mismatch");
  expect(sessions.requireReplyUserId(newSession.id)).toBe(agents.shadow(shadowId).replyUserId);
 });
-test("owner, default Shadow and active binding constraints are transactional",async()=>{
+test("owner and active binding constraints are transactional",async()=>{
  const other=fixtureAgent(db.db,"other-owner");
  await expect(store.save(scoped(),"other-owner")).rejects.toThrow("agent_access_denied");
  await expect(store.save({...scoped(),shadowId:other.defaultShadowId},actor)).rejects.toThrow("scope_mismatch");
- await expect(store.save({...scoped(),shadowId:new AgentStore(db.db).get(agentId).defaultShadowId},actor)).rejects.toThrow("default_shadow_dashboard_only");
  expect(store.list()).toHaveLength(0);
  await store.save(scoped(),actor);
  await expect(store.save({...scoped(),id:"duplicate",appId:"cli_duplicate"},actor)).rejects.toThrow("shadow_already_bound");
