@@ -18,7 +18,8 @@ function configuredHomeWorkerId(): string | undefined {
 /** Workers bound to an account; every Agent of the account may use them. */
 export class AccountWorkerStore {
  private readonly configuredHomeWorkerId=configuredHomeWorkerId();
- constructor(private readonly db:DrizzleDB,private readonly homeWorkerId?:string|(()=>string|undefined)){}
+ /** `hostedModeWorkers`: Workers reporting hosted mode (`--hosted`), excluded from admission even before registration. */
+ constructor(private readonly db:DrizzleDB,private readonly homeWorkerId?:string|(()=>string|undefined),private readonly hostedModeWorkers?:()=>Iterable<string>){}
  /** The deployment's same-host Worker is reserved for platform administrators. */
  canUse(accountId:string,workerId:string):boolean {
   const localId=(typeof this.homeWorkerId==="function" ? this.homeWorkerId() : this.homeWorkerId) ?? this.configuredHomeWorkerId;
@@ -64,6 +65,7 @@ export class AccountWorkerStore {
    .where(and(eq(accountWorkers.accountId,agent.ownerAccountId),options?.includePaused ? undefined : eq(accountWorkers.paused,false)))
    .orderBy(asc(accountWorkers.workerId)).all().map(row=>row.id).filter(id=>this.canUse(agent.ownerAccountId,id));
   const hosted=this.hosted();
+  for(const id of this.hostedModeWorkers?.()??[])hosted.add(id);
   return ids.filter(id=>!hosted.has(id));
  }
  private row(accountId:string,workerId:string){

@@ -55,7 +55,9 @@ There is no overcommit.
 ## Scheduling and limits
 
 `hosted_workers` are excluded from their owner's ordinary Workers
-(`AccountWorkerStore`), so they never serve ordinary Agents. The kernel's Runtime
+(`AccountWorkerStore`), so they never serve ordinary Agents. A Worker whose heartbeat
+reports hosted mode is excluded from admission as well, so it serves nothing between
+binding and registration. The kernel's Runtime
 callbacks add one rule: a Shadow with an active instance is allowed and bound only to
 the instance's Worker. Owners cannot change such a Shadow's Worker routing
 (`hosted_instance_routes_shadow`).
@@ -83,6 +85,7 @@ Worker (`apps/worker/src/hosted-disk.ts`):
 | --- | --- | --- |
 | Data disk | XFS project quota on the Shadow HOME; writes beyond it fail with "no space" | Worker data root on XFS mounted with `prjquota`, `xfs_quota` on the host |
 | System disk | `docker run --storage-opt size=<N>G` | Docker `overlay2` on XFS mounted with `prjquota` |
+| Quota project | `--security-opt seccomp=<profile>` refusing `FS_IOC_FSSETXATTR` | Linux with seccomp (Docker's default) |
 | Network | The Worker creates its network with `com.docker.network.bridge.enable_icc=false`; containers still reach the host gateway, Service and the Internet | An existing network is not changed; remove it so the Worker recreates it |
 
 Setting quotas needs host root. The Worker runs a one-shot privileged container in
@@ -116,10 +119,14 @@ memory.
   the helper, writes stop at the limit with ENOSPC, raising it applies at once, `df` in
   the container shows the limit, usage is reported, and removal lifts it. An ICC-disabled
   network blocks container-to-container traffic while the host gateway stays reachable.
-- **Open:** the Runner, as the files' owner, can change a file's or directory's project ID
-  (`FS_IOC_FSSETXATTR`) and so escape the quota; container root with the Worker's
-  capabilities (no `CAP_FOWNER`) cannot change files it does not own. The quota stops
-  runaway writes, not deliberate evasion, until this is closed.
+- A file's owner could move it out of the quota by changing its project ID with
+  `ioctl(FS_IOC_FSSETXATTR)`. Hosted containers therefore run with Docker's default
+  seccomp profile (moby v28.0.0, vendored as `apps/worker/src/seccomp-default.json`) in
+  which `ioctl` is allowed for every command except that one
+  (`apps/worker/src/hosted-seccomp.ts`); the Worker writes it under its data root, named
+  by its hash. Verified on Linux: the 64-bit, int 0x80 and x32 calls fail with EPERM and
+  the project ID stays; `chattr`, `lsattr`, git, npm, bun, Python venv/pip, tar and
+  pseudo-terminals work.
 - `--storage-opt size` verified on a host whose Docker data root is on XFS `prjquota`:
   `df /` in the container shows the limit and writes stop at it.
 - No billing, expiry, per-account quota, data migration or VM backend.

@@ -521,7 +521,9 @@ class Kernel {
 
   private async _prepareContainerRuntimeForStartup(): Promise<void> {
     const file = runtimeConfigFile(config.paths.home, config.sandbox);
-    const workerAccess=new AccountWorkerStore(this._database.db);
+    // A Worker started with --hosted never serves ordinary Shadows, also before an administrator registers it.
+    const workerAccess=new AccountWorkerStore(this._database.db,undefined,()=>(this._executionRuntime?.gateway?.scheduler.workers.list()??[])
+      .filter(worker=>worker.health?.hosted).map(worker=>worker.workerId));
     const hosted=new HostedContainerStore(this._database.db);
     this._executionRuntime = await Runtime.start(file, (scope, options)=>{
       new TaskScopeResolver(this._database.db).active(scope);

@@ -1,6 +1,10 @@
 import {expect,test} from "bun:test";
 import {Database} from "bun:sqlite";
+import {mkdtempSync,readFileSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {HostedDisk,mountFor,parseQuotaUsage,projectQuotaReason} from "../../apps/worker/src/hosted-disk";
+import {FS_IOC_FSSETXATTR,hostedSeccompProfile,type SeccompRule} from "../../apps/worker/src/hosted-seccomp";
 
 // Unit tests only: commands are captured, never run. Real quota behaviour is verified on a Linux XFS host.
 const mountinfo=[
@@ -59,4 +63,30 @@ test("readiness reports each unmet guarantee instead of failing the Worker",asyn
  expect(readiness.networkIsolation).toBe(false);
  expect(readiness.reasons.some(r=>r.includes("container-to-container"))).toBe(true);
  expect(readiness.dataDiskQuota).toBe(false);expect(readiness.systemDiskLimit).toBe(false);
+});
+
+test("the hosted seccomp profile refuses only FS_IOC_FSSETXATTR, including with upper bits set",()=>{
+ const profile=JSON.parse(hostedSeccompProfile(),(_k,v,ctx?:{source:string})=>typeof v==="number"&&ctx&&!Number.isSafeInteger(v)?BigInt(ctx.source):typeof v==="number"?BigInt(v):v) as {syscalls:SeccompRule[]};
+ const ioctl=profile.syscalls.filter(rule=>rule.names.includes("ioctl"));
+ expect(ioctl.every(rule=>rule.action==="SCMP_ACT_ALLOW"&&rule.args?.length===1)).toBe(true);// no unconditional allow left
+ const args=ioctl.map(rule=>rule.args![0]!);
+ const allowed=(cmd:bigint)=>args.some(a=>a.op==="SCMP_CMP_LT"?cmd<a.value:(cmd&a.value)===a.valueTwo);
+ const X=FS_IOC_FSSETXATTR;
+ for(const cmd of [0n,0x5413n,0x801c581fn,X-1n,X+1n,0x40086602n,0xc0185879n,0xffffffffn])expect(allowed(cmd)).toBe(true);
+ for(const cmd of [X,X|1n<<32n,X|0xffffffff00000000n,0x5413n|1n<<40n,1n<<32n])expect(allowed(cmd)).toBe(false);
+ // The MASKED_EQ blocks tile (X, 2^32) exactly once.
+ const blocks=args.filter(a=>a.op==="SCMP_CMP_MASKED_EQ").map(a=>[a.valueTwo!,a.valueTwo!+(~a.value&((1n<<64n)-1n))] as const).sort((p,q)=>p[0]<q[0]?-1:1);
+ let next=X+1n;for(const [from,to] of blocks){expect(from).toBe(next);next=to+1n;}expect(next).toBe(1n<<32n);
+ expect(profile.syscalls.length).toBeGreaterThan(20);// the rest of Docker's default is kept
+});
+
+test("hosted containers launch with the seccomp profile, written once under the data root",()=>{
+ const root=mkdtempSync(join(tmpdir(),"hosted-seccomp-"));
+ try{
+  const disk=new HostedDisk(new Database(":memory:") as never,async()=>"",{dataRoot:root,imageDigest:"sha256:i",network:"n"});
+  const [flag,value]=disk.seccompArgs();
+  expect(flag).toBe("--security-opt");expect(value).toMatch(new RegExp(`^seccomp=${root}/hosted-seccomp-[0-9a-f]{12}\\.json$`));
+  expect(readFileSync(value!.slice("seccomp=".length),"utf8")).toBe(hostedSeccompProfile());
+  expect(disk.seccompArgs()).toEqual([flag!,value!]);
+ }finally{rmSync(root,{recursive:true,force:true});}
 });

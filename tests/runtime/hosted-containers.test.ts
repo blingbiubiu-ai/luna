@@ -70,6 +70,12 @@ test("an active instance pins admission and the bound Worker; hosted Workers nev
  expect(()=>new ShadowWorkerRoutingStore(connection.db).save("alice",alice,{mode:"bound",workerId:"alice-own"})).toThrow("hosted_instance_routes_shadow");
 });
 
+test("a Worker reporting hosted mode serves no ordinary Agent even before it is registered",()=>{
+ const agentId=fixtureScope(connection.db,"admin").agentId;
+ expect(new AccountWorkerStore(connection.db,undefined,()=>["pool-1"]).allowed(agentId)).toEqual(["pool-2"]);
+ expect(new AccountWorkerStore(connection.db).allowed(agentId)).toEqual(["pool-1","pool-2"]);
+});
+
 test("root needs the owner's switch and, when hosted, the administrator's allowance",()=>{
  const spec=store.createSpec("admin",small);pool();
  connection.db.insert(schema.shadowRootAccess).values({shadowId:alice.shadowId,agentId:alice.agentId,enabled:true,updatedByAccountId:"alice",updatedAt:1}).run();

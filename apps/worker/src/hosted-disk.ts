@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { platform } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { hostedSeccompProfile, profileName } from "./hosted-seccomp";
 import { ExecutionError, type SqlDatabase } from "@luna/execution-store";
 import type { ResourceScope } from "@luna/host-runtime/scoped-runner-resources";
 
@@ -80,6 +81,22 @@ export class HostedDisk {
 
   /** `docker network create` options for a hosted Worker: no traffic between containers. */
   static networkCreateArgs(network: string): string[] { return ["network", "create", "-o", `${NETWORK_ICC}=false`, network]; }
+
+  /**
+   * `docker run` options keeping files in their quota project: a seccomp profile refusing
+   * FS_IOC_FSSETXATTR. Applies on every hosted Worker; the profile's name carries its hash, so a
+   * changed profile replaces containers once idle.
+   */
+  seccompArgs(): string[] {
+    if (!this.seccompFile) {
+      const profile = hostedSeccompProfile();
+      const file = join(this.config.dataRoot, profileName(profile));
+      if (!existsSync(file)) writeFileSync(file, profile, { mode: 0o644 });
+      this.seccompFile = file;
+    }
+    return ["--security-opt", `seccomp=${this.seccompFile}`];
+  }
+  private seccompFile: string | undefined;
 
   /** `docker run` options limiting the writable system layer. */
   systemDiskArgs(systemDiskGib: number | undefined): string[] {

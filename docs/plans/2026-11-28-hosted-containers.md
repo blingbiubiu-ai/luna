@@ -239,9 +239,27 @@ macOS 上两项能力都不就绪，仍可用托管模式做本地联调。
 
 - 通过：`docker run --storage-opt size=2G` 后容器内 `df /` 显示 2.0G，写 3G 停在 2.0 GiB。
 
+2026-11-29 配额绕过修复（seccomp）在 HostB 上实测：托管容器使用 Docker 默认 profile，`ioctl` 放行除
+`FS_IOC_FSSETXATTR` 以外的所有命令。64 位、int 0x80、x32 三种调用都返回 EPERM，project ID 不变；git、npm、
+bun、Python venv/pip、`cp -a`、tar、`chattr`/`lsattr`、伪终端正常。
+
+2026-11-29 端到端（分支 Service 在本机，用 `~/.luna` 副本；HostB 以 `--hosted` 初始化，经 SSH 反向隧道绑定）：
+
+- 通过：Worker 心跳报告三项保障均已强制；登记容量、建规格、申请、审批；真实任务在托管容器中完成；容器为
+  2 核 / 4G / 系统盘 10G、带 seccomp profile；HOME 的 project ID 为 100000，写 3G 停在 2G，容器内改 project ID
+  返回 EPERM；容器间不通，宿主机回调和外网可达；Service 重启后 Worker 自动重连、容量核算不变；改规格为
+  3 核 / 6G / 3G 后容器原地更新（未重建），任务正常回复；释放后容器、HOME、配额和容量全部回收。
+- **发现并修复**：以 `--hosted` 启动、尚未登记的 Worker 会被账号下的普通分身调度（实测「本体」被派到 HostB）。
+  现在心跳报告托管模式的 Worker 不参与普通准入，实测普通分身返回 `no_scoped_worker_available`。
+- 与本功能无关：两个会话的模型请求在网关上游挂起约 25 分钟（同一容器中新的 `codex exec` 13 秒返回），结束
+  进程后恢复；Service 停机期间在跑的 Job 会停在 `reconnecting`，Service 恢复后自动结束。
+- 遗留：HostB 上保留修复前「本体」的一个普通容器；HostB 的 Worker 已停止并禁用，等接入正式 Service。
+
 原列的未验证项：
 
 - 数据盘写满报错、改规格即时生效、容器内 `df` 显示、文件所有者能否绕过项目配额。
 - `--storage-opt size` 限制系统盘。
 - 关闭 ICC 后容器间不通、仍能访问宿主机回调与 Service。
 - 托管 Worker 上真实任务的端到端执行（本机 Docker 未运行）。
+
+以上各项已于 2026-11-29 在 HostB 上全部验证，见上文记录。

@@ -155,7 +155,7 @@ export class DockerEnvironmentDriver {
       ...(this.rootAllowed(environment) ? [] : ["--security-opt", "no-new-privileges"]), "--tmpfs", "/tmp:rw,exec,nosuid,nodev,mode=1777", "--network", this.config.network,
       "--add-host", "host.docker.internal:host-gateway", "--publish", `${this.config.publishHost}:${deployment.port}:8080`,
       // The system-disk size is a launch option: a different size replaces the container once idle.
-      ...(this.hosted?.systemDiskArgs(environment.spec.resources.systemDiskGib) ?? []),
+      ...(this.hosted ? [...this.hosted.seccompArgs(), ...this.hosted.systemDiskArgs(environment.spec.resources.systemDiskGib)] : []),
       "--mount", `type=volume,src=${volume},dst=/data`, "--mount", `type=bind,src=${configFile},dst=/run/luna/executor.json,readonly`,
     ];
     for (const { source, destination, readonly } of mounts.sort((a, b) => a.destination.localeCompare(b.destination))) {
