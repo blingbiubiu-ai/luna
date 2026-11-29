@@ -234,6 +234,11 @@ macOS 上两项能力都不就绪，仍可用托管模式做本地联调。
   带 Worker 能力集的容器 root（无 `CAP_FOWNER`）改不了别人的文件。
 - 未测：`--storage-opt size`（HostB 的 Docker 数据目录在 ext4 上）；托管 Worker 上的端到端真实任务。
 
+2026-11-29 HostB 的 `/dev/vdb` 重新格式化为 XFS，挂载 `/data00` 时开启 `prjquota`（fstab 已改，`/var/lib/luna-worker`
+的 bind,nosuid 挂载保留），原文件和镜像已恢复，重启后挂载、配额、Docker 和运维 agent 均正常：
+
+- 通过：`docker run --storage-opt size=2G` 后容器内 `df /` 显示 2.0G，写 3G 停在 2.0 GiB。
+
 原列的未验证项：
 
 - 数据盘写满报错、改规格即时生效、容器内 `df` 显示、文件所有者能否绕过项目配额。

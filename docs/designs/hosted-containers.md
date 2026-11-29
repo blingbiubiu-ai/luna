@@ -120,5 +120,6 @@ memory.
   (`FS_IOC_FSSETXATTR`) and so escape the quota; container root with the Worker's
   capabilities (no `CAP_FOWNER`) cannot change files it does not own. The quota stops
   runaway writes, not deliberate evasion, until this is closed.
-- `--storage-opt size` is not yet verified; it needs Docker's data root on XFS `prjquota`.
+- `--storage-opt size` verified on a host whose Docker data root is on XFS `prjquota`:
+  `df /` in the container shows the limit and writes stop at it.
 - No billing, expiry, per-account quota, data migration or VM backend.
