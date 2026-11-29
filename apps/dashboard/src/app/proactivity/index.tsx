@@ -701,7 +701,7 @@ function ShadowHeartbeatCard({
               </h3>
               {hb.isDefault && (
                 <span className="shrink-0 rounded-full bg-muted px-2 py-0.2 text-[10.5px] text-muted-foreground">
-                  本体
+                  默认
                 </span>
               )}
             </div>

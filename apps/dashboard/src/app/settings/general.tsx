@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 
 import { KnowledgeSourceSettings } from "./knowledge-source";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
@@ -235,8 +236,37 @@ function AgentSettingsLoader({ agentId, agentName }: { agentId: string; agentNam
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [saveError, setSaveError] = useState<Error | null>(null);
+  const [nameDraft, setNameDraft] = useState(agentName);
+  const [renaming, setRenaming] = useState(false);
+  const [renameSaved, setRenameSaved] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   const latestReqIdRef = useRef(0);
+
+  useEffect(() => {
+    setNameDraft(agentName);
+  }, [agentName]);
+
+  const handleRename = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = nameDraft.trim();
+    if (!trimmed || trimmed === agentName) return;
+    setRenaming(true);
+    setRenameError(null);
+    setRenameSaved(false);
+    try {
+      await apiFetch(`/agents/${encodeURIComponent(agentId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name: trimmed }),
+      });
+      await client.invalidateQueries();
+      setRenameSaved(true);
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : "重命名失败");
+    } finally {
+      setRenaming(false);
+    }
+  };
 
   const enqueueSave = (nextSettings: AgentSettings) => {
     const reqId = ++latestReqIdRef.current;
@@ -281,6 +311,34 @@ function AgentSettingsLoader({ agentId, agentName }: { agentId: string; agentNam
       </div>
       {query.error && <p role="alert" className="text-destructive">无法加载设置。{query.error.message}</p>}
       {query.isLoading && <p role="status">正在加载…</p>}
+      <section className="rounded-xl border border-border bg-card p-5">
+        <form className="space-y-3" onSubmit={e => void handleRename(e)}>
+          <div>
+            <h2 className="text-sm font-semibold">Agent 名称</h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">修改后将同步更新侧边栏、概览页与邀请展示名称。</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              aria-label="Agent 名称"
+              maxLength={100}
+              value={nameDraft}
+              disabled={renaming}
+              onChange={e => { setNameDraft(e.target.value); setRenameSaved(false); }}
+              className="h-9 max-w-sm text-sm"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              className="h-9 px-4"
+              disabled={renaming || !nameDraft.trim() || nameDraft.trim() === agentName}
+            >
+              {renaming ? "保存中…" : "保存名称"}
+            </Button>
+            {renameSaved && <span className="text-xs text-emerald-600">已更新</span>}
+          </div>
+          {renameError && <p role="alert" className="text-xs text-destructive">{renameError}</p>}
+        </form>
+      </section>
       <KnowledgeSourceSettings agentId={agentId} />
       {query.data && (
         <AgentSettingsForm

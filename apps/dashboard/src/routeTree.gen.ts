@@ -24,6 +24,7 @@ import { Route as SettingsContainersRouteImport } from './app/settings/container
 import { Route as SettingsChannelsRouteImport } from './app/settings/channels'
 import { Route as SkillsIndexRouteImport } from './app/skills/index'
 import { Route as MemoryIndexRouteImport } from './app/memory/index'
+import { Route as OnboardingRouteImport } from './app/onboarding'
 import { Route as PluginsIndexRouteImport } from './app/plugins/index'
 import { Route as SessionsIndexRouteImport } from './app/sessions/index'
 import { Route as TerminalsIndexRouteImport } from './app/terminals/index'
@@ -103,6 +104,11 @@ const MemoryIndexRoute = MemoryIndexRouteImport.update({
   path: '/memory/',
   getParentRoute: () => AgentIdRoute,
 } as any)
+const OnboardingRoute = OnboardingRouteImport.update({
+  id: '/onboarding/',
+  path: '/onboarding/',
+  getParentRoute: () => AgentIdRoute,
+} as any)
 const PluginsIndexRoute = PluginsIndexRouteImport.update({
   id: '/plugins/',
   path: '/plugins/',
@@ -161,6 +167,7 @@ export interface FileRoutesByFullPath {
   '/$agentId/sessions/': typeof SessionsIndexRoute
   '/$agentId/terminals/': typeof TerminalsIndexRoute
   '/$agentId/memory/': typeof MemoryIndexRoute
+  '/$agentId/onboarding/': typeof OnboardingRoute
   '/$agentId/plugins/': typeof PluginsIndexRoute
   '/$agentId/skills/': typeof SkillsIndexRoute
   '/$agentId/knowledge/': typeof KnowledgeIndexRoute
@@ -211,6 +218,7 @@ export interface FileRoutesById {
   '/$agentId/sessions/': typeof SessionsIndexRoute
   '/$agentId/terminals/': typeof TerminalsIndexRoute
   '/$agentId/memory/': typeof MemoryIndexRoute
+  '/$agentId/onboarding/': typeof OnboardingRoute
   '/$agentId/plugins/': typeof PluginsIndexRoute
   '/$agentId/skills/': typeof SkillsIndexRoute
   '/$agentId/knowledge/': typeof KnowledgeIndexRoute
@@ -238,6 +246,7 @@ export interface FileRouteTypes {
     | '/$agentId/sessions/'
     | '/$agentId/terminals/'
     | '/$agentId/memory/'
+    | '/$agentId/onboarding/'
     | '/$agentId/plugins/'
     | '/$agentId/skills/'
     | '/$agentId/knowledge/'
@@ -262,6 +271,7 @@ export interface FileRouteTypes {
     | '/$agentId/sessions'
     | '/$agentId/terminals'
     | '/$agentId/memory'
+    | '/$agentId/onboarding'
     | '/$agentId/plugins'
     | '/$agentId/skills'
     | '/$agentId/knowledge'
@@ -287,6 +297,7 @@ export interface FileRouteTypes {
     | '/$agentId/sessions/'
     | '/$agentId/terminals/'
     | '/$agentId/memory/'
+    | '/$agentId/onboarding/'
     | '/$agentId/plugins/'
     | '/$agentId/skills/'
     | '/$agentId/knowledge/'
@@ -312,6 +323,7 @@ interface AgentRouteChildren {
   SessionsIndexRoute: typeof SessionsIndexRoute
   TerminalsIndexRoute: typeof TerminalsIndexRoute
   MemoryIndexRoute: typeof MemoryIndexRoute
+  OnboardingRoute: typeof OnboardingRoute
   PluginsIndexRoute: typeof PluginsIndexRoute
   SkillsIndexRoute: typeof SkillsIndexRoute
   KnowledgeIndexRoute: typeof KnowledgeIndexRoute
@@ -490,6 +502,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MemoryIndexRouteImport
       parentRoute: typeof AgentIdRoute
     }
+    '/$agentId/onboarding/': {
+      id: '/$agentId/onboarding/'
+      path: '/onboarding'
+      fullPath: '/$agentId/onboarding/'
+      preLoaderRoute: typeof OnboardingRouteImport
+      parentRoute: typeof AgentIdRoute
+    }
   }
 }
 
@@ -503,6 +522,7 @@ const agentRouteChildren: AgentRouteChildren = {
   SessionsIndexRoute: SessionsIndexRoute,
   TerminalsIndexRoute: TerminalsIndexRoute,
   MemoryIndexRoute: MemoryIndexRoute,
+  OnboardingRoute: OnboardingRoute,
   PluginsIndexRoute: PluginsIndexRoute,
   SkillsIndexRoute: SkillsIndexRoute,
   KnowledgeIndexRoute: KnowledgeIndexRoute,

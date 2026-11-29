@@ -2,7 +2,7 @@ import {sql} from "drizzle-orm";
 import {check, index, integer, primaryKey, sqliteTable, text, uniqueIndex} from "drizzle-orm/sqlite-core";
 import {accounts} from "./accounts";
 import {agentMemories} from "./agent-memories";
-import {lunaAgents} from "./luna-agents";
+import {agentShadows, lunaAgents} from "./luna-agents";
 
 export const LINEAGE_MEMORY_TYPES = ["procedure", "feedback", "reference", "project"] as const;
 export type LineageMemoryType = typeof LINEAGE_MEMORY_TYPES[number];
@@ -50,11 +50,35 @@ export interface LineagePersonaTemplate {
   body: string;
 }
 
+export interface LineageOnboardingTool {
+  name: string;
+  checkCommand?: string | undefined;
+  installHint?: string | undefined;
+}
+
+export interface LineageOnboardingRepo {
+  name: string;
+  url: string;
+  targetDir?: string | undefined;
+  postCloneHint?: string | undefined;
+}
+
+export interface LineageOnboardingConfig {
+  autoInitiate?: boolean | undefined;
+  welcomeNote?: string | undefined;
+  personaChecklist?: string | undefined;
+  tools?: LineageOnboardingTool[] | undefined;
+  gitSshGuide?: string | undefined;
+  repos?: LineageOnboardingRepo[] | undefined;
+  customInstructions?: string | undefined;
+}
+
 export interface LineageTemplateConfig {
   defaultAgentNamePrefix?: string | undefined;
   personaTemplates?: LineagePersonaTemplate[] | undefined;
   recommendedPlugins?: string[] | undefined;
   recommendedSkills?: string[] | undefined;
+  onboarding?: LineageOnboardingConfig | undefined;
 }
 
 export interface LineageMemorySnapshot {
@@ -118,6 +142,14 @@ export const lineageSubscriptions = sqliteTable("lineage_subscriptions", {
   uniqueIndex("lineage_subscriptions_active_agent_idx").on(t.agentId).where(sql`${t.status} IN ('pending_approval', 'active')`),
   index("lineage_subscriptions_lineage_status_idx").on(t.lineageId, t.status),
 ]);
+
+/** Tracks per-Shadow proactive onboarding conversations (scope_key = "default" or "lineage:<subscriptionId>"). */
+export const shadowOnboardings = sqliteTable("shadow_onboardings", {
+  scopeKey: text("scope_key").notNull(),
+  shadowId: text("shadow_id").notNull().references(() => agentShadows.id),
+  sessionId: text("session_id").notNull(),
+  triggeredAt: integer("triggered_at").notNull(),
+}, t => [primaryKey({columns: [t.scopeKey, t.shadowId]})]);
 
 /** Physically isolated inherited memory entries. Never mixed with private agent_memories. */
 export const lineageMemories = sqliteTable("lineage_memories", {

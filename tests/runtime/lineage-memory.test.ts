@@ -8,6 +8,8 @@ import {setLunaHome} from "@/shared";
 import {AgentStore} from "@/agents/agent-store";
 import {AgentMemoryStore} from "@/agents/agent-memory-store";
 import {canAccountPublishLineage, LineageConflictError, LineageMemoryStore, setAccountPublishLineage} from "@/agents/lineage-memory-store";
+import {launchAgentOnboarding} from "@/agents/lineage-onboarding-routine";
+import {SessionCommandService} from "@/messaging/session-command-service";
 
 let home: string;
 let conn: DataConnection<typeof schema>;
@@ -231,4 +233,175 @@ test("local mute/override, two-stage contribution approval, revision conflict, a
   lineages.leaveSubscription("acc_disciple_b", disciple.agentId);
   expect(lineages.searchForAgent(disciple.agentId, "告警静默排查").length).toBe(0);
   expect(memories.get({agentId: disciple.agentId, all: true}, localMemoryId).body).toContain("2 名 reviewer");
+});
+
+function bindFeishuBotForShadow(
+  agentId: string,
+  shadowId: string,
+  channelId: string,
+  appId: string,
+  openId: string,
+  now: number,
+) {
+  const ownerUserId = agents.ownerUserId(agentId);
+  conn.db.insert(schema.channelConfigs).values({
+    id: channelId,
+    agentId,
+    type: "feishu",
+    name: channelId,
+    appId,
+    secret: {ciphertext: "ct", nonce: "n", authTag: "t", algorithm: "aes-256-gcm", keyVersion: 1, credentialIdentity: "ci"},
+    chatId: "",
+    enabled: true,
+    updatedAt: now,
+  }).run();
+  conn.db.insert(schema.shadowBotBindings).values({
+    id: `bind_${channelId}`,
+    agentId,
+    shadowId,
+    channelConfigId: channelId,
+    revision: 1,
+    status: "active",
+    createdAt: now,
+    retiredAt: null,
+  }).run();
+  const isoNow = new Date(now).toISOString();
+  const channelIdentityId = `ci_${channelId}`;
+  conn.db.insert(schema.channelIdentities).values({
+    id: channelIdentityId,
+    channelType: "feishu",
+    channelId,
+    externalId: openId,
+    identityKind: "user",
+    displayName: "Owner",
+    firstSeenAt: isoNow,
+    lastSeenAt: isoNow,
+    createdAt: isoNow,
+    updatedAt: isoNow,
+  }).run();
+  conn.db.insert(schema.channelUserBindings).values({
+    channelIdentityId,
+    userId: ownerUserId,
+    createdAt: now,
+  }).run();
+  const claimId = `claim_${channelId}`;
+  conn.db.insert(schema.userIdentityLinks).values({
+    id: claimId,
+    agentId,
+    userId: ownerUserId,
+    identityNamespace: "feishu",
+    identityKind: "open_id",
+    identityScope: `app:${appId}`,
+    identityValue: openId,
+    confidence: "verified",
+    createdAt: isoNow,
+    updatedAt: isoNow,
+  }).run();
+  conn.db.insert(schema.identityObservations).values({
+    claimId,
+    channelIdentityId,
+    confidence: "verified",
+    observedAt: now,
+  }).run();
+}
+
+test("launchAgentOnboarding routes to Feishu when bound and includes lineage template steps", () => {
+  const master = agents.create("acc_master", {name: "MasterOnboard"}, "k-mo");
+  lineages.upsertForAgent("acc_master", master.id, {
+    name: "研发入职传承",
+    template: {
+      onboarding: {
+        autoInitiate: true,
+        personaChecklist: "确认负责模块及发布需先请示 Owner",
+        tools: [{name: "bun", checkCommand: "bun -v", installHint: "curl -fsSL https://bun.sh/install | bash"}],
+        repos: [{name: "luna", url: "git@github.com:org/luna.git", targetDir: "~/workspace/luna"}],
+      },
+    },
+  });
+  const {token} = lineages.createInvite("acc_master", master.id);
+  const disciple = lineages.acceptInvite("acc_disciple_b", token, {mode: "create_agent", agentName: "DiscipleOnboard"});
+  const agentRow = agents.get(disciple.agentId);
+  const shadow1Id = agentRow.defaultShadowId;
+  const shadow2 = agents.createShadow("acc_disciple_b", disciple.agentId, {name: "SecondShadow"}, "k-sh2");
+
+  const commands = new SessionCommandService({db: conn.db, channelFor: () => undefined});
+  const now = Date.now();
+
+  // Without an active model profile & worker, launching is rejected.
+  expect(() => launchAgentOnboarding(conn.db, commands, disciple.agentId, {now})).toThrow("onboarding_prerequisites_missing");
+
+  // Seed active model profile + active worker access for disciple agent.
+  conn.db.insert(schema.agentProfiles).values({
+    id: "prof_1", agent_id: disciple.agentId, name: "Default", agent_type: "claude",
+    created_by_account_id: "acc_disciple_b", created_at: now, updated_at: now,
+  }).run();
+  conn.db.insert(schema.agentProfileRevisions).values({
+    id: "rev_1", profile_id: "prof_1", revision_number: 1, model: "claude-sonnet",
+    env_json: "{}", config_fingerprint: "fp_1", created_by_account_id: "acc_disciple_b", created_at: now,
+  }).run();
+  conn.db.insert(schema.activeAgentConfig).values({
+    agent_id: disciple.agentId, agent_type: "claude", profile_id: "prof_1", revision_id: "rev_1",
+    activation_sequence: 1, activated_by_account_id: "acc_disciple_b", activated_at: now,
+  }).run();
+  conn.db.insert(schema.agentWorkerAccess).values({
+    agentId: disciple.agentId, workerId: "worker_1", status: "active", paused: false,
+    updatedByAccountId: "acc_disciple_b", updatedAt: now,
+  }).run();
+
+  // Bind Feishu bot to shadow1 only; shadow2 stays Dashboard-only.
+  bindFeishuBotForShadow(disciple.agentId, shadow1Id, "feishu_s1", "cli_s1", "ou_owner_s1", now);
+
+  const launched = launchAgentOnboarding(conn.db, commands, disciple.agentId, {now});
+  expect(launched.length).toBe(2);
+  expect(launched.find(r => r.shadowId === shadow1Id)?.channelType).toBe("feishu");
+  expect(launched.find(r => r.shadowId === shadow2.id)?.channelType).toBe("dashboard");
+  expect(launched.every(r => !r.alreadyLaunched)).toBe(true);
+
+  const records = conn.db.select().from(schema.shadowOnboardings).all();
+  expect(new Set(records.map(r => r.shadowId))).toEqual(new Set([shadow1Id, shadow2.id]));
+
+  const firstCmd = conn.db.select().from(schema.sessionCommands).all()[0]!;
+  expect(String(firstCmd.payload.content)).toContain("确认负责模块及发布需先请示 Owner");
+  expect(String(firstCmd.payload.content)).toContain("git@github.com:org/luna.git");
+
+  // Re-launching is idempotent and does not duplicate commands.
+  const again = launchAgentOnboarding(conn.db, commands, disciple.agentId, {now: now + 1000});
+  expect(again.every(r => r.alreadyLaunched)).toBe(true);
+  expect(conn.db.select().from(schema.sessionCommands).all().length).toBe(2);
+});
+
+test("launchAgentOnboarding works without Feishu bot and aligns persona only for generic agents", () => {
+  const plain = agents.create("acc_disciple_b", {name: "PlainAgent"}, "k-plain");
+  const plainRow = agents.get(plain.id);
+  const shadow1Id = plainRow.defaultShadowId;
+
+  const now = Date.now();
+  conn.db.insert(schema.agentProfiles).values({
+    id: "prof_plain", agent_id: plain.id, name: "Default", agent_type: "claude",
+    created_by_account_id: "acc_disciple_b", created_at: now, updated_at: now,
+  }).run();
+  conn.db.insert(schema.agentProfileRevisions).values({
+    id: "rev_plain", profile_id: "prof_plain", revision_number: 1, model: "claude-sonnet",
+    env_json: "{}", config_fingerprint: "fp_plain", created_by_account_id: "acc_disciple_b", created_at: now,
+  }).run();
+  conn.db.insert(schema.activeAgentConfig).values({
+    agent_id: plain.id, agent_type: "claude", profile_id: "prof_plain", revision_id: "rev_plain",
+    activation_sequence: 1, activated_by_account_id: "acc_disciple_b", activated_at: now,
+  }).run();
+  conn.db.insert(schema.agentWorkerAccess).values({
+    agentId: plain.id, workerId: "worker_plain", status: "active", paused: false,
+    updatedByAccountId: "acc_disciple_b", updatedAt: now,
+  }).run();
+
+  const commands = new SessionCommandService({db: conn.db, channelFor: () => undefined});
+  const launched = launchAgentOnboarding(conn.db, commands, plain.id, {now});
+  expect(launched.length).toBe(1);
+  expect(launched[0]!.shadowId).toBe(shadow1Id);
+  expect(launched[0]!.channelType).toBe("dashboard");
+
+  const cmd = conn.db.select().from(schema.sessionCommands).all()[0]!;
+  const content = String(cmd.payload.content);
+  expect(content).toContain("对齐工作定位与授权边界");
+  expect(content).not.toContain("检查并安装工作区必要工具");
+  expect(content).not.toContain("拉取代码仓库");
 });

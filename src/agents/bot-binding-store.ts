@@ -30,7 +30,6 @@ export class BotBindingStore {
       const agents = new AgentStore(db), store = new BotBindingStore(db);
       const shadow = agents.shadow(shadowId), agent = agents.requireOwner(accountId, shadow.agentId);
       agents.requireScope(agents.ownerUserId(agent.id), {agentId: agent.id, shadowId});
-      if (agent.defaultShadowId === shadowId) throw new AgentError("default_shadow_dashboard_only", 409);
       const channel = db.select().from(channelConfigs).where(eq(channelConfigs.id, channelConfigId)).get();
       if (!channel || channel.agentId !== agent.id) throw new AgentError("channel_scope_mismatch", 409);
       const prior = store.activeForChannel(channelConfigId);

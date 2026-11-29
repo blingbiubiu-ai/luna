@@ -11,11 +11,63 @@ export type LineageContributionStatus =
   | "cancelled"
   | "expired";
 
+export interface DashboardLineageOnboardingTool {
+  name: string;
+  checkCommand?: string;
+  installHint?: string;
+}
+
+export interface DashboardLineageOnboardingRepo {
+  name: string;
+  url: string;
+  targetDir?: string;
+  postCloneHint?: string;
+}
+
+export interface DashboardLineageOnboardingConfig {
+  autoInitiate?: boolean;
+  welcomeNote?: string;
+  personaChecklist?: string;
+  tools?: DashboardLineageOnboardingTool[];
+  gitSshGuide?: string;
+  repos?: DashboardLineageOnboardingRepo[];
+  customInstructions?: string;
+}
+
 export interface DashboardLineageTemplate {
   defaultAgentNamePrefix?: string;
   personaTemplates?: Array<{ title: string; description: string; body: string }>;
   recommendedPlugins?: string[];
   recommendedSkills?: string[];
+  onboarding?: DashboardLineageOnboardingConfig;
+}
+
+export interface DashboardShadowOnboardingStatus {
+  shadowId: string;
+  shadowName: string;
+  sessionId: string | null;
+  triggeredAt: number | null;
+}
+
+export interface DashboardAgentOnboarding {
+  agent: { id: string; name: string; defaultShadowId: string };
+  subscription: {
+    id: string;
+    agentId: string;
+    lineageId: string;
+    status: "active" | "pending_approval";
+    createdAt: number;
+  } | null;
+  lineage: DashboardLineage | null;
+  sourceAgentName: string | null;
+  memoryCount: number;
+  checks: {
+    hasModel: boolean;
+    hasWorker: boolean;
+    hasChannel: boolean;
+    enabledPlugins: string[];
+  };
+  shadowOnboardings: DashboardShadowOnboardingStatus[];
 }
 
 export interface DashboardLineage {
@@ -382,6 +434,36 @@ export function useAcceptLineageInvite(token: string) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["agents"] });
       void qc.invalidateQueries({ queryKey: ["agent-subscription"] });
+    },
+  });
+}
+
+export function useAgentOnboarding(agentId: string) {
+  return useQuery({
+    queryKey: ["agent-onboarding", agentId],
+    queryFn: () => apiFetch<DashboardAgentOnboarding>(`/agents/${encodeURIComponent(agentId)}/onboarding`),
+  });
+}
+
+export interface DashboardLaunchOnboardingItem {
+  shadowId: string;
+  shadowName: string;
+  sessionId: string;
+  channelType: "feishu" | "dashboard";
+  alreadyLaunched: boolean;
+}
+
+export function useLaunchAgentOnboarding(agentId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (shadowId?: string) =>
+      apiFetch<{ launched: DashboardLaunchOnboardingItem[] }>(
+        `/agents/${encodeURIComponent(agentId)}/onboarding/launch`,
+        { method: "POST", body: JSON.stringify(shadowId ? { shadowId } : {}) },
+      ),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["agent-onboarding", agentId] });
+      void qc.invalidateQueries({ queryKey: ["sessions"] });
     },
   });
 }

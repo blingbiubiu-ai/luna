@@ -6,6 +6,7 @@ export const SELF_ROUTINE_KINDS = [
   "consolidation",
   "heartbeat",
   "request_expiry",
+  "lineage_onboarding",
 ] as const;
 
 export type SelfRoutineKind = (typeof SELF_ROUTINE_KINDS)[number];
@@ -15,6 +16,7 @@ export const SELF_ROUTINE_ORIGINS: Record<SelfRoutineKind, string> = {
   consolidation: "memory-consolidation:",
   heartbeat: "heartbeat:",
   request_expiry: "request-expiry:",
+  lineage_onboarding: "lineage-onboarding:",
 };
 
 /** Routines that reset the provider session before starting a fresh (non-recovered) turn. */

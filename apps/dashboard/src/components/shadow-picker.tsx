@@ -99,12 +99,10 @@ export function ShadowPicker({
   size?: "sm" | "default";
 }) {
   const current = selection.shadow;
-  const defaultLabel = selection.defaultToBody ? "本体" : "所有分身";
-  const currentLabel = current
-    ? current.id === selection.defaultShadowId
-      ? "本体"
-      : current.name
-    : defaultLabel;
+  const defaultShadowName =
+    selection.availableShadows.find(item => item.id === selection.defaultShadowId)?.name ?? "默认分身";
+  const defaultLabel = selection.defaultToBody ? defaultShadowName : "所有分身";
+  const currentLabel = current ? current.name : defaultLabel;
 
   return (
     <DropdownMenu>
@@ -144,7 +142,7 @@ export function ShadowPicker({
           {!current ? <Check className="size-3.5 shrink-0 text-foreground" /> : null}
         </DropdownMenuItem>
         {selection.availableShadows.map((item) => {
-          const itemLabel = item.id === selection.defaultShadowId ? "本体" : item.name;
+          const itemLabel = item.name;
           const active = current?.id === item.id;
           return (
             <DropdownMenuItem

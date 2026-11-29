@@ -8,6 +8,7 @@ import {
   Link2,
   Pencil,
   Plus,
+  Rocket,
   Search,
   Send,
   ShieldCheck,
@@ -27,6 +28,8 @@ import {
   useAgentLineage,
   useAgentSubscription,
   type DashboardLineageMemory,
+  type DashboardLineageOnboardingRepo,
+  type DashboardLineageOnboardingTool,
   type LineageMemoryType,
 } from "@/lib/api/lineage";
 
@@ -382,10 +385,16 @@ export function InheritedMemoryPanel({ agentId }: { readonly agentId: string }) 
           )}
 
           {data.subscription.status === "active" && (
-            <Button size="sm" variant="outline" className="h-8 w-full bg-card text-xs" onClick={openContributeNew}>
-              <Send className="mr-1.5 size-3.5" />
-              向传承方提交反哺
-            </Button>
+            <div className="grid grid-cols-2 gap-1.5">
+              <Button size="sm" variant="outline" className="h-8 bg-card text-xs" onClick={() => appHistory.push(`/agent/${encodeURIComponent(agentId)}/onboarding`)}>
+                <Rocket className="mr-1.5 size-3.5" />
+                启动引导
+              </Button>
+              <Button size="sm" variant="outline" className="h-8 bg-card text-xs" onClick={openContributeNew}>
+                <Send className="mr-1.5 size-3.5" />
+                提交反哺
+              </Button>
+            </div>
           )}
         </div>
 
@@ -670,6 +679,13 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
   const [description, setDescription] = useState(existing?.description ?? "");
   const [intakeGuidelines, setIntakeGuidelines] = useState(existing?.intakeGuidelines ?? "");
   const [allowAncestorLookup, setAllowAncestorLookup] = useState(existing?.allowAncestorLookup ?? true);
+  const [autoInitiate, setAutoInitiate] = useState(existing?.template.onboarding?.autoInitiate ?? true);
+  const [welcomeNote, setWelcomeNote] = useState(existing?.template.onboarding?.welcomeNote ?? "");
+  const [personaChecklist, setPersonaChecklist] = useState(existing?.template.onboarding?.personaChecklist ?? "");
+  const [gitSshGuide, setGitSshGuide] = useState(existing?.template.onboarding?.gitSshGuide ?? "");
+  const [customInstructions, setCustomInstructions] = useState(existing?.template.onboarding?.customInstructions ?? "");
+  const [onboardingTools, setOnboardingTools] = useState<DashboardLineageOnboardingTool[]>(existing?.template.onboarding?.tools ?? []);
+  const [onboardingRepos, setOnboardingRepos] = useState<DashboardLineageOnboardingRepo[]>(existing?.template.onboarding?.repos ?? []);
 
   // Invite creation
   const [inviteLabel, setInviteLabel] = useState("");
@@ -939,6 +955,13 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
                 setDescription(existing.description);
                 setIntakeGuidelines(existing.intakeGuidelines);
                 setAllowAncestorLookup(existing.allowAncestorLookup);
+                setAutoInitiate(existing.template.onboarding?.autoInitiate ?? true);
+                setWelcomeNote(existing.template.onboarding?.welcomeNote ?? "");
+                setPersonaChecklist(existing.template.onboarding?.personaChecklist ?? "");
+                setGitSshGuide(existing.template.onboarding?.gitSshGuide ?? "");
+                setCustomInstructions(existing.template.onboarding?.customInstructions ?? "");
+                setOnboardingTools(existing.template.onboarding?.tools ?? []);
+                setOnboardingRepos(existing.template.onboarding?.repos ?? []);
                 setSubTab("settings");
                 setEditorMode(null);
               }}
@@ -1346,40 +1369,263 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
           )}
 
           {subTab === "settings" && (
-            <div className={`${sageCardClass} space-y-5 p-6`}>
-              <div className="space-y-1 border-b border-border pb-4">
-                <h3 className="text-sm font-semibold">传承基础设置</h3>
-                <p className="text-xs text-muted-foreground">修改后即时生效，不影响现有成员的订阅状态。</p>
+            <div className="space-y-5">
+              <div className={`${sageCardClass} space-y-5 p-6`}>
+                <div className="space-y-1 border-b border-border pb-4">
+                  <h3 className="text-sm font-semibold">传承基础设置</h3>
+                  <p className="text-xs text-muted-foreground">修改后即时生效，不影响现有成员的订阅状态。</p>
+                </div>
+                <div className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-foreground">传承名称</label>
+                    <Input placeholder="传承名称" value={name} onChange={e => setName(e.target.value)} className="h-9 text-xs" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-foreground">传承简介</label>
+                    <Textarea placeholder="向受邀者展示的简介" rows={2} value={description} onChange={e => setDescription(e.target.value)} className="text-xs leading-relaxed" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-foreground">收录范围说明</label>
+                    <Textarea placeholder="用于指导记忆整理自动筛选可共享经验" rows={3} value={intakeGuidelines} onChange={e => setIntakeGuidelines(e.target.value)} className="text-xs leading-relaxed" />
+                  </div>
+                  <ToggleSwitch
+                    checked={allowAncestorLookup}
+                    onChange={setAllowAncestorLookup}
+                    label="允许 Agent 按需向上查找本传承记忆"
+                    description="当订阅成员向下继续建立传承时，允许下游 Agent 在需要时按需向上检索本传承条目。"
+                  />
+                </div>
               </div>
-              <div className="space-y-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-foreground">传承名称</label>
-                  <Input placeholder="传承名称" value={name} onChange={e => setName(e.target.value)} className="h-9 text-xs" />
+
+              {/* Onboarding Launch Template Editor */}
+              <div className={`${cardClass} space-y-5 p-6`}>
+                <div className="space-y-1 border-b border-border pb-4">
+                  <div className="flex items-center gap-2">
+                    <Rocket className="size-4 text-[#7d9477]" />
+                    <h3 className="text-sm font-semibold">新成员启动引导模板</h3>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    配置受邀者创建 Agent 后的启动引导清单（必装工具、SSH/Git 指引、默认拉取的代码仓库），成员可一键让 Agent 协助完成初始化。
+                  </p>
                 </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-foreground">传承简介</label>
-                  <Textarea placeholder="向受邀者展示的简介" rows={2} value={description} onChange={e => setDescription(e.target.value)} className="text-xs leading-relaxed" />
+
+                <div className="space-y-4">
+                  <ToggleSwitch
+                    checked={autoInitiate}
+                    onChange={setAutoInitiate}
+                    label="环境就绪后由 Agent 主动发起初始化引导"
+                    description="开启后，每个分身在模型与执行环境就绪时自动向 Owner 发起一次初始化对话。"
+                  />
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-foreground">工作定位与请示边界引导要求（可选）</label>
+                    <Textarea
+                      placeholder="例如：询问 Owner 本分身负责的业务线、哪些排查/测试可自主执行、哪些发布/变更必须先请示 Owner，确认后写入 persona。"
+                      rows={2}
+                      value={personaChecklist}
+                      onChange={e => setPersonaChecklist(e.target.value)}
+                      className="text-xs leading-relaxed"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-foreground">欢迎语（可选）</label>
+                    <Textarea
+                      placeholder="例如：欢迎加入研发团队！请先完成模型和容器配置，再让 Agent 帮你装好工具并拉取主仓库。"
+                      rows={2}
+                      value={welcomeNote}
+                      onChange={e => setWelcomeNote(e.target.value)}
+                      className="text-xs leading-relaxed"
+                    />
+                  </div>
+
+                  {/* Tools List */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-medium text-foreground">必要工具清单</label>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2.5 text-xs"
+                        onClick={() => setOnboardingTools(prev => [...prev, { name: "", checkCommand: "", installHint: "" }])}
+                      >
+                        <Plus className="mr-1 size-3" />
+                        添加工具
+                      </Button>
+                    </div>
+                    {onboardingTools.length === 0 ? (
+                      <p className="text-[11px] text-muted-foreground">未配置时默认引导检查 git、node/bun、gh 等基础 CLI。</p>
+                    ) : (
+                      <div className="space-y-2">
+                        {onboardingTools.map((tool, idx) => (
+                          <div key={idx} className="grid gap-2 rounded-xl border border-border bg-muted/25 p-3 sm:grid-cols-[1fr_1fr_1.4fr_auto]">
+                            <Input
+                              placeholder="工具名 (如 bun)"
+                              value={tool.name}
+                              onChange={e => setOnboardingTools(prev => prev.map((t, i) => i === idx ? { ...t, name: e.target.value } : t))}
+                              className="h-8 bg-card text-xs"
+                            />
+                            <Input
+                              placeholder="检查命令 (如 bun -v)"
+                              value={tool.checkCommand ?? ""}
+                              onChange={e => setOnboardingTools(prev => prev.map((t, i) => i === idx ? { ...t, checkCommand: e.target.value } : t))}
+                              className="h-8 bg-card text-xs"
+                            />
+                            <Input
+                              placeholder="安装方式/命令"
+                              value={tool.installHint ?? ""}
+                              onChange={e => setOnboardingTools(prev => prev.map((t, i) => i === idx ? { ...t, installHint: e.target.value } : t))}
+                              className="h-8 bg-card text-xs"
+                            />
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              className="size-8 text-muted-foreground hover:text-destructive"
+                              onClick={() => setOnboardingTools(prev => prev.filter((_, i) => i !== idx))}
+                            >
+                              <Trash2 className="size-3.5" />
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Git / SSH Guide */}
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-foreground">SSH & Git 配置指引</label>
+                    <Textarea
+                      placeholder="例如：配置公司邮箱 git user.email，生成 ed25519 SSH Key 并添加到内部 GitLab，验证 ssh -T git@..."
+                      rows={3}
+                      value={gitSshGuide}
+                      onChange={e => setGitSshGuide(e.target.value)}
+                      className="text-xs leading-relaxed"
+                    />
+                  </div>
+
+                  {/* Repos List */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-medium text-foreground">推荐 Clone 的代码仓库</label>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2.5 text-xs"
+                        onClick={() => setOnboardingRepos(prev => [...prev, { name: "", url: "", targetDir: "", postCloneHint: "" }])}
+                      >
+                        <Plus className="mr-1 size-3" />
+                        添加仓库
+                      </Button>
+                    </div>
+                    {onboardingRepos.length === 0 ? (
+                      <p className="text-[11px] text-muted-foreground">可预先填入团队核心仓库地址，初始化时由 Agent 协助一键 clone。</p>
+                    ) : (
+                      <div className="space-y-2">
+                        {onboardingRepos.map((repo, idx) => (
+                          <div key={idx} className="space-y-2 rounded-xl border border-border bg-muted/25 p-3">
+                            <div className="grid gap-2 sm:grid-cols-[0.8fr_1.6fr_auto]">
+                              <Input
+                                placeholder="仓库名称 (如 luna)"
+                                value={repo.name}
+                                onChange={e => setOnboardingRepos(prev => prev.map((r, i) => i === idx ? { ...r, name: e.target.value } : r))}
+                                className="h-8 bg-card text-xs"
+                              />
+                              <Input
+                                placeholder="Git 地址 (如 git@github.com:org/repo.git)"
+                                value={repo.url}
+                                onChange={e => setOnboardingRepos(prev => prev.map((r, i) => i === idx ? { ...r, url: e.target.value } : r))}
+                                className="h-8 bg-card text-xs"
+                              />
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                className="size-8 text-muted-foreground hover:text-destructive"
+                                onClick={() => setOnboardingRepos(prev => prev.filter((_, i) => i !== idx))}
+                              >
+                                <Trash2 className="size-3.5" />
+                              </Button>
+                            </div>
+                            <div className="grid gap-2 sm:grid-cols-2">
+                              <Input
+                                placeholder="目标目录 (可选，如 ~/workspace/luna)"
+                                value={repo.targetDir ?? ""}
+                                onChange={e => setOnboardingRepos(prev => prev.map((r, i) => i === idx ? { ...r, targetDir: e.target.value } : r))}
+                                className="h-8 bg-card text-xs"
+                              />
+                              <Input
+                                placeholder="Clone 后命令 (可选，如 bun install)"
+                                value={repo.postCloneHint ?? ""}
+                                onChange={e => setOnboardingRepos(prev => prev.map((r, i) => i === idx ? { ...r, postCloneHint: e.target.value } : r))}
+                                className="h-8 bg-card text-xs"
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Custom Instructions */}
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-foreground">补充初始化说明（可选）</label>
+                    <Textarea
+                      placeholder="例如：拉完仓库后帮用户跑一遍测试，确认本地环境完全可用。"
+                      rows={2}
+                      value={customInstructions}
+                      onChange={e => setCustomInstructions(e.target.value)}
+                      className="text-xs leading-relaxed"
+                    />
+                  </div>
                 </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-foreground">收录范围说明</label>
-                  <Textarea placeholder="用于指导记忆整理自动筛选可共享经验" rows={3} value={intakeGuidelines} onChange={e => setIntakeGuidelines(e.target.value)} className="text-xs leading-relaxed" />
+
+                <div className="flex justify-end border-t border-border pt-4">
+                  <Button
+                    size="sm"
+                    className="h-9 px-5 text-xs"
+                    disabled={lin.saveConfig.isPending || !name.trim()}
+                    onClick={() => {
+                      const cleanTools = onboardingTools
+                        .filter(t => t.name.trim())
+                        .map(t => ({
+                          name: t.name.trim(),
+                          ...(t.checkCommand?.trim() ? { checkCommand: t.checkCommand.trim() } : {}),
+                          ...(t.installHint?.trim() ? { installHint: t.installHint.trim() } : {}),
+                        }));
+                      const cleanRepos = onboardingRepos
+                        .filter(r => r.name.trim() && r.url.trim())
+                        .map(r => ({
+                          name: r.name.trim(),
+                          url: r.url.trim(),
+                          ...(r.targetDir?.trim() ? { targetDir: r.targetDir.trim() } : {}),
+                          ...(r.postCloneHint?.trim() ? { postCloneHint: r.postCloneHint.trim() } : {}),
+                        }));
+                      lin.saveConfig.mutate({
+                        name,
+                        description,
+                        intakeGuidelines,
+                        allowAncestorLookup,
+                        template: {
+                          ...existing.template,
+                          onboarding: {
+                            autoInitiate,
+                            ...(welcomeNote.trim() ? { welcomeNote: welcomeNote.trim() } : {}),
+                            ...(personaChecklist.trim() ? { personaChecklist: personaChecklist.trim() } : {}),
+                            ...(cleanTools.length ? { tools: cleanTools } : {}),
+                            ...(gitSshGuide.trim() ? { gitSshGuide: gitSshGuide.trim() } : {}),
+                            ...(cleanRepos.length ? { repos: cleanRepos } : {}),
+                            ...(customInstructions.trim() ? { customInstructions: customInstructions.trim() } : {}),
+                          },
+                        },
+                      });
+                    }}
+                  >
+                    保存设置与启动模板
+                  </Button>
                 </div>
-                <ToggleSwitch
-                  checked={allowAncestorLookup}
-                  onChange={setAllowAncestorLookup}
-                  label="允许 Agent 按需向上查找本传承记忆"
-                  description="当订阅成员向下继续建立传承时，允许下游 Agent 在需要时按需向上检索本传承条目。"
-                />
-              </div>
-              <div className="flex justify-end border-t border-border pt-4">
-                <Button
-                  size="sm"
-                  className="h-9 px-5 text-xs"
-                  disabled={lin.saveConfig.isPending || !name.trim()}
-                  onClick={() => lin.saveConfig.mutate({ name, description, intakeGuidelines, allowAncestorLookup })}
-                >
-                  保存设置
-                </Button>
               </div>
             </div>
           )}
