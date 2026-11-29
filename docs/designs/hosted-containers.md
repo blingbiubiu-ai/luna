@@ -112,7 +112,13 @@ memory.
 
 - Containers of different users share the host kernel (plain Docker isolation); a
   container with root could escape through a kernel flaw. Accepted for internal users.
-- The quota mechanism has not yet been verified on a Linux XFS host: whether a file
-  owner inside the container can move files out of the project, what `df` shows in the
-  container, and the `--storage-opt` behaviour all need checking there.
+- Verified on a Linux host (loop-mounted XFS with `prjquota`): the quota is set through
+  the helper, writes stop at the limit with ENOSPC, raising it applies at once, `df` in
+  the container shows the limit, usage is reported, and removal lifts it. An ICC-disabled
+  network blocks container-to-container traffic while the host gateway stays reachable.
+- **Open:** the Runner, as the files' owner, can change a file's or directory's project ID
+  (`FS_IOC_FSSETXATTR`) and so escape the quota; container root with the Worker's
+  capabilities (no `CAP_FOWNER`) cannot change files it does not own. The quota stops
+  runaway writes, not deliberate evasion, until this is closed.
+- `--storage-opt size` is not yet verified; it needs Docker's data root on XFS `prjquota`.
 - No billing, expiry, per-account quota, data migration or VM backend.

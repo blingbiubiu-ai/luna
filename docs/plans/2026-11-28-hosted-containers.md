@@ -225,7 +225,16 @@ macOS 上两项能力都不就绪，仍可用托管模式做本地联调。
   规格与 root 展示、路由锁定（`hosted_instance_routes_shadow`）、容量核算（2C/4G/40G）、释放后保持释放中并重试，
   管理页与分身设置在浏览器中正常。
 
-未验证（需要 Linux XFS 测试机）：
+2026-11-29 在 HostB 上实测（不动生产 Worker，用 `/data00` 上 loop 挂载的 XFS `prjquota` 镜像，结束后已清理）：
+
+- 通过：经特权 nsenter 辅助容器设置配额；写到 1G 报 `No space left on device`；上调到 2G 立即生效；容器内
+  `df` 显示 1.0G；用量上报 1073741824 字节；撤销后配额消失；关闭 ICC 的网络中容器间不通、宿主机网关可达，
+  对照网络容器间互通；HostB（ext4）上就绪自检正确报告系统盘不支持。
+- **发现问题**：Runner（文件属主）能用 `FS_IOC_FSSETXATTR` 把文件和 HOME 目录的 project ID 改成 0，绕过配额；
+  带 Worker 能力集的容器 root（无 `CAP_FOWNER`）改不了别人的文件。
+- 未测：`--storage-opt size`（HostB 的 Docker 数据目录在 ext4 上）；托管 Worker 上的端到端真实任务。
+
+原列的未验证项：
 
 - 数据盘写满报错、改规格即时生效、容器内 `df` 显示、文件所有者能否绕过项目配额。
 - `--storage-opt size` 限制系统盘。
