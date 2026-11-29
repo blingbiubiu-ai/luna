@@ -76,6 +76,12 @@ export class WorkerRegistry {
     const row = this.db.prepare("SELECT state FROM runtime_workers WHERE worker_id=?").get(id) as { state: string } | undefined;
     if (!row) throw new ExecutionError(404, "worker_not_found"); return JSON.parse(row.state) as WorkerRecord;
   }
+  /** False for a Worker that connects to Service and is not connected now, or that no longer exists: a call cannot reach it. */
+  reachable(id: string): boolean {
+    if (this.channels.has(id)) return true;
+    const row = this.db.prepare("SELECT state FROM runtime_workers WHERE worker_id=?").get(id) as { state: string } | undefined;
+    return !!row && !(JSON.parse(row.state) as WorkerRecord).reverse;
+  }
   client(id: string): RpcClient {
     const channel = this.channels.get(id); if (channel) return channel;
     if (this.require(id).reverse) throw new ExecutionError(503, "worker_disconnected");

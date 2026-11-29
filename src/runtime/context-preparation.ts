@@ -159,12 +159,14 @@ export class ContextPreparationManager {
   for(const table of ["runtime_preparation_intents","runtime_previous_preparations"]){
    const intents=this.db.prepare(`SELECT * FROM ${table} WHERE state='active'`).all() as PreparationIntent[];
    for(const intent of intents){
+    // An unreachable Worker is retried when it reconnects, not on every tick while it is away.
+    if(!this.scheduler.workers.reachable(intent.worker_id))continue;
     if(table==="runtime_preparation_intents" && (!this.scheduler.preparationSettled?.(intent.invocation_id)
       || this.scheduler.jobs.list(true).some(job=>job.job.invocationId===intent.invocation_id && job.placementState!=="terminal")))continue;
     // One unreadable record must not stop the release of every preparation after it.
     const parsed=ContextPreparation.safeParse(JSON.parse(intent.input_json));
     if(!parsed.success){
-     this.db.prepare(`UPDATE ${table} SET error='invalid_preparation_record' WHERE invocation_id=? AND worker_id=?`).run(intent.invocation_id,intent.worker_id);
+     this.db.prepare(`UPDATE ${table} SET error='invalid_preparation_record' WHERE invocation_id=? AND worker_id=? AND error IS NOT 'invalid_preparation_record'`).run(intent.invocation_id,intent.worker_id);
      continue;
     }
     const input=parsed.data;
@@ -175,7 +177,9 @@ export class ContextPreparationManager {
      });
      this.db.prepare(`UPDATE ${table} SET state='released',error=NULL WHERE invocation_id=? AND worker_id=?`).run(intent.invocation_id,intent.worker_id);
     }catch(error){
-     this.db.prepare(`UPDATE ${table} SET error=? WHERE invocation_id=? AND worker_id=?`).run(error instanceof ExecutionError ? error.code : "preparation_release_unavailable",intent.invocation_id,intent.worker_id);
+     const code=error instanceof ExecutionError ? error.code : "preparation_release_unavailable";
+     // Write only a changed error: a persistent failure must not rewrite the row on every tick.
+     this.db.prepare(`UPDATE ${table} SET error=? WHERE invocation_id=? AND worker_id=? AND error IS NOT ?`).run(code,intent.invocation_id,intent.worker_id,code);
     }
    }
   }

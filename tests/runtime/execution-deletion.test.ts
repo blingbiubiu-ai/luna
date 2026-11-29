@@ -55,7 +55,7 @@ for (const kind of ["session", "task"] as const) test(`${kind} deletion removes 
     const scheduler = {
       preparationSettled: (id: string) => invocations.canReleasePreparation(id),
       jobs: {list: () => []},
-      workers: {client: () => ({call: async (_method: string, _path: string, body: unknown) => { releases.push(body); }})},
+      workers: {reachable: () => true, client: () => ({call: async (_method: string, _path: string, body: unknown) => { releases.push(body); }})},
     } as unknown as ConstructorParameters<typeof ContextPreparationManager>[1];
     const preparation = new ContextPreparationManager(executionDb, scheduler);
     executionDb.prepare("INSERT INTO runtime_preparation_intents VALUES (?, ?, ?, ?, 'active', NULL)").run(
