@@ -1,4 +1,4 @@
-import { Plus } from "lucide-react";
+import { Monitor, Plus, Shield, SlidersHorizontal, Terminal } from "lucide-react";
 import { IdentityAvatar } from "@/components/identity-link";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
@@ -25,11 +25,17 @@ export interface ShadowEnvironment {
 
 const order: ConsoleKind[] = ["terminal", "vnc", "root"];
 
+const consoleIcons: Record<ConsoleKind, typeof Terminal> = {
+  terminal: Terminal,
+  vnc: Monitor,
+  root: Shield,
+};
+
 /**
  * One Shadow: who it is (name, bot binding) and its runtime environment (state, root switch,
  * facts, console buttons). `compact` is the narrow column shown beside open consoles.
  */
-export function ShadowCard({ id, avatarUrl, name, isBody, subtitle, statusTag, bot, environment, coldHint, root, menu, footer, compact, selected, onOpen, openBlocked }: {
+export function ShadowCard({ id, avatarUrl, name, isBody, subtitle, statusTag, bot, environment, coldHint, root, menu, footer, compact, selected, onOpen, openBlocked, onConfigureEnvironment, configureEnvironmentDisabled }: {
   id: string;
   /** The Shadow user's avatar (its bot's, once a bot is bound). */
   avatarUrl?: string | null;
@@ -50,6 +56,9 @@ export function ShadowCard({ id, avatarUrl, name, isBody, subtitle, statusTag, b
   onOpen: (kind: ConsoleKind) => void;
   /** Why a console kind cannot open right now; undefined when it can. */
   openBlocked: (kind: ConsoleKind) => string | undefined;
+  /** Direct entry to configure this Shadow's runtime environment (Worker / hosted container). */
+  onConfigureEnvironment?: () => void;
+  configureEnvironmentDisabled?: boolean;
 }) {
   const env = environment;
   const facts = env.state === "cold"
@@ -62,48 +71,110 @@ export function ShadowCard({ id, avatarUrl, name, isBody, subtitle, statusTag, b
       env.activeJobs ? `${env.activeJobs} 个任务进行中` : "空闲",
       env.activeStreams ? `${env.activeStreams} 个控制台已打开` : undefined,
     ].filter((fact): fact is string => Boolean(fact));
+
   return (
-    <article aria-label={name} className={cn("rounded-[14px] border bg-card transition-colors hover:border-foreground/15",
-      selected && "border-foreground/25 shadow-[0_0_0_2px_rgba(48,48,43,0.08)]")}>
-      <div className={cn("flex items-center gap-3", compact ? "px-3 pt-2.5 pb-2" : "px-4 pt-3.5 pb-3")}>
-        <IdentityAvatar className={cn("shrink-0", compact ? "size-7" : "size-9")} size={compact ? "sm" : "default"} identity={{
-          id, channel: { type: "user", id: "" }, externalId: id, identityKind: "shadow", displayName: name,
-          status: "active", avatarUrl: avatarUrl ?? null, providerIds: {},
-        }} />
+    <article
+      aria-label={name}
+      className={cn(
+        "overflow-hidden rounded-[14px] border bg-card transition-colors hover:border-foreground/15",
+        selected && "border-foreground/25 shadow-[0_0_0_2px_rgba(48,48,43,0.08)]",
+      )}
+    >
+      {/* Zone 1: Identity & card actions */}
+      <div className={cn("flex items-center gap-3", compact ? "px-3 pt-2.5 pb-2" : "px-4 py-3.5")}>
+        <IdentityAvatar
+          className={cn("shrink-0", compact ? "size-7" : "size-9")}
+          size={compact ? "sm" : "default"}
+          identity={{
+            id, channel: { type: "user", id: "" }, externalId: id, identityKind: "shadow", displayName: name,
+            status: "active", avatarUrl: avatarUrl ?? null, providerIds: {},
+          }}
+        />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
-            <h2 className="truncate text-[15px] font-semibold">{name}</h2>
-            {isBody && <span className="shrink-0 rounded-full bg-muted px-2 text-[11px] text-muted-foreground">默认</span>}
-            {statusTag && <span className="shrink-0 rounded-full bg-amber-500/10 px-2 text-[11px] text-amber-700 dark:text-amber-400">{statusTag}</span>}
+            <h2 className="truncate text-[15px] font-semibold tracking-[-0.01em]">{name}</h2>
+            {isBody && <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">默认</span>}
+            {statusTag && <span className="shrink-0 rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400">{statusTag}</span>}
           </div>
-          {!compact && subtitle && <p className="mt-0.5 truncate text-[12.5px] text-muted-foreground">{subtitle}</p>}
+          {!compact && subtitle && <p className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle}</p>}
         </div>
-        {menu}
+        <div className="flex shrink-0 items-center gap-1">
+          {!compact && onConfigureEnvironment && (
+            <Button
+              size="xs"
+              variant="ghost"
+              className="h-7 gap-1.5 px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
+              disabled={configureEnvironmentDisabled}
+              onClick={onConfigureEnvironment}
+            >
+              <SlidersHorizontal className="size-3.5" />
+              设置容器
+            </Button>
+          )}
+          {menu}
+        </div>
       </div>
+
+      {/* Zone 2: Channel bot binding */}
       {!compact && bot}
-      <div className={cn("grid gap-2 rounded-[10px] bg-muted", compact ? "mx-2 mb-2 px-2.5 py-2" : "mx-2.5 mb-2.5 px-3 py-2.5")}>
+
+      {/* Zone 3: Runtime environment tray */}
+      <div
+        className={cn(
+          "grid gap-2.5 rounded-[10px] border border-border/50 bg-muted/45",
+          compact ? "mx-2 mb-2 px-2.5 py-2" : "mx-3 mb-3 px-3.5 py-3",
+        )}
+      >
         <div className="flex items-center gap-2">
           <EnvironmentState state={env.state} />
           <span className="flex-1" />
           {!compact && root}
         </div>
-        {!compact && <p className="flex flex-wrap text-[12.5px] text-muted-foreground">
-          {facts.map((fact, index) => <span key={fact} className={cn(fact === "镜像待更新" && "text-amber-700 dark:text-amber-400")}
-            title={fact === "镜像待更新" ? "下次启动或重建容器时更新到 Worker 当前镜像" : undefined}>
-            {index > 0 && <span aria-hidden="true" className="mx-2 text-muted-foreground/50">·</span>}{fact}
-          </span>)}
-        </p>}
-        <div className="flex flex-wrap gap-1.5">
+
+        {!compact && (
+          <p className="flex flex-wrap items-center text-xs leading-5 text-muted-foreground">
+            {facts.map((fact, index) => (
+              <span
+                key={fact}
+                className={cn(fact === "镜像待更新" && "font-medium text-amber-700 dark:text-amber-400")}
+                title={fact === "镜像待更新" ? "下次启动或重建容器时更新到 Worker 当前镜像" : undefined}
+              >
+                {index > 0 && <span aria-hidden="true" className="mx-1.5 text-muted-foreground/40">·</span>}
+                {fact}
+              </span>
+            ))}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center gap-1.5">
           {order.map(kind => {
             const blocked = openBlocked(kind);
-            return <Button key={kind} size={compact ? "xs" : "sm"} variant={kind === "root" ? "ghost" : "outline"}
-              className={cn(kind === "root" && "text-muted-foreground")} disabled={Boolean(blocked)} title={blocked}
-              onClick={() => onOpen(kind)}>{consoleLabels[kind]}</Button>;
+            const Icon = consoleIcons[kind];
+            return (
+              <Button
+                key={kind}
+                size="xs"
+                variant="outline"
+                className={cn(
+                  "h-7 gap-1.5 bg-background/85 px-2.5 text-xs shadow-none",
+                  kind === "root" && "text-muted-foreground",
+                )}
+                disabled={Boolean(blocked)}
+                title={blocked}
+                onClick={() => onOpen(kind)}
+              >
+                {!compact && <Icon className="size-3.5 shrink-0 opacity-70" />}
+                {consoleLabels[kind]}
+              </Button>
+            );
           })}
         </div>
-        {!compact && env.elsewhere?.map(other => <p key={other.workerId} className="border-t border-dashed pt-2 text-xs text-muted-foreground">
-          Worker {other.workerId} 上还留有一个旧环境（{other.running ? "运行中" : "已停止"}）
-        </p>)}
+
+        {!compact && env.elsewhere?.map(other => (
+          <p key={other.workerId} className="border-t border-dashed pt-2 text-xs text-muted-foreground">
+            Worker {other.workerId} 上还留有一个旧环境（{other.running ? "运行中" : "已停止"}）
+          </p>
+        ))}
         {footer}
       </div>
     </article>
@@ -133,20 +204,39 @@ const actionLabel: Record<NonNullable<BotStatus["action"]>, string> = { enable: 
 export function ShadowBotRow({ channel, name, status, busy, onAction, onBind }: {
   channel: string; name: string | null; status?: BotStatus; busy?: boolean; onAction?: (action: NonNullable<BotStatus["action"]>) => void; onBind?: () => void;
 }) {
-  return <div className="mx-2.5 mb-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-1.5 text-[12.5px]">
-    <span className="shrink-0 text-muted-foreground">渠道机器人</span>
-    {name === null ? <>
-      <span className="text-muted-foreground">未绑定</span>
-      {onBind && (
-        <Button size="xs" variant="default" className="ml-auto h-7 gap-1 px-2.5 text-xs" disabled={busy} onClick={onBind}>
-          <Plus className="size-3.5" />
-          绑定机器人
-        </Button>
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-border/50 px-4 py-2.5 text-xs">
+      <span className="shrink-0 text-muted-foreground">渠道机器人</span>
+      {name === null ? (
+        <>
+          <span className="text-muted-foreground/80">未绑定</span>
+          {onBind && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onBind}
+              className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50"
+            >
+              <Plus className="size-3" />
+              绑定机器人
+            </button>
+          )}
+        </>
+      ) : (
+        <>
+          <span className="min-w-0 truncate font-medium text-foreground">{channel} · {name}</span>
+          {status && (
+            <span title={status.detail} className={cn("shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium", toneClass[status.tone])}>
+              {status.label}
+            </span>
+          )}
+          {status?.action && onAction && (
+            <Button size="xs" variant="outline" className="ml-auto h-7 px-2.5 text-xs" disabled={busy} onClick={() => onAction(status.action!)}>
+              {actionLabel[status.action]}
+            </Button>
+          )}
+        </>
       )}
-    </> : <>
-      <span className="min-w-0 truncate">{channel} · {name}</span>
-      {status && <span title={status.detail} className={cn("shrink-0 rounded-full px-2 text-[11.5px]", toneClass[status.tone])}>{status.label}</span>}
-      {status?.action && onAction && <Button size="xs" variant="outline" disabled={busy} onClick={() => onAction(status.action!)}>{actionLabel[status.action]}</Button>}
-    </>}
-  </div>;
+    </div>
+  );
 }

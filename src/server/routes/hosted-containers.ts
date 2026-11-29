@@ -68,6 +68,10 @@ export function createHostedAdminRoutes(db:DrizzleDB,getGateway=workerGateway){
 export function createShadowHostedRoutes(db:DrizzleDB){
  const store=new HostedContainerStore(db);
  return new Hono().onError(onError)
+  .get("/:agentId/hosted-specs",c=>{
+   const auth=requireDashboardOnly(c);if(isGuardResponse(auth))return auth;
+   return c.json({specs:store.specs()});
+  })
   .get("/:agentId/shadows/:shadowId/hosted",c=>{
    const auth=requireDashboardOnly(c);if(isGuardResponse(auth))return auth;
    return c.json(store.forShadow(auth.account.id,{agentId:c.req.param("agentId"),shadowId:c.req.param("shadowId")}));

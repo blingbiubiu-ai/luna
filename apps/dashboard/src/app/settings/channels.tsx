@@ -1,6 +1,6 @@
 import { randomId } from "@/lib/random-id";
-import { WorkerRoutingFields } from "@/components/worker-routing-fields";
-import { HostedContainerSection, useHostedActive } from "@/components/hosted-container-section";
+import type { WorkerRoutingOption } from "@/components/worker-routing-fields";
+import { ShadowEnvironmentSection, useShadowHosted, type ShadowEnvironmentKind } from "@/components/hosted-container-section";
 import { ModelSelectionField, type ShadowModelChoice } from "@/components/model-selection-field";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -103,9 +103,15 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
     }>(workersPath, {signal}),
     refetchInterval: 5000,
   });
-  const routingOptions = workers.data?.assignments.map(row => {
+  const routingOptions: WorkerRoutingOption[] = workers.data?.assignments.map(row => {
     const worker = workers.data!.workers.find(item => item.workerId === row.workerId);
-    return {workerId: row.workerId, label: `${worker?.local ? "同机 Worker · " : ""}${row.workerId} · ${row.paused || worker?.draining ? "暂停接单" : !worker?.connected || worker.revoked ? "离线" : "在线"}`};
+    const status = row.paused || worker?.draining ? "paused" : !worker?.connected || worker.revoked ? "offline" : "online";
+    return {
+      workerId: row.workerId,
+      local: Boolean(worker?.local),
+      status,
+      label: `${worker?.local ? "同机 Worker · " : ""}${row.workerId} · ${status === "paused" ? "暂停接单" : status === "offline" ? "离线" : "在线"}`,
+    };
   }) ?? [];
   const [routingMode, setRoutingMode] = useState<"automatic" | "bound">("automatic");
   const [boundWorkerId, setBoundWorkerId] = useState("");
@@ -115,7 +121,15 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
   const [creation, setCreation] = useState<{ key: string; name: string; shadow?: ChannelShadow } | null>(null);
   const [configureBot, setConfigureBot] = useState(false);
   const [target, setTarget] = useState<ChannelShadow | null>(null);
-  const hostedActive = useHostedActive(agent.id, target?.id);
+  const [envKindOverride, setEnvKindOverride] = useState<ShadowEnvironmentKind | null>(null);
+  const [hostedSpecId, setHostedSpecId] = useState("");
+  const hosted = useShadowHosted(agent.id, target?.id);
+  const hostedInstance = target ? (hosted.data?.instance ?? null) : null;
+  const hostedSpecs = hosted.data?.specs ?? [];
+  const hostedActive = hostedInstance?.status === "active";
+  const hostedPending = hostedInstance?.status === "pending";
+  const effectiveEnvKind: ShadowEnvironmentKind = hostedActive ? "hosted" : (envKindOverride ?? (hostedPending ? "hosted" : "worker"));
+  const effectiveHostedSpecId = hostedSpecs.some(spec => spec.id === hostedSpecId) ? hostedSpecId : (hostedSpecs[0]?.id ?? "");
   const [shadowName, setShadowName] = useState("");
   const [form, setForm] = useState(blank);
   const [busy, setBusy] = useState(false);
@@ -151,10 +165,14 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
   // A Shadow with a Feishu bot may leave its name empty to follow the bot's name.
   const followsBot = Boolean(target && editing?.bindingId);
   const nameReady = Boolean(name) || followsBot;
-  const routingChanged = routingMode !== initialRouting.mode || (routingMode === "bound" && boundWorkerId !== initialRouting.workerId);
-  const validRouting = routingMode === "automatic" || routingOptions.some(worker => worker.workerId === boundWorkerId);
+  const routingChanged = effectiveEnvKind === "worker" && !hostedActive && (routingMode !== initialRouting.mode || (routingMode === "bound" && boundWorkerId !== initialRouting.workerId));
+  const hostedRequestPendingSubmit = effectiveEnvKind === "hosted" && !hostedInstance && Boolean(effectiveHostedSpecId);
+  const validRouting = effectiveEnvKind === "hosted"
+    ? (Boolean(hostedInstance) || Boolean(effectiveHostedSpecId))
+    : (routingMode === "automatic" || routingOptions.some(worker => worker.workerId === boundWorkerId));
   const botChanged = canConfigureBot && configureBot &&
     (!editing || form.appSecret.trim() !== "" || form.chatId.trim() !== editing.chatId || form.enabled !== editing.enabled);
+  const hasChanges = nameChanged || botChanged || routingChanged || modelChanged || hostedRequestPendingSubmit;
 
   function selectBot(row?: Channel, enabled = true) {
     setForm(row ? {
@@ -173,6 +191,8 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
     setRoutingMode(routing.mode);
     setBoundWorkerId(routing.workerId ?? "");
     setInitialRouting({mode: routing.mode, workerId: routing.workerId ?? ""});
+    setEnvKindOverride(null);
+    setHostedSpecId("");
     setTarget(shadow ?? null);
     setShadowName(shadow?.name ?? "");
     setCreation(shadow ? null : { key: randomId(), name: "" });
@@ -189,7 +209,7 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (busy || !agentActive || !nameReady || !validRouting || (!creation && !nameChanged && !botChanged && !routingChanged && !modelChanged)) return;
+    if (busy || !agentActive || !nameReady || !validRouting || (!creation && !hasChanges)) return;
     setBusy(true);
     setError(null);
     let shadow = target ?? creation?.shadow;
@@ -208,9 +228,14 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
           method:"PUT",body:JSON.stringify(modelChoice==="inherit" ? {mode:"inherit"} : {mode:"fixed",revisionId:modelChoice}),
         });
       }
-      if (routingChanged || (creation && routingMode === "bound")) {
+      if (effectiveEnvKind === "worker" && !hostedActive && (routingChanged || (creation && routingMode === "bound"))) {
         await apiFetch(`/agents/${agentPath}/shadows/${encodeURIComponent(shadow.id)}/worker-routing`, {
           method: "PUT", body: JSON.stringify(routingMode === "automatic" ? {mode: "automatic"} : {mode: "bound", workerId: boundWorkerId}),
+        });
+      }
+      if (hostedRequestPendingSubmit) {
+        await apiFetch(`/agents/${agentPath}/shadows/${encodeURIComponent(shadow.id)}/hosted`, {
+          method: "POST", body: JSON.stringify({ specId: effectiveHostedSpecId }),
         });
       }
       if (target && nameChanged) {
@@ -226,14 +251,26 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
           method: "POST", body: JSON.stringify({ ...form, name: form.name || shadow.name, agentId: agent.id, shadowId: shadow.id }),
         });
       }
-      setNotice(creation ? (botChanged ? "分身已创建，飞书机器人已绑定。" : "分身已创建。") : "分身设置已保存。");
+      setNotice(
+        creation
+          ? hostedRequestPendingSubmit
+            ? "分身已创建，托管容器申请已提交审批。"
+            : botChanged ? "分身已创建，飞书机器人已绑定。" : "分身已创建。"
+          : hostedRequestPendingSubmit
+            ? "托管容器申请已提交，等待管理员审批。"
+            : "分身设置已保存。",
+      );
       closeEditor();
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : "保存失败。";
       setError(creation && shadow ? `分身已创建。其余设置未能应用：${message}`
         : renamed ? `分身名称已保存。其余设置未能应用：${message}` : message);
     } finally {
-      await Promise.all([client.invalidateQueries({ queryKey }), shadows.refetch()]);
+      await Promise.all([
+        client.invalidateQueries({ queryKey }),
+        client.invalidateQueries({ queryKey: ["luna", "hosted"] }),
+        shadows.refetch(),
+      ]);
       setBusy(false);
     }
   }
@@ -334,7 +371,8 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
       footer={agentActive && <AgentLifecycleActions agentId={agent.id} shadowId={shadow.id} name={shadow.name} status={shadow.status}
         entityLabel={isBody ? "默认分身" : "分身"} canDelete={!isBody} request={lifecycleRequest}
         onRequestChange={request => setLifecycle(request ? { shadowId: shadow.id, request } : null)} />}
-      onOpen={kind => consoles.openShadow(shadow.id, kind)} openBlocked={openBlocked} />;
+      onOpen={kind => consoles.openShadow(shadow.id, kind)} openBlocked={openBlocked}
+      onConfigureEnvironment={() => openEditor(shadow, bot)} configureEnvironmentDisabled={!agentActive || busy} />;
   }
 
   const alerts = <>
@@ -410,15 +448,26 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
                   else setShadowName(event.target.value);
                 }} />
             </label>
-            <WorkerRoutingFields mode={routingMode} workerId={boundWorkerId} workers={routingOptions}
-              disabled={busy || !agentActive || workers.isLoading || workers.isError || hostedActive}
-              onModeChange={setRoutingMode} onWorkerChange={setBoundWorkerId} />
-            {target && <HostedContainerSection agentId={agent.id} shadowId={target.id} disabled={busy || !agentActive} />}
+            <ShadowEnvironmentSection
+              agentId={agent.id}
+              shadowId={target?.id}
+              envKind={effectiveEnvKind}
+              onEnvKindChange={setEnvKindOverride}
+              hostedSpecId={effectiveHostedSpecId}
+              onHostedSpecChange={setHostedSpecId}
+              routingMode={routingMode}
+              boundWorkerId={boundWorkerId}
+              workers={routingOptions}
+              workerDisabled={busy || !agentActive || workers.isLoading || workers.isError}
+              hostedDisabled={busy || !agentActive}
+              workersError={workers.isError}
+              onRoutingModeChange={setRoutingMode}
+              onBoundWorkerChange={setBoundWorkerId}
+            />
             <ModelSelectionField value={modelChoice} choices={modelChoices}
               activeLabel={modelStatus.data?.active ? `${modelStatus.data.active.name} · ${modelStatus.data.active.model}` : null}
               disabled={busy || !agentActive || modelProfiles.isLoading || modelProfiles.isError} onChange={setModelChoice} />
             {modelProfiles.isError && <p role="alert" className="text-sm text-destructive">无法加载模型配置，请刷新后重试。</p>}
-            {workers.isError && <p role="alert" className="text-sm text-destructive">无法加载 Worker，请刷新后重试。</p>}
             {canConfigureBot && !editing && <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={configureBot} disabled={busy} onChange={event => setConfigureBot(event.target.checked)} />
               绑定飞书机器人
@@ -457,9 +506,15 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
               </label>
             </fieldset>}
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-            <Button disabled={busy || !agentActive || !nameReady || !validRouting || (!creation && !nameChanged && !botChanged && !routingChanged && !modelChanged)} type="submit" className="w-full">
+            <Button disabled={busy || !agentActive || !nameReady || !validRouting || (!creation && !hasChanges)} type="submit" className="w-full">
               {busy && <Loader2Icon className="size-4 animate-spin" />}
-              {busy ? "正在保存…" : creation && !creation.shadow ? "创建分身" : "保存并应用"}
+              {busy
+                ? "正在保存…"
+                : creation && !creation.shadow
+                  ? (hostedRequestPendingSubmit ? "创建分身并提交审批" : "创建分身")
+                  : hostedRequestPendingSubmit && !nameChanged && !botChanged && !modelChanged
+                    ? "提交托管容器申请"
+                    : "保存并应用"}
             </Button>
           </form>
           {target && editing?.bindingId && <div className="flex flex-wrap gap-2 border-t px-6 py-4">
