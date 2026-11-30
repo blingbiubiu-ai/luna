@@ -46,69 +46,33 @@ export function onboardingScopeKey(subscriptionId?: string | null): string {
 
 export function buildProactiveOnboardingInstruction(candidate: LineageOnboardingCandidate): string {
   const {lineage, shadow} = candidate;
-  const onboarding = lineage?.template.onboarding;
+  const guideMarkdown = lineage?.template.onboarding?.guideMarkdown?.trim();
   const lines: string[] = [
     lineage ? "[系统触发 · 传承主动初始化]" : "[系统触发 · 主动初始化]",
     lineage
       ? `你是「${shadow.name}」，刚刚接收了「${lineage.name}」传承记忆，且你的模型与执行环境已就绪。这是你上岗后的首次主动初始化流程，请立即主动向你的 Owner 打招呼，并分步引导完成以下事项：`
       : `你是「${shadow.name}」，你的模型与执行环境刚刚就绪。这是你上岗后的首次主动初始化，请立即主动向你的 Owner 打招呼，并与对方对齐以下事项：`,
     "",
+    "1. **对齐工作定位与授权边界（写入 persona）**：",
+    "   - 主动询问 Owner 希望你承担什么具体工作定位与职责；",
+    "   - 明确哪些日常事项你可以自主完成（例如只读排查、资料整理、跑测试），哪些敏感操作必须先请示 Owner（例如改线上配置、发版、对外发消息）；",
+    "   - 在 Owner 确认后，使用 `luna memory add --type persona` 将定位与原则沉淀为分身人格。",
   ];
 
-  let step = 1;
-  lines.push(`${step++}. **对齐工作定位与授权边界（写入 persona）**：`);
-  if (onboarding?.personaChecklist?.trim()) {
-    lines.push(`   ${onboarding.personaChecklist.trim()}`);
+  if (lineage && guideMarkdown) {
+    lines.push(
+      "",
+      "2. **传承初始化指引（请严格按以下 Markdown 清单逐项探测、引导并与 Owner 确认）**：",
+      "",
+      guideMarkdown,
+      "",
+      "行动建议：第一条消息先做简短自我介绍，能自行探测的初始化项先自行检查一遍，再把需要 Owner 回答的工作定位问题和需要 Owner 协助的步骤分点发给 Owner，避免一次性抛出冗长命令墙。",
+    );
   } else {
-    lines.push("   - 主动询问 Owner 希望你承担什么具体工作定位与职责；");
-    lines.push("   - 明确哪些日常事项你可以自主完成（例如只读排查、资料整理、跑测试），哪些敏感操作必须先请示 Owner（例如改线上配置、发版、对外发消息）；");
-    lines.push("   - 在 Owner 确认后，使用 `luna memory add --type persona` 将定位与原则沉淀为分身人格。");
-  }
-
-  // Extra environment/workspace initialization steps come strictly from the lineage template.
-  if (lineage && onboarding) {
-    const tools = onboarding.tools ?? [];
-    if (tools.length > 0) {
-      lines.push("");
-      lines.push(`${step++}. **检查并安装工作区必要工具**：`);
-      lines.push("   先自行检查当前执行环境中以下工具是否可用（已安装的直接跳过），能自主安装的直接协助安装，需要 Owner 授权或配合的明确列出：");
-      for (const tool of tools) {
-        const checkPart = tool.checkCommand ? `（检查：\`${tool.checkCommand}\`）` : "";
-        const installPart = tool.installHint ? `；安装方式：${tool.installHint}` : "";
-        lines.push(`   - ${tool.name}${checkPart}${installPart}`);
-      }
-    }
-
-    const repos = onboarding.repos ?? [];
-    const hasGitGuide = Boolean(onboarding.gitSshGuide?.trim());
-    if (hasGitGuide || repos.length > 0) {
-      lines.push("");
-      lines.push(`${step++}. **配置 Git / SSH 与拉取代码仓库**：`);
-      if (hasGitGuide) {
-        lines.push(`   - Git/SSH 指引：${onboarding.gitSshGuide!.trim()}`);
-      }
-      if (repos.length > 0) {
-        lines.push("   - 确认 Git/SSH 就绪后，协助 clone 以下推荐仓库（已存在则跳过）：");
-        for (const repo of repos) {
-          const dirPart = repo.targetDir ? ` -> \`${repo.targetDir}\`` : "";
-          const postPart = repo.postCloneHint ? `（clone 后执行：\`${repo.postCloneHint}\`）` : "";
-          lines.push(`     - ${repo.name}：\`${repo.url}\`${dirPart}${postPart}`);
-        }
-      }
-    }
-
-    if (onboarding.customInstructions?.trim()) {
-      lines.push("");
-      lines.push(`${step++}. **传承补充要求**：`);
-      lines.push(`   ${onboarding.customInstructions.trim()}`);
-    }
-  }
-
-  lines.push("");
-  if (step > 2) {
-    lines.push("行动建议：第一条消息先做简短自我介绍，并先自行探测一遍传承要求的环境项（哪些已就绪、哪些缺失），再把需要 Owner 回答的工作定位问题和需要 Owner 协助的步骤分点发给 Owner，避免一次性抛出冗长命令墙。");
-  } else {
-    lines.push("行动建议：第一条消息先做简短友好的自我介绍，然后用 2~3 个简洁问题请 Owner 明确你的工作定位、可自主处理的范围以及需要提前请示的边界，确认后再写入 persona 记忆。");
+    lines.push(
+      "",
+      "行动建议：第一条消息先做简短友好的自我介绍，然后用 2~3 个简洁问题请 Owner 明确你的工作定位、可自主处理的范围以及需要提前请示的边界，确认后再写入 persona 记忆。",
+    );
   }
   return lines.join("\n");
 }

@@ -32,27 +32,9 @@ const personaTemplateSchema = z.object({
   body: z.string().trim().min(1).max(8192),
 }).strict();
 
-const onboardingToolSchema = z.object({
-  name: z.string().trim().min(1).max(80),
-  checkCommand: z.string().trim().max(200).optional(),
-  installHint: z.string().trim().max(400).optional(),
-}).strict();
-
-const onboardingRepoSchema = z.object({
-  name: z.string().trim().min(1).max(80),
-  url: z.string().trim().min(1).max(400),
-  targetDir: z.string().trim().max(200).optional(),
-  postCloneHint: z.string().trim().max(400).optional(),
-}).strict();
-
 const onboardingConfigSchema = z.object({
-  autoInitiate: z.boolean().optional(),
   welcomeNote: z.string().trim().max(1000).optional(),
-  personaChecklist: z.string().trim().max(2000).optional(),
-  tools: z.array(onboardingToolSchema).max(20).optional(),
-  gitSshGuide: z.string().trim().max(2000).optional(),
-  repos: z.array(onboardingRepoSchema).max(20).optional(),
-  customInstructions: z.string().trim().max(2000).optional(),
+  guideMarkdown: z.string().trim().max(16000).optional(),
 }).strict();
 
 const templateSchema = z.object({

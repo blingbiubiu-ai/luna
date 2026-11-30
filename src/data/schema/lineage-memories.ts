@@ -50,27 +50,9 @@ export interface LineagePersonaTemplate {
   body: string;
 }
 
-export interface LineageOnboardingTool {
-  name: string;
-  checkCommand?: string | undefined;
-  installHint?: string | undefined;
-}
-
-export interface LineageOnboardingRepo {
-  name: string;
-  url: string;
-  targetDir?: string | undefined;
-  postCloneHint?: string | undefined;
-}
-
 export interface LineageOnboardingConfig {
-  autoInitiate?: boolean | undefined;
   welcomeNote?: string | undefined;
-  personaChecklist?: string | undefined;
-  tools?: LineageOnboardingTool[] | undefined;
-  gitSshGuide?: string | undefined;
-  repos?: LineageOnboardingRepo[] | undefined;
-  customInstructions?: string | undefined;
+  guideMarkdown?: string | undefined;
 }
 
 export interface LineageTemplateConfig {

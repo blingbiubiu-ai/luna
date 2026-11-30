@@ -305,16 +305,14 @@ function bindFeishuBotForShadow(
   }).run();
 }
 
-test("launchAgentOnboarding routes to Feishu when bound and includes lineage template steps", () => {
+test("launchAgentOnboarding routes to Feishu when bound and includes lineage markdown guide", () => {
   const master = agents.create("acc_master", {name: "MasterOnboard"}, "k-mo");
   lineages.upsertForAgent("acc_master", master.id, {
     name: "研发入职传承",
     template: {
       onboarding: {
-        autoInitiate: true,
-        personaChecklist: "确认负责模块及发布需先请示 Owner",
-        tools: [{name: "bun", checkCommand: "bun -v", installHint: "curl -fsSL https://bun.sh/install | bash"}],
-        repos: [{name: "luna", url: "git@github.com:org/luna.git", targetDir: "~/workspace/luna"}],
+        welcomeNote: "欢迎加入研发团队",
+        guideMarkdown: "### 1. 工具检查\n- 检查 `bun -v`\n\n### 2. 拉取主仓库\n- clone `git@github.com:org/luna.git`",
       },
     },
   });
@@ -361,7 +359,7 @@ test("launchAgentOnboarding routes to Feishu when bound and includes lineage tem
   expect(new Set(records.map(r => r.shadowId))).toEqual(new Set([shadow1Id, shadow2.id]));
 
   const firstCmd = conn.db.select().from(schema.sessionCommands).all()[0]!;
-  expect(String(firstCmd.payload.content)).toContain("确认负责模块及发布需先请示 Owner");
+  expect(String(firstCmd.payload.content)).toContain("传承初始化指引");
   expect(String(firstCmd.payload.content)).toContain("git@github.com:org/luna.git");
 
   // Re-launching is idempotent and does not duplicate commands.

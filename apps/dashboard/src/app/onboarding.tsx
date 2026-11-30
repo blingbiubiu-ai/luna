@@ -4,12 +4,10 @@ import {
   ArrowRight,
   CheckCircle2,
   FileText,
-  GitBranch,
   MessageSquare,
   Play,
   Sparkles,
   UserCheck,
-  Wrench,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -98,31 +96,12 @@ export function AgentOnboardingView({
   const initItems: Array<{ icon: typeof UserCheck; title: string; desc: string }> = [
     { icon: UserCheck, title: "对齐定位与边界", desc: "确认分工与请示规则" },
   ];
-  if (hasLineage && onboarding) {
-    const toolsCount = onboarding.tools?.length ?? 0;
-    if (toolsCount > 0) {
-      initItems.push({
-        icon: Wrench,
-        title: "检查与安装工具",
-        desc: `传承清单 ${toolsCount} 项工具`,
-      });
-    }
-    const reposCount = onboarding.repos?.length ?? 0;
-    const hasGit = Boolean(onboarding.gitSshGuide?.trim()) || reposCount > 0;
-    if (hasGit) {
-      initItems.push({
-        icon: GitBranch,
-        title: "配置 Git 与仓库",
-        desc: reposCount > 0 ? `配置 SSH 并拉取 ${reposCount} 个仓库` : "按传承指引配置 SSH / Git",
-      });
-    }
-    if (onboarding.customInstructions?.trim()) {
-      initItems.push({
-        icon: FileText,
-        title: "传承补充要求",
-        desc: "按传承模板逐项确认",
-      });
-    }
+  if (hasLineage && lineage && onboarding?.guideMarkdown?.trim()) {
+    initItems.push({
+      icon: FileText,
+      title: "传承初始化指引",
+      desc: `按「${lineage.name}」模板逐项引导`,
+    });
   }
 
   return (

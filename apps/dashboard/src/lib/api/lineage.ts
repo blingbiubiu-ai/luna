@@ -11,27 +11,9 @@ export type LineageContributionStatus =
   | "cancelled"
   | "expired";
 
-export interface DashboardLineageOnboardingTool {
-  name: string;
-  checkCommand?: string;
-  installHint?: string;
-}
-
-export interface DashboardLineageOnboardingRepo {
-  name: string;
-  url: string;
-  targetDir?: string;
-  postCloneHint?: string;
-}
-
 export interface DashboardLineageOnboardingConfig {
-  autoInitiate?: boolean;
   welcomeNote?: string;
-  personaChecklist?: string;
-  tools?: DashboardLineageOnboardingTool[];
-  gitSshGuide?: string;
-  repos?: DashboardLineageOnboardingRepo[];
-  customInstructions?: string;
+  guideMarkdown?: string;
 }
 
 export interface DashboardLineageTemplate {
