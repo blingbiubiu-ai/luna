@@ -41,10 +41,7 @@ function AgentOverview() {
     : undefined;
 
   const hasCoreConfig = Boolean(onboarding?.checks.hasModel && onboarding?.checks.hasWorker);
-  const hasLaunchedOrUsed = Boolean(
-    onboarding?.shadowOnboardings.some(s => Boolean(s.sessionId)) || sessions.length > 0,
-  );
-  const needsOnboarding = Boolean(onboarding && (!hasCoreConfig || !hasLaunchedOrUsed));
+  const needsOnboarding = Boolean(onboarding && !hasCoreConfig);
 
   if (needsOnboarding && !showRuntimeOverview) {
     return (

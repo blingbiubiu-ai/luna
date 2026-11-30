@@ -2,6 +2,8 @@ import { Hono } from "hono";
 import type { DrizzleDB } from "@/data";
 import { ChannelConfigStore } from "@/channels/config-store";
 import { AgentError, AgentStore } from "@/agents/agent-store";
+import { tryTriggerShadowFeishuOnboarding } from "@/agents/lineage-onboarding-routine";
+import { sessionCommandsFor } from "@/messaging/session-command-service";
 import { requireDashboardOnly, isGuardResponse } from "../auth/guards";
 import { getKernel } from "./kernel";
 export function createChannelConfigRoutes(options:{db:DrizzleDB;store?:ChannelConfigStore;reload?:(id:string)=>Promise<void>}){
@@ -29,6 +31,9 @@ export function createChannelConfigRoutes(options:{db:DrizzleDB;store?:ChannelCo
    try{saved=await store.save(body,auth.account.id);}catch(error){if(error instanceof AgentError)return c.json({code:error.code},error.status);return c.json({message:"保存失败：请检查应用信息、App Secret 或重复的通道配置。"},400);}
    try{await reload(saved.id);}
    catch{return c.json({saved:true,channel:saved,message:"配置已保存，但运行时应用失败。请检查连接后重新保存，或重启服务。"},503);}
+   if(saved.enabled && saved.shadow?.id){
+    try{tryTriggerShadowFeishuOnboarding(options.db,sessionCommandsFor(options.db,id=>getKernel().replyChannel(id)),{agentId:saved.agentId,shadowId:saved.shadow.id,channelId:saved.id});}catch{}
+   }
    return c.json({channel:saved,saved:true});
   });
  })
@@ -45,6 +50,10 @@ export function createChannelConfigRoutes(options:{db:DrizzleDB;store?:ChannelCo
    }
    try{await reload(channelId);}
    catch{return c.json({saved:true,message:"已保存，但运行时应用失败。请重试或重启服务。"},503);}
+   if(enabled){
+    const bound=store.list().find(ch=>ch.id===channelId)?.shadow?.id;
+    if(bound){try{tryTriggerShadowFeishuOnboarding(options.db,sessionCommandsFor(options.db,id=>getKernel().replyChannel(id)),{agentId,shadowId:bound,channelId});}catch{}}
+   }
    return c.json({saved:true});
   });
  })

@@ -50,17 +50,11 @@ export interface LineagePersonaTemplate {
   body: string;
 }
 
-export interface LineageOnboardingConfig {
-  welcomeNote?: string | undefined;
-  guideMarkdown?: string | undefined;
-}
-
 export interface LineageTemplateConfig {
   defaultAgentNamePrefix?: string | undefined;
   personaTemplates?: LineagePersonaTemplate[] | undefined;
   recommendedPlugins?: string[] | undefined;
   recommendedSkills?: string[] | undefined;
-  onboarding?: LineageOnboardingConfig | undefined;
 }
 
 export interface LineageMemorySnapshot {

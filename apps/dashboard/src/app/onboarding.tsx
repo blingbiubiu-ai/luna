@@ -3,16 +3,13 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
-  FileText,
   MessageSquare,
-  Play,
   Sparkles,
-  UserCheck,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAgentBasePath, useRouteAgent } from "@/lib/agent-route";
-import { useAgentOnboarding, useLaunchAgentOnboarding } from "@/lib/api/lineage";
+import { useAgentOnboarding } from "@/lib/api/lineage";
 import { appHistory } from "@/lib/app-history";
 
 export const Route = createFileRoute("/$agentId/onboarding/")({ component: AgentOnboardingPage });
@@ -31,7 +28,6 @@ export function AgentOnboardingView({
   const agent = useRouteAgent();
   const base = useAgentBasePath();
   const onboardingQuery = useAgentOnboarding(agent.id);
-  const launchOnboarding = useLaunchAgentOnboarding(agent.id);
 
   if (onboardingQuery.isPending) {
     return <div className="p-8 text-xs text-muted-foreground">正在加载启动引导…</div>;
@@ -42,24 +38,10 @@ export function AgentOnboardingView({
     return <div className="p-8 text-xs text-destructive">无法加载启动引导状态，请刷新重试。</div>;
   }
 
-  const { checks, lineage, subscription, memoryCount, shadowOnboardings } = data;
-  const onboarding = lineage?.template.onboarding;
+  const { checks, lineage, subscription, memoryCount } = data;
   const hasLineage = subscription?.status === "active" && Boolean(lineage);
   const coreDone = Number(checks.hasModel) + Number(checks.hasWorker);
   const platformReady = checks.hasModel && checks.hasWorker;
-  const singleShadow = shadowOnboardings.length === 1 ? shadowOnboardings[0]! : null;
-  const unlaunchedCount = shadowOnboardings.filter(s => !s.sessionId).length;
-  const allLaunched = shadowOnboardings.length > 0 && unlaunchedCount === 0;
-
-  const handleLaunch = (shadowId?: string) => {
-    launchOnboarding.mutate(shadowId, {
-      onSuccess: ({ launched }) => {
-        if (launched.length === 1 && launched[0]?.sessionId) {
-          appHistory.push(`${base}/sessions/${encodeURIComponent(launched[0].sessionId)}`);
-        }
-      },
-    });
-  };
 
   const rows = [
     {
@@ -86,23 +68,12 @@ export function AgentOnboardingView({
       optional: true,
       title: "绑定飞书机器人",
       desc: checks.hasChannel
-        ? "已启用飞书机器人，启动后将优先在飞书发起对话"
-        : "可选 · 绑定后启动初始化与日常对话将优先走飞书机器人",
+        ? "已启用飞书机器人，分身将在飞书主动发起初始化与日常对话"
+        : "可选 · 绑定后分身可在飞书私聊中自动打招呼，或在控制台直接开聊",
       actionLabel: checks.hasChannel ? "管理" : "去绑定",
       href: `${base}/settings/channels`,
     },
   ] as const;
-
-  const initItems: Array<{ icon: typeof UserCheck; title: string; desc: string }> = [
-    { icon: UserCheck, title: "对齐定位与边界", desc: "确认分工与请示规则" },
-  ];
-  if (hasLineage && lineage && onboarding?.guideMarkdown?.trim()) {
-    initItems.push({
-      icon: FileText,
-      title: "传承初始化指引",
-      desc: `按「${lineage.name}」模板逐项引导`,
-    });
-  }
 
   return (
     <main className="min-h-0 flex-1 overflow-y-auto bg-background">
@@ -130,8 +101,7 @@ export function AgentOnboardingView({
                 )}
               </div>
               <p className="text-xs leading-relaxed text-muted-foreground">
-                {onboarding?.welcomeNote?.trim()
-                  || "完成下方 2 项核心平台配置即可启动使用；飞书机器人可按需绑定。"}
+                完成下方 2 项核心平台配置即可投入使用；每个分身在绑定机器人或收到第一条消息时会自动完成初始化引导。
               </p>
             </div>
             {embedded && onViewOverview && (
@@ -205,7 +175,7 @@ export function AgentOnboardingView({
                   <Sparkles className="size-4 shrink-0 text-[#5b8a72] dark:text-[#7fb096]" />
                   <div className="min-w-0 text-xs">
                     <span className="font-medium text-foreground">已接收传承「{lineage.name}」</span>
-                    <span className="ml-2 text-muted-foreground">已挂载 {memoryCount} 条经验，对话时按需召回</span>
+                    <span className="ml-2 text-muted-foreground">已挂载 {memoryCount} 条经验，初始化与日常对话自动按需召回</span>
                   </div>
                 </div>
                 <Button
@@ -219,128 +189,27 @@ export function AgentOnboardingView({
                 </Button>
               </div>
             )}
-          </div>
-        </section>
 
-        {/* Next Step: User-Triggered Launch Card */}
-        <section className="overflow-hidden rounded-2xl border border-border bg-card shadow-[0_2px_6px_#00000004]">
-          <div className="flex items-center justify-between gap-4 px-5 py-4">
-            <div className="flex min-w-0 flex-1 items-center gap-3.5">
-              <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#5b8a72]/10 text-[#5b8a72] dark:bg-[#7fb096]/15 dark:text-[#7fb096]">
-                <Sparkles className="size-4" />
-              </div>
-              <div className="min-w-0 space-y-0.5">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-medium text-foreground">启动 Agent 初始化</h2>
-                  <Badge variant="secondary" className="px-1.5 py-0 text-[10px] font-normal">
-                    下一步
-                  </Badge>
+            {platformReady && (
+              <div className="flex items-center justify-between gap-4 bg-[#f5f8f3] px-5 py-3.5 dark:bg-[#192019]">
+                <div className="flex min-w-0 items-center gap-3">
+                  <CheckCircle2 className="size-4 shrink-0 text-[#5b8a72] dark:text-[#7fb096]" />
+                  <span className="text-xs text-foreground">
+                    核心配置已就绪，给分身绑定飞书机器人或直接发起对话即可开始初始化。
+                  </span>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  {initItems.length > 1
-                    ? "完成上方模型与执行环境配置后点击启动；若已绑定飞书机器人将优先发往飞书，否则在控制台按传承清单完成初始化"
-                    : "完成上方模型与执行环境配置后点击启动；若已绑定飞书机器人将优先发往飞书，否则在控制台对齐工作定位与请示边界"}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-2">
-              {!platformReady ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#b07d4f]/10 px-2.5 py-1 text-[11px] font-medium text-[#8f5f35] dark:bg-[#d1a273]/15 dark:text-[#e0b68a]">
-                  <span className="size-1.5 rounded-full bg-[#b07d4f] dark:bg-[#d1a273]" />
-                  等待平台就绪
-                </span>
-              ) : allLaunched && singleShadow?.sessionId ? (
                 <Button
                   type="button"
                   size="sm"
-                  variant="outline"
-                  className="h-8 px-3 text-xs"
-                  onClick={() => appHistory.push(`${base}/sessions/${encodeURIComponent(singleShadow.sessionId!)}`)}
+                  className="h-8 shrink-0 px-3 text-xs"
+                  onClick={() => appHistory.push(`${base}/sessions`)}
                 >
                   <MessageSquare className="mr-1.5 size-3.5" />
-                  打开对话
+                  去对话
                 </Button>
-              ) : allLaunched ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#5b8a72]/10 px-2.5 py-1 text-[11px] font-medium text-[#456e59] dark:bg-[#7fb096]/15 dark:text-[#9cc7b0]">
-                  <span className="size-1.5 rounded-full bg-[#5b8a72] dark:bg-[#7fb096]" />
-                  已全部启动
-                </span>
-              ) : (
-                <Button
-                  type="button"
-                  size="sm"
-                  className="h-8 px-3 text-xs"
-                  disabled={launchOnboarding.isPending}
-                  onClick={() => handleLaunch()}
-                >
-                  <Play className="mr-1.5 size-3.5" />
-                  {launchOnboarding.isPending ? "正在启动…" : "完成配置并启动"}
-                </Button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
-
-          {initItems.length > 1 && (
-            <div className={`grid grid-cols-1 gap-3 border-t border-border/70 bg-muted/25 px-5 py-3.5 ${initItems.length === 2 ? "sm:grid-cols-2" : "sm:grid-cols-3"}`}>
-              {initItems.map(item => {
-                const Icon = item.icon;
-                return (
-                  <div key={item.title} className="flex items-start gap-2.5">
-                    <Icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-foreground">{item.title}</div>
-                      <div className="text-[11px] text-muted-foreground">{item.desc}</div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {shadowOnboardings.length > 1 && (
-            <div className="divide-y divide-border/70 border-t border-border/70">
-              {shadowOnboardings.map(s => (
-                <div key={s.shadowId} className="flex items-center justify-between gap-3 px-5 py-2.5 text-xs">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate font-medium text-foreground">{s.shadowName}</span>
-                    <span className="truncate text-muted-foreground">
-                      {s.sessionId ? "已发起初始化对话" : platformReady ? "待启动" : "等待平台就绪"}
-                    </span>
-                  </div>
-                  {s.sessionId ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 shrink-0 px-2.5 text-xs"
-                      onClick={() => appHistory.push(`${base}/sessions/${encodeURIComponent(s.sessionId!)}`)}
-                    >
-                      <MessageSquare className="mr-1 size-3" />
-                      打开对话
-                    </Button>
-                  ) : platformReady ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-7 shrink-0 px-2.5 text-xs"
-                      disabled={launchOnboarding.isPending}
-                      onClick={() => handleLaunch(s.shadowId)}
-                    >
-                      启动
-                    </Button>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {launchOnboarding.isError && (
-            <div className="border-t border-border/70 px-5 py-2.5 text-xs text-destructive">
-              {launchOnboarding.error instanceof Error ? launchOnboarding.error.message : "启动失败，请先确认模型与执行环境已就绪。"}
-            </div>
-          )}
         </section>
       </div>
     </main>

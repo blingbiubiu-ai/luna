@@ -677,8 +677,6 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
   const [description, setDescription] = useState(existing?.description ?? "");
   const [intakeGuidelines, setIntakeGuidelines] = useState(existing?.intakeGuidelines ?? "");
   const [allowAncestorLookup, setAllowAncestorLookup] = useState(existing?.allowAncestorLookup ?? true);
-  const [welcomeNote, setWelcomeNote] = useState(existing?.template.onboarding?.welcomeNote ?? "");
-  const [guideMarkdown, setGuideMarkdown] = useState(existing?.template.onboarding?.guideMarkdown ?? "");
 
   // Invite creation
   const [inviteLabel, setInviteLabel] = useState("");
@@ -948,8 +946,6 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
                 setDescription(existing.description);
                 setIntakeGuidelines(existing.intakeGuidelines);
                 setAllowAncestorLookup(existing.allowAncestorLookup);
-                setWelcomeNote(existing.template.onboarding?.welcomeNote ?? "");
-                setGuideMarkdown(existing.template.onboarding?.guideMarkdown ?? "");
                 setSubTab("settings");
                 setEditorMode(null);
               }}
@@ -1383,47 +1379,6 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
                     description="当订阅成员向下继续建立传承时，允许下游 Agent 在需要时按需向上检索本传承条目。"
                   />
                 </div>
-              </div>
-
-              {/* Onboarding Launch Template Editor */}
-              <div className={`${cardClass} space-y-5 p-6`}>
-                <div className="space-y-1 border-b border-border pb-4">
-                  <div className="flex items-center gap-2">
-                    <Rocket className="size-4 text-[#7d9477]" />
-                    <h3 className="text-sm font-semibold">新成员启动引导模板</h3>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    用 Markdown 编写受邀成员启动 Agent 后的初始化指引；启动时 Agent 会先对齐工作定位与请示边界，再按下方 Markdown 逐项引导完成。
-                  </p>
-                </div>
-
-                <div className="space-y-4">
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-foreground">欢迎语（可选）</label>
-                    <Textarea
-                      placeholder="例如：欢迎加入团队！完成模型与执行环境配置后点击启动，Agent 会按团队指引协助你完成初始化。"
-                      rows={2}
-                      value={welcomeNote}
-                      onChange={e => setWelcomeNote(e.target.value)}
-                      className="text-xs leading-relaxed"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-medium text-foreground">初始化指引（Markdown，可选）</label>
-                      <span className="text-[11px] text-muted-foreground">留空时仅对齐工作定位与请示边界</span>
-                    </div>
-                    <Textarea
-                      placeholder={"例如：\n### 1. 检查工作环境\n- 检查 `bun -v`、`gh --version`，缺失则协助安装\n\n### 2. 配置权限与仓库\n- 确认 Git/SSH 可连通后拉取 `git@github.com:org/repo.git`\n\n### 3. 熟悉团队规范\n- 阅读飞书知识库首页并确认发布审批流程"}
-                      rows={10}
-                      value={guideMarkdown}
-                      onChange={e => setGuideMarkdown(e.target.value)}
-                      className="font-mono text-xs leading-relaxed"
-                    />
-                  </div>
-                </div>
-
                 <div className="flex justify-end border-t border-border pt-4">
                   <Button
                     size="sm"
@@ -1435,17 +1390,10 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
                         description,
                         intakeGuidelines,
                         allowAncestorLookup,
-                        template: {
-                          ...existing.template,
-                          onboarding: {
-                            ...(welcomeNote.trim() ? { welcomeNote: welcomeNote.trim() } : {}),
-                            ...(guideMarkdown.trim() ? { guideMarkdown: guideMarkdown.trim() } : {}),
-                          },
-                        },
                       });
                     }}
                   >
-                    保存设置与启动模板
+                    保存设置
                   </Button>
                 </div>
               </div>

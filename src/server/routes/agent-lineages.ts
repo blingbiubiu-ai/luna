@@ -20,10 +20,8 @@ import {
 } from "@/data/schema";
 import {AgentError, AgentStore} from "@/agents/agent-store";
 import {AgentMemoryStore} from "@/agents/agent-memory-store";
-import {agentHasWorker, launchAgentOnboarding, onboardingScopeKey} from "@/agents/lineage-onboarding-routine";
+import {agentHasWorker, onboardingScopeKey} from "@/agents/lineage-onboarding-routine";
 import {LineageConflictError, LineageMemoryStore, type LineageMemoryRecord} from "@/agents/lineage-memory-store";
-import {sessionCommandsFor} from "@/messaging/session-command-service";
-import {getKernel} from "./kernel";
 import {isGuardResponse, requireDashboardOnly} from "../auth/guards";
 
 const personaTemplateSchema = z.object({
@@ -32,17 +30,11 @@ const personaTemplateSchema = z.object({
   body: z.string().trim().min(1).max(8192),
 }).strict();
 
-const onboardingConfigSchema = z.object({
-  welcomeNote: z.string().trim().max(1000).optional(),
-  guideMarkdown: z.string().trim().max(16000).optional(),
-}).strict();
-
 const templateSchema = z.object({
   defaultAgentNamePrefix: z.string().trim().max(60).optional(),
   personaTemplates: z.array(personaTemplateSchema).max(5).optional(),
   recommendedPlugins: z.array(z.string().trim().min(1).max(128)).max(20).optional(),
   recommendedSkills: z.array(z.string().trim().min(1).max(128)).max(20).optional(),
-  onboarding: onboardingConfigSchema.optional(),
 }).strict();
 
 const upsertLineageBody = z.object({
@@ -426,19 +418,6 @@ export function createAgentLineageRoutes(db: DrizzleDB) {
           };
         }),
       });
-    })
-
-    .post("/:agentId/onboarding/launch", async c => {
-      const accountId = requireAccount(c);
-      const agentId = c.req.param("agentId");
-      agentStore.requireOwner(accountId, agentId);
-      const raw = await c.req.text();
-      const input = raw.trim()
-        ? z.object({shadowId: z.string().min(1).optional()}).strict().parse(JSON.parse(raw))
-        : {};
-      const commands = sessionCommandsFor(db, id => getKernel().replyChannel(id));
-      const launched = launchAgentOnboarding(db, commands, agentId, {shadowId: input.shadowId});
-      return c.json({launched});
     })
 
     // ── Subscriber (Disciple Agent) Routes ───────────────────────────────────

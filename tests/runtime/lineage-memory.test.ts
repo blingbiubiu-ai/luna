@@ -8,7 +8,7 @@ import {setLunaHome} from "@/shared";
 import {AgentStore} from "@/agents/agent-store";
 import {AgentMemoryStore} from "@/agents/agent-memory-store";
 import {canAccountPublishLineage, LineageConflictError, LineageMemoryStore, setAccountPublishLineage} from "@/agents/lineage-memory-store";
-import {launchAgentOnboarding} from "@/agents/lineage-onboarding-routine";
+import {firstTurnOnboardingInjection, tryTriggerShadowFeishuOnboarding} from "@/agents/lineage-onboarding-routine";
 import {SessionCommandService} from "@/messaging/session-command-service";
 
 let home: string;
@@ -305,30 +305,21 @@ function bindFeishuBotForShadow(
   }).run();
 }
 
-test("launchAgentOnboarding routes to Feishu when bound and includes lineage markdown guide", () => {
+test("tryTriggerShadowFeishuOnboarding triggers once per Shadow when Feishu bot is bound and ready", () => {
   const master = agents.create("acc_master", {name: "MasterOnboard"}, "k-mo");
-  lineages.upsertForAgent("acc_master", master.id, {
-    name: "研发入职传承",
-    template: {
-      onboarding: {
-        welcomeNote: "欢迎加入研发团队",
-        guideMarkdown: "### 1. 工具检查\n- 检查 `bun -v`\n\n### 2. 拉取主仓库\n- clone `git@github.com:org/luna.git`",
-      },
-    },
-  });
+  lineages.upsertForAgent("acc_master", master.id, {name: "研发入职传承"});
   const {token} = lineages.createInvite("acc_master", master.id);
   const disciple = lineages.acceptInvite("acc_disciple_b", token, {mode: "create_agent", agentName: "DiscipleOnboard"});
-  const agentRow = agents.get(disciple.agentId);
-  const shadow1Id = agentRow.defaultShadowId;
-  const shadow2 = agents.createShadow("acc_disciple_b", disciple.agentId, {name: "SecondShadow"}, "k-sh2");
+  const shadow1Id = agents.get(disciple.agentId).defaultShadowId;
 
   const commands = new SessionCommandService({db: conn.db, channelFor: () => undefined});
   const now = Date.now();
+  bindFeishuBotForShadow(disciple.agentId, shadow1Id, "feishu_s1", "cli_s1", "ou_owner_s1", now);
 
-  // Without an active model profile & worker, launching is rejected.
-  expect(() => launchAgentOnboarding(conn.db, commands, disciple.agentId, {now})).toThrow("onboarding_prerequisites_missing");
+  // Without model & worker, binding a bot does not trigger yet.
+  expect(tryTriggerShadowFeishuOnboarding(conn.db, commands, {agentId: disciple.agentId, shadowId: shadow1Id, channelId: "feishu_s1", now})).toBeNull();
 
-  // Seed active model profile + active worker access for disciple agent.
+  // Seed active model profile + account worker for disciple agent.
   conn.db.insert(schema.agentProfiles).values({
     id: "prof_1", account_id: "acc_disciple_b", name: "Default", agent_type: "claude",
     created_by_account_id: "acc_disciple_b", created_at: now, updated_at: now,
@@ -346,60 +337,34 @@ test("launchAgentOnboarding routes to Feishu when bound and includes lineage mar
     updatedByAccountId: "acc_disciple_b", updatedAt: now,
   }).run();
 
-  // Bind Feishu bot to shadow1 only; shadow2 stays Dashboard-only.
-  bindFeishuBotForShadow(disciple.agentId, shadow1Id, "feishu_s1", "cli_s1", "ou_owner_s1", now);
-
-  const launched = launchAgentOnboarding(conn.db, commands, disciple.agentId, {now});
-  expect(launched.length).toBe(2);
-  expect(launched.find(r => r.shadowId === shadow1Id)?.channelType).toBe("feishu");
-  expect(launched.find(r => r.shadowId === shadow2.id)?.channelType).toBe("dashboard");
-  expect(launched.every(r => !r.alreadyLaunched)).toBe(true);
+  const triggered = tryTriggerShadowFeishuOnboarding(conn.db, commands, {agentId: disciple.agentId, shadowId: shadow1Id, channelId: "feishu_s1", now});
+  expect(triggered).not.toBeNull();
 
   const records = conn.db.select().from(schema.shadowOnboardings).all();
-  expect(new Set(records.map(r => r.shadowId))).toEqual(new Set([shadow1Id, shadow2.id]));
+  expect(records.length).toBe(1);
+  expect(records[0]!.shadowId).toBe(shadow1Id);
 
   const firstCmd = conn.db.select().from(schema.sessionCommands).all()[0]!;
-  expect(String(firstCmd.payload.content)).toContain("传承初始化指引");
-  expect(String(firstCmd.payload.content)).toContain("git@github.com:org/luna.git");
+  expect(String(firstCmd.payload.content)).toContain("对齐工作定位与授权边界");
+  expect(String(firstCmd.payload.content)).toContain("luna memory search --type procedure");
 
-  // Re-launching is idempotent and does not duplicate commands.
-  const again = launchAgentOnboarding(conn.db, commands, disciple.agentId, {now: now + 1000});
-  expect(again.every(r => r.alreadyLaunched)).toBe(true);
-  expect(conn.db.select().from(schema.sessionCommands).all().length).toBe(2);
+  // Re-triggering is a no-op (idempotent).
+  expect(tryTriggerShadowFeishuOnboarding(conn.db, commands, {agentId: disciple.agentId, shadowId: shadow1Id, channelId: "feishu_s1", now: now + 1000})).toBeNull();
 });
 
-test("launchAgentOnboarding works without Feishu bot and aligns persona only for generic agents", () => {
+test("firstTurnOnboardingInjection fires once on a Shadow's first message and commits into shadow_onboardings", () => {
   const plain = agents.create("acc_disciple_b", {name: "PlainAgent"}, "k-plain");
-  const plainRow = agents.get(plain.id);
-  const shadow1Id = plainRow.defaultShadowId;
+  const shadowId = agents.get(plain.id).defaultShadowId;
 
-  const now = Date.now();
-  conn.db.insert(schema.agentProfiles).values({
-    id: "prof_plain", account_id: "acc_disciple_b", name: "Default", agent_type: "claude",
-    created_by_account_id: "acc_disciple_b", created_at: now, updated_at: now,
-  }).run();
-  conn.db.insert(schema.agentProfileRevisions).values({
-    id: "rev_plain", profile_id: "prof_plain", revision_number: 1, model: "claude-sonnet",
-    env_json: "{}", config_fingerprint: "fp_plain", created_by_account_id: "acc_disciple_b", created_at: now,
-  }).run();
-  conn.db.insert(schema.activeAgentConfig).values({
-    agent_id: plain.id, agent_type: "claude", profile_id: "prof_plain", revision_id: "rev_plain",
-    activation_sequence: 1, activated_by_account_id: "acc_disciple_b", activated_at: now,
-  }).run();
-  conn.db.insert(schema.accountWorkers).values({
-    accountId: "acc_disciple_b", workerId: "worker_plain", paused: false,
-    updatedByAccountId: "acc_disciple_b", updatedAt: now,
-  }).run();
+  const first = firstTurnOnboardingInjection(conn.db, {agentId: plain.id, shadowId, sessionId: "sess_1"});
+  expect(first).not.toBeNull();
+  expect(first!.text).toContain("对齐工作定位与授权边界");
+  expect(first!.text).not.toContain("luna memory search --type procedure");
 
-  const commands = new SessionCommandService({db: conn.db, channelFor: () => undefined});
-  const launched = launchAgentOnboarding(conn.db, commands, plain.id, {now});
-  expect(launched.length).toBe(1);
-  expect(launched[0]!.shadowId).toBe(shadow1Id);
-  expect(launched[0]!.channelType).toBe("dashboard");
-
-  const cmd = conn.db.select().from(schema.sessionCommands).all()[0]!;
-  const content = String(cmd.payload.content);
-  expect(content).toContain("对齐工作定位与授权边界");
-  expect(content).not.toContain("检查并安装工作区必要工具");
-  expect(content).not.toContain("拉取代码仓库");
+  // After commit, never fires again.
+  first!.markDone();
+  expect(firstTurnOnboardingInjection(conn.db, {agentId: plain.id, shadowId, sessionId: "sess_1"})).toBeNull();
+  const records = conn.db.select().from(schema.shadowOnboardings).all();
+  expect(records.length).toBe(1);
+  expect(records[0]!.scopeKey).toBe("default");
 });

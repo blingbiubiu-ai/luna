@@ -9,6 +9,7 @@ import {AgentError} from "./agent-store";
 import {memoryAccess, type MemoryInvocation} from "./agent-memory-access";
 import {AgentMemoryStore, type MemoryRecord} from "./agent-memory-store";
 import {LineageMemoryStore, type LineageRecallEntry} from "./lineage-memory-store";
+import {firstTurnOnboardingInjection} from "./lineage-onboarding-routine";
 
 export interface MemoryInjection {
   /** Text appended to the model input, or undefined when there is nothing to tell. */
@@ -87,9 +88,14 @@ export function memoryInjection(db: DrizzleDB, invocation: MemoryInvocation, mes
   ].join("\n"));
   shown.push(...recalled);
   const shownIds = [...shown.map(row => row.id), ...lineageRecalled.map(entry => entry.memory.id)];
+  const onboarding = invocation.taskId === null && invocation.sessionId
+    ? firstTurnOnboardingInjection(db, {agentId: invocation.agentId, shadowId: invocation.shadowId, sessionId: invocation.sessionId})
+    : null;
+  if (onboarding) sections.push(onboarding.text);
   return {
     text: sections.length ? sections.join("\n\n") : undefined,
     commit: () => {
+      onboarding?.markDone();
       const current = sessionId();
       const mine = eq(memoryInjectedEntries.runnerContextId, runnerContextId);
       // Without a provider session id nothing can be resumed, so the next turn starts over.
