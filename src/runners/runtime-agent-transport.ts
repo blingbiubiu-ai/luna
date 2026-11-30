@@ -167,11 +167,10 @@ export class RuntimeAgentTransport implements AgentAttemptTransport {
               runnerContextId: options.runnerContextId, reference: modelProvider, model: invocation.agentConfig!.model,
               expiresAt: initialCredentials.expiresAt, prepared: this.client.preparedContext?.(options.runnerContextId) });
           } catch (error) {
-            // Without a model key the submitted Job can never start; cancel it so it does not sit queued
-            // in the Executor until its deadline, holding the context lane.
-            if (!this.detached.signal.aborted) {
-              await this.retry(() => this.client.cancelIntent(job!.request), AbortSignal.any([this.detached.signal, AbortSignal.timeout(30_000)])).catch(() => {});
-            }
+            // Without a model key the submitted Job can never start, and this invocation is pinned to the
+            // same reference, so retrying cannot help. Revoking it lets recovery cancel the Job, settle the
+            // invocation and fail its turn or Task run, instead of leaving them queued and holding the lane.
+            if (!this.detached.signal.aborted) new InvocationService(this.db).revoke(invocationId, error instanceof ExecutionError ? error.code : "model_key_unavailable");
             throw error;
           }
           initialCredentials = { ...initialCredentials, env: { ...initialCredentials.env, ...modelEnv } };

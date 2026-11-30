@@ -420,7 +420,7 @@ test("reconciler cancels a revoked Task invocation through the guarded run trans
   } finally {f.close();}
 });
 
-test("a plugin-model Job whose key cannot be issued is cancelled instead of left queued", async () => {
+test("a plugin-model invocation whose key cannot be issued is revoked so recovery settles it", async () => {
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path"); const { tmpdir } = await import("node:os");
   const { RuntimeAgentTransport } = await import("../../src/runners/runtime-agent-transport");
@@ -447,8 +447,9 @@ test("a plugin-model Job whose key cannot be issued is cancelled instead of left
     const iterator = transport.stream({ id: "message", role: "user", session_id: "session1", content: [{ type: "text", text: "hi" }] },
       { cwd: root, runnerContextId: "ctx1", isNewSession: false, env: { LUNA_INVOCATION_ID: "inv1", LUNA_ACCESS_TOKEN: f.issued.token } }, "claude", undefined, {});
     await expect(iterator.next()).rejects.toMatchObject({ code: "model_gateway_not_configured_for_worker" });
-    expect(cancelled).toEqual(["job1"]);
+    expect(f.store.require("inv1")).toMatchObject({ state: "revoked", revokeReason: "model_gateway_not_configured_for_worker" });
     expect(uploads).toHaveLength(0);
+    expect(cancelled).toEqual([]);// the recovery pump cancels revoked invocations' Jobs
   } finally {
     await transport.detach(); f.close(); setLunaHome(previousHome); rmSync(root, { recursive: true, force: true });
   }
