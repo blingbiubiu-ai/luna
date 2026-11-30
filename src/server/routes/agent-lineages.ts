@@ -547,6 +547,12 @@ export function createLineageInvitePublicRoutes(db: DrizzleDB) {
           ? {mode: "create_agent", agentName: input.agentName, idempotencyKey: c.req.header("Idempotency-Key") ?? undefined}
           : {mode: "attach_agent", agentId: input.agentId},
       );
-      return c.json(result, 201);
+      const hasModel = Boolean(db.select({agentId: activeAgentConfig.agent_id}).from(activeAgentConfig)
+        .where(eq(activeAgentConfig.agent_id, result.agentId)).get());
+      const hasWorker = agentHasWorker(db, result.agentId);
+      const hasChannel = Boolean(db.select({id: channelConfigs.id}).from(channelConfigs)
+        .where(and(eq(channelConfigs.agentId, result.agentId), eq(channelConfigs.enabled, true))).get());
+      const needsOnboarding = !(hasModel && hasWorker && hasChannel);
+      return c.json({...result, needsOnboarding}, 201);
     });
 }

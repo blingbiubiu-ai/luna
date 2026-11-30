@@ -43,8 +43,9 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
         : { mode: "attach_agent" as const, agentId: resolvedAgentId };
     accept.mutate(payload, {
       onSuccess: res => {
+        const goOnboarding = res.needsOnboarding ?? mode === "create_agent";
         appHistory.push(
-          mode === "create_agent"
+          goOnboarding
             ? `/agent/${encodeURIComponent(res.agentId)}/onboarding`
             : `/agent/${encodeURIComponent(res.agentId)}/memory`,
         );

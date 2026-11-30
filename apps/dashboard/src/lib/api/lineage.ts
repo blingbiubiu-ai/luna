@@ -411,7 +411,7 @@ export function useAcceptLineageInvite(token: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: { mode: "create_agent"; agentName: string } | { mode: "attach_agent"; agentId: string }) =>
-      apiFetch<{ agentId: string; subscription: { status: string }; lineage: DashboardLineage }>(
+      apiFetch<{ agentId: string; subscription: { status: string }; lineage: DashboardLineage; needsOnboarding?: boolean }>(
         `/lineages/invites/${encodeURIComponent(token)}/accept`,
         { method: "POST", body: JSON.stringify(body) },
       ),
