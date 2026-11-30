@@ -1,4 +1,5 @@
-import { existsSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { AgentExecutionSnapshot } from "./active-agent-config-service";
@@ -7,9 +8,11 @@ import type { ExecutionDriver } from "./types";
 const EXPECTED_REPLY = "LUNA_AGENT_PROFILE_OK";
 const CONNECTION_TEST_RUNNER_ROOT = "/luna-runner/agent-profile-test";
 const CONNECTION_TEST_RUNTIME_MOUNT = "/opt/luna-runtime/current";
+const DEFAULT_CONNECTION_TEST_IMAGE = "luna-runner:latest";
+const FALLBACK_CONNECTION_TEST_IMAGES = ["luna-runner-developer:latest", "luna-runner-android:latest"] as const;
 
 export interface AgentConnectionTestRequest {
-  readonly image: "luna-runner:latest";
+  readonly image: string;
   readonly runnerType: string;
   readonly model: string;
   readonly executionDriver?: ExecutionDriver;
@@ -39,7 +42,7 @@ export class AgentProfileConnectionTester {
     readonly message: string;
   }> {
     const result = await this.executor.execute({
-      image: "luna-runner:latest",
+      image: process.env.LUNA_CONNECTION_TEST_IMAGE?.trim() || DEFAULT_CONNECTION_TEST_IMAGE,
       runnerType: snapshot.agentType,
       model: snapshot.model,
       ...(snapshot.executionDriver === "pty" ? { executionDriver: "pty" } : {}),
@@ -66,7 +69,11 @@ class DockerConnectionTestExecutor implements AgentConnectionTestExecutor {
     readonly output: string;
   }> {
     const name = `luna-agent-test-${crypto.randomUUID()}`;
-    const proc = Bun.spawn(buildConnectionTestDockerArgs(name, request), {
+    const [image, runtimeDistDir] = await Promise.all([
+      resolveDockerConnectionTestImage(request.image),
+      resolveConnectionTestRuntimeDir(),
+    ]);
+    const proc = Bun.spawn(buildConnectionTestDockerArgs(name, { ...request, image }, runtimeDistDir), {
       stdin: new TextEncoder().encode(JSON.stringify({
         prompt: request.prompt,
         runnerType: request.runnerType,
@@ -98,7 +105,7 @@ class DockerConnectionTestExecutor implements AgentConnectionTestExecutor {
 export function buildConnectionTestDockerArgs(
   name: string,
   request: AgentConnectionTestRequest,
-  runtimeDistDir: string | undefined = request.executionDriver === "pty" ? resolveLocalExecutorDistDir() : undefined,
+  runtimeDistDir: string | undefined = undefined,
 ): string[] {
   const mountArgs = runtimeDistDir
     ? ["--mount", `type=bind,src=${runtimeDistDir},dst=${CONNECTION_TEST_RUNTIME_MOUNT},readonly`]
@@ -137,6 +144,52 @@ export function buildConnectionTestDockerArgs(
       request.image,
       entryScript,
     ];
+}
+
+/**
+ * Writes the Service-bundled `job-main.js` to a content-addressed host directory so connection-test
+ * containers always run the current Executor regardless of how Service releases are staged.
+ */
+export function materializeConnectionTestRuntime(jobMainSource: string, baseDir?: string): string {
+  const lunaHome = process.env.LUNA_HOME ?? join(process.env.HOME ?? homedir(), ".luna");
+  const root = baseDir ?? join(lunaHome, "runtime", "connection-test");
+  const digest = createHash("sha256").update(jobMainSource).digest("hex").slice(0, 16);
+  const dir = join(root, digest);
+  const target = join(dir, "job-main.js");
+  if (existsSync(target)) return realpathSync(dir);
+  mkdirSync(dir, { recursive: true, mode: 0o755 });
+  chmodSync(dir, 0o755);
+  const temp = join(dir, `.job-main.js.${crypto.randomUUID()}`);
+  writeFileSync(temp, jobMainSource, { mode: 0o644 });
+  chmodSync(temp, 0o644);
+  renameSync(temp, target);
+  return realpathSync(dir);
+}
+
+async function resolveConnectionTestRuntimeDir(): Promise<string | undefined> {
+  try {
+    const { connectionTestJobMain } = await import("./connection-test-runtime-bundle");
+    if (connectionTestJobMain) return materializeConnectionTestRuntime(connectionTestJobMain);
+  } catch { /* Running from source before Executor is built; fall back to local dist search. */ }
+  return resolveLocalExecutorDistDir();
+}
+
+async function hasLocalDockerImage(image: string): Promise<boolean> {
+  try {
+    const proc = Bun.spawn(["docker", "image", "inspect", image], { stdout: "ignore", stderr: "ignore" });
+    return (await proc.exited) === 0;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveDockerConnectionTestImage(preferred: string): Promise<string> {
+  if (preferred !== DEFAULT_CONNECTION_TEST_IMAGE) return preferred;
+  if (await hasLocalDockerImage(preferred)) return preferred;
+  for (const fallback of FALLBACK_CONNECTION_TEST_IMAGES) {
+    if (await hasLocalDockerImage(fallback)) return fallback;
+  }
+  return preferred;
 }
 
 function resolveLocalExecutorDistDir(): string | undefined {

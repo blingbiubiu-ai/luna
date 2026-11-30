@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   AgentProfileConnectionTester,
   buildConnectionTestDockerArgs,
   type AgentConnectionTestRequest,
 } from "../../src/agent-config";
+import { materializeConnectionTestRuntime } from "../../src/agent-config/agent-profile-connection-tester";
 
 describe("AgentProfileConnectionTester", () => {
   test("keeps stdin attached for the one-shot worker protocol", () => {
@@ -105,5 +109,33 @@ describe("AgentProfileConnectionTester", () => {
     expect(result.message).toBe("Provider rejected token [REDACTED] (401)");
     expect(result.message).not.toContain("secret-value");
     expect(result.message).not.toContain("LUNA_OUTPUT_START");
+  });
+
+  test("mounts runtime dist for stdio as well as pty and materializes bundled job-main.js with readable permissions", () => {
+    const stdioMounted = buildConnectionTestDockerArgs(
+      "test-stdio-mounted",
+      {
+        image: "luna-runner-developer:latest",
+        runnerType: "codex",
+        model: "deepseek-v4.1-flash",
+        prompt: "test",
+        env: {},
+        timeoutMs: 60_000,
+      },
+      "/host/runtime/abc",
+    );
+    expect(stdioMounted).toContain("type=bind,src=/host/runtime/abc,dst=/opt/luna-runtime/current,readonly");
+    expect(stdioMounted.slice(-2)).toEqual(["luna-runner-developer:latest", "/opt/luna-runtime/current/job-main.js"]);
+
+    const root = mkdtempSync(join(tmpdir(), "luna-conn-test-runtime-"));
+    try {
+      const first = materializeConnectionTestRuntime("console.log('v1');", root);
+      const second = materializeConnectionTestRuntime("console.log('v1');", root);
+      expect(second).toBe(first);
+      expect(readFileSync(join(first, "job-main.js"), "utf8")).toBe("console.log('v1');");
+      expect(statSync(join(first, "job-main.js")).mode & 0o444).toBe(0o444);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
