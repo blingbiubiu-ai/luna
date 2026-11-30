@@ -7,7 +7,7 @@ const chinese: Record<string, string> = {
   "Operate": "运行", "Overview": "概览", "Sessions": "会话", "Tasks": "任务",
   "Workspace": "工作空间", "Knowledge": "知识库", "Skills": "技能", "Memory": "记忆",
   "Plugins": "插件", "Control": "管理", "Users": "用户", "Groups": "用户组",
-  "Tokens": "访问令牌", "Agents": "智能体", "Settings": "设置", "Home": "首页",
+  "Tokens": "访问令牌", "Agents": "智能体", "Workers": "节点", "Settings": "设置", "Home": "首页",
   "Digital Shadows": "数字分身", "Task Roles": "任务角色", "Model Configuration": "模型配置", "Agent Settings": "Agent 设置", "Containers": "容器",
   "Log out": "退出登录", "Agent management console": "智能体管理控制台",
   "Access": "用户与权限", "Runtime": "运行环境", "New Agent": "新建 Agent",

@@ -53,13 +53,13 @@ export function PlatformRailView({
   const { t } = useTranslation();
   const current = path.replace(/\/$/, "") || "/";
   const agents: RailItem = {
-    title: "Agents", href: "/", icon: BotIcon,
+    title: t("Agents"), href: "/", icon: BotIcon,
     active: current === "/" || current.startsWith("/agent/"),
   };
   const account: RailItem[] = [
     { title: "模型", href: "/account/models", icon: SparklesIcon, active: current === "/account/models" },
     { title: "插件", href: "/account/plugins", icon: BlocksIcon, active: current === "/account/plugins" },
-    { title: "Workers", href: "/account/workers", icon: ServerIcon, active: current === "/account/workers" },
+    { title: t("Workers"), href: "/account/workers", icon: ServerIcon, active: current === "/account/workers" },
   ];
   const admin: RailItem | null = isAdmin
     ? { title: "平台管理", href: "/platform", icon: ShieldCheckIcon, active: current === "/platform" || current.startsWith("/platform/") }

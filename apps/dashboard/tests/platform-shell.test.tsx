@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { agentsLandingHref, NoAgents, PlatformShell } from "../src/platform-shell";
 import { PlatformRailView } from "../src/components/platform-rail";
+import { LocaleProvider } from "../src/lib/i18n";
 
 const rail = (isAdmin: boolean, path = "/") =>
   renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
@@ -33,6 +34,16 @@ test("platform rail shows account resources to everyone and the admin console on
   expect(admin).toMatch(/href="\/platform" aria-current="page"/);
   // The console is the only platform entry, so plugins appear once for the account.
   expect(admin.match(/plugins"/g)).toHaveLength(1);
+});
+
+test("platform rail translates Agents and Workers in Chinese locale", () => {
+  const html = renderToStaticMarkup(
+    createElement(LocaleProvider, { initialLocale: "zh-CN" },
+      createElement(QueryClientProvider, { client: new QueryClient() },
+        createElement(PlatformRailView, { path: "/", isAdmin: false }))),
+  );
+  expect(html).toContain(">智能体<");
+  expect(html).toContain(">节点<");
 });
 
 test("platform rail keeps the Agent entry active inside an Agent", () => {
