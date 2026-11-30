@@ -2335,3 +2335,99 @@ test("an ordinary result still needs a reply, and another Task's command does no
   await expect(c.publisher.publish(c.result)).rejects.toThrow("without submitting the task result");
   expect(c.attempts()).toMatchObject([{ status: "failed" }]);
 });
+
+test("recoverPending settles runner invocations created during notification-attempt retry", async () => {
+  const { taskResultMessageOrigin } = await import("../../src/runners/main-invocation-registry");
+  const { taskId, sessionId } = seedTaskResultSubscription({
+    taskId: "recover-settle-task",
+    title: "Recover settle",
+    summary: "Recover settle",
+    rootMessageId: "recover-settle-root",
+    statusMessageId: "recover-settle-status",
+  });
+  const db = database.db;
+  const session = new SessionStore(db).getById(sessionId)!;
+  const runs = new TaskRunStore(db);
+  const run = runs.createRun({ taskId, reason: "initial", inputSnapshot: {}, runnerType: "mock" });
+  runs.markCompleted(run.id, { finalReportArtifactId: "report-recover-settle" });
+  const result = {
+    taskId,
+    taskRunId: run.id,
+    runIndex: run.runIndex,
+    status: "completed" as const,
+    title: "Recover settle",
+    summary: "Done",
+    userVisibleReport: "Done",
+    evidenceSummary: [],
+    artifactIds: [],
+    nextActions: [],
+  };
+  const { sessionCommandsFor } = await import("../../src/messaging/session-command-service");
+  const channel = new FakeFeishuChannel("feishu-main");
+  const commands = sessionCommandsFor(db, () => channel);
+  const actorUserId = db.select().from(lunaSchema.users).where(eq(lunaSchema.users.agentId, session.agent_id)).get()!.id;
+  let call = 0;
+  const originId = taskResultMessageOrigin(run.id, sessionId);
+  const publisher = new TaskResultEventPublisher({
+    db,
+    runnerType: "mock",
+    channelForSubscription: () => channel,
+    mainRunner: {
+      async run(input) {
+        call++;
+        if (call === 1) throw new Error("transient first failure");
+        const now = Date.now();
+        db.insert(lunaSchema.runnerInvocations)
+          .values({
+            id: "inv-recovered-retry",
+            runnerKind: "main",
+            agentId: session.agent_id,
+            shadowId: session.shadow_id,
+            actorUserId,
+            runnerContextId: input.runnerContext.id,
+            sessionId,
+            originId,
+            state: "active",
+            activeJobId: "job-recovered-retry",
+            inputSnapshot: { version: 1, input: {} },
+            contextPackIds: [],
+            createdAt: now,
+          })
+          .run();
+        db.insert(lunaSchema.runnerJobs)
+          .values({
+            id: "job-recovered-retry",
+            runtimeId: "rt-test",
+            invocationId: "inv-recovered-retry",
+            request: {} as never,
+            requestHash: "hash",
+            cursor: 1,
+            state: "terminal",
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+        commands.accept(
+          { userId: actorUserId, sourceSessionId: sessionId, originId },
+          sessionId,
+          "message.send",
+          "recover-settle-reply",
+          { content: "Recovered reply", purpose: "answer" },
+        );
+        return { status: "completed", followupReleased: false };
+      },
+    },
+  });
+
+  await expect(publisher.publish(result)).rejects.toThrow("transient first failure");
+  // Mark trigger completed so recoverPending takes the pending-notification-attempt retry branch.
+  db.update(lunaSchema.sessionTriggers).set({ status: "completed" }).run();
+  await publisher.recoverPending();
+  await commands.waitForIdle();
+
+  const inv = db.select().from(lunaSchema.runnerInvocations).where(eq(lunaSchema.runnerInvocations.id, "inv-recovered-retry")).get();
+  const job = db.select().from(lunaSchema.runnerJobs).where(eq(lunaSchema.runnerJobs.id, "job-recovered-retry")).get();
+  expect(inv?.state).toBe("settled");
+  expect(inv?.settledAt).not.toBeNull();
+  expect(job?.state).toBe("settled");
+});

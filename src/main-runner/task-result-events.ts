@@ -161,7 +161,21 @@ export class TaskResultEventPublisher {
       try {
         await sessionDispatcherFor(this._db).dispatch(
           { kind: "task_result", sessionId: subscription.session_id },
-          () => this._executeForSubscription({ result: eventRow.result, subscription }),
+          async () => {
+            const origin = {
+              originId: taskResultMessageOrigin(eventRow.result.taskRunId, subscription.session_id),
+              sessionId: subscription.session_id,
+              runnerKind: "main" as const,
+            };
+            try {
+              await this._executeForSubscription({ result: eventRow.result, subscription });
+              new InvocationStore(this._db).finishOrigin(origin, () => {});
+            } catch (error) {
+              if (error instanceof RuntimeDetachedError) throw error;
+              new InvocationStore(this._db).finishOrigin(origin, () => {});
+              throw error;
+            }
+          },
         );
         const latestAttempt = this._attempts.requireById(attempt.id);
         if (latestAttempt.status === "sent") {
