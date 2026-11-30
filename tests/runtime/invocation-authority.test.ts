@@ -7,11 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { migrate } from "drizzle-orm/bun-sqlite/migrator";
 import { Hono } from "hono";
-import { accessTokens, sessions, tasks, users, runnerContexts, taskRuns } from "../../src/data/schema";
+import { accessTokens, sessions, tasks, users, runnerContexts, runnerInvocations, taskRuns } from "../../src/data/schema";
 import { renewInvocationCredentials } from "../../src/runners/invocation-credentials";
 import { InvocationService } from "../../src/runners/invocation-service";
 import { AgentResourceBuilder } from "../../src/runners/agent-resource-builder";
@@ -418,4 +418,38 @@ test("reconciler cancels a revoked Task invocation through the guarded run trans
     expect(f.db.select().from(timelineEvents).where(eq(timelineEvents.task_id, "task-r")).all().map(e => e.type)).toEqual(["runner.cancelled"]);
     expect(f.store.require("task-inv").settledAt).not.toBeNull();
   } finally {f.close();}
+});
+
+test("a plugin-model Job whose key cannot be issued is cancelled instead of left queued", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path"); const { tmpdir } = await import("node:os");
+  const { RuntimeAgentTransport } = await import("../../src/runners/runtime-agent-transport");
+  const { setLunaHome } = await import("../../src/shared");
+  const f = fixture(); const root = mkdtempSync(join(tmpdir(), "luna-grant-failure-"));
+  const previousHome = config.paths.home; setLunaHome(root); // no gateway token here: issuing a key fails
+  const reference = { kind: "gateway-plugin", pluginId: "trae-provider", providerId: "trae-code-cn", accountId: "stale-login",
+    credentialRevision: "stale-revision", releaseSha256: "a".repeat(64) };
+  const base = f.store.require("inv1");
+  // Pin the invocation to a stale plugin login, as one created before its owner signed in again.
+  const triggers = f.db.all<{ name: string; sql: string }>(sql`SELECT name, sql FROM sqlite_master WHERE type='trigger' AND sql LIKE '%invocation_config_immutable%'`);
+  for (const trigger of triggers) f.db.run(sql.raw(`DROP TRIGGER ${trigger.name}`));
+  f.db.update(runnerInvocations).set({ agentConfig: { ...base.agentConfig!, modelProvider: reference } as never }).where(eq(runnerInvocations.id, "inv1")).run();
+  for (const trigger of triggers) f.db.run(sql.raw(trigger.sql));
+  const cancelled: string[] = [], uploads: unknown[] = [];
+  const client = runtimeStub({
+    runtimeId: "runtime1",
+    async submit() { return { placementState: "assigned" } as never; },
+    async cancelIntent(request) { cancelled.push(request.jobId); return { placementState: "terminal" } as never; },
+    async credentials(_id, credentials) { uploads.push(credentials); },
+  });
+  const transport = new RuntimeAgentTransport(f.db, client);
+  try {
+    const iterator = transport.stream({ id: "message", role: "user", session_id: "session1", content: [{ type: "text", text: "hi" }] },
+      { cwd: root, runnerContextId: "ctx1", isNewSession: false, env: { LUNA_INVOCATION_ID: "inv1", LUNA_ACCESS_TOKEN: f.issued.token } }, "claude", undefined, {});
+    await expect(iterator.next()).rejects.toMatchObject({ code: "model_gateway_not_configured_for_worker" });
+    expect(cancelled).toEqual(["job1"]);
+    expect(uploads).toHaveLength(0);
+  } finally {
+    await transport.detach(); f.close(); setLunaHome(previousHome); rmSync(root, { recursive: true, force: true });
+  }
 });

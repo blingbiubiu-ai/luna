@@ -161,9 +161,19 @@ export class RuntimeAgentTransport implements AgentAttemptTransport {
         // A plugin model is reached through the model gateway with a key scoped to this Job.
         const modelProvider = invocation.agentConfig?.modelProvider;
         if (modelProvider) {
-          const modelEnv = await new ModelJobGrants(this.db).issue({ jobId: job.request.jobId, agentId: invocation.agentId,
-            runnerContextId: options.runnerContextId, reference: modelProvider, model: invocation.agentConfig!.model,
-            expiresAt: initialCredentials.expiresAt, prepared: this.client.preparedContext?.(options.runnerContextId) });
+          let modelEnv: Record<string, string>;
+          try {
+            modelEnv = await new ModelJobGrants(this.db).issue({ jobId: job.request.jobId, agentId: invocation.agentId,
+              runnerContextId: options.runnerContextId, reference: modelProvider, model: invocation.agentConfig!.model,
+              expiresAt: initialCredentials.expiresAt, prepared: this.client.preparedContext?.(options.runnerContextId) });
+          } catch (error) {
+            // Without a model key the submitted Job can never start; cancel it so it does not sit queued
+            // in the Executor until its deadline, holding the context lane.
+            if (!this.detached.signal.aborted) {
+              await this.retry(() => this.client.cancelIntent(job!.request), AbortSignal.any([this.detached.signal, AbortSignal.timeout(30_000)])).catch(() => {});
+            }
+            throw error;
+          }
           initialCredentials = { ...initialCredentials, env: { ...initialCredentials.env, ...modelEnv } };
         }
         const credentials = this.store.credentials(id, initialCredentials);
