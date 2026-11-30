@@ -909,6 +909,7 @@ export class LineageMemoryStore {
     sourceLocalMemoryId?: string | null;
     originKind: LineageContributionOriginKind;
     batchId?: string | null;
+    target?: "own" | "upstream" | undefined;
     kind: LineageContributionKind;
     targetLineageMemoryId?: string | null;
     proposedType: LineageMemoryType;
@@ -927,10 +928,47 @@ export class LineageMemoryStore {
       body: input.proposedBody,
     });
 
-    // Strictly single-hop: can only contribute to the Agent's active direct subscription.
     const activeSub = this.db.select().from(lineageSubscriptions)
       .where(and(eq(lineageSubscriptions.agentId, input.sourceAgentId), eq(lineageSubscriptions.status, "active"))).get();
-    if (!activeSub) throw new AgentError("lineage_subscription_required", 409);
+    const ownLineage = this.db.select().from(agentLineages)
+      .where(and(eq(agentLineages.sourceAgentId, input.sourceAgentId), eq(agentLineages.status, "active"))).get();
+
+    let resolvedLineageId: string;
+    let targetMode: "own" | "upstream";
+
+    if (input.target === "own") {
+      if (!ownLineage) throw new AgentError("lineage_not_found", 404);
+      resolvedLineageId = ownLineage.id;
+      targetMode = "own";
+    } else if (input.target === "upstream") {
+      if (!activeSub) throw new AgentError("lineage_subscription_required", 409);
+      resolvedLineageId = activeSub.lineageId;
+      targetMode = "upstream";
+    } else if (ownLineage && activeSub) {
+      if (input.kind === "update" && input.targetLineageMemoryId) {
+        const targetMem = this.db.select().from(lineageMemories)
+          .where(and(eq(lineageMemories.id, input.targetLineageMemoryId), eq(lineageMemories.status, "active"))).get();
+        if (targetMem?.lineageId === ownLineage.id) {
+          resolvedLineageId = ownLineage.id;
+          targetMode = "own";
+        } else if (targetMem?.lineageId === activeSub.lineageId) {
+          resolvedLineageId = activeSub.lineageId;
+          targetMode = "upstream";
+        } else {
+          throw new AgentError("memory_not_found", 404);
+        }
+      } else {
+        throw new AgentError("ambiguous_lineage_target", 409);
+      }
+    } else if (ownLineage) {
+      resolvedLineageId = ownLineage.id;
+      targetMode = "own";
+    } else if (activeSub) {
+      resolvedLineageId = activeSub.lineageId;
+      targetMode = "upstream";
+    } else {
+      throw new AgentError("lineage_subscription_required", 409);
+    }
 
     let baseRevision: number | null = null;
     if (input.kind === "update") {
@@ -938,7 +976,7 @@ export class LineageMemoryStore {
       const target = this.db.select().from(lineageMemories)
         .where(and(
           eq(lineageMemories.id, input.targetLineageMemoryId),
-          eq(lineageMemories.lineageId, activeSub.lineageId),
+          eq(lineageMemories.lineageId, resolvedLineageId),
           eq(lineageMemories.status, "active"),
         )).get();
       if (!target) throw new AgentError("memory_not_found", 404);
@@ -946,11 +984,12 @@ export class LineageMemoryStore {
     }
 
     const now = Date.now();
-    // Manual submissions from the Dashboard are already confirmed by the Owner -> go straight to pending_lineage.
-    const status: LineageContributionStatus = input.originKind === "manual_dashboard" ? "pending_lineage" : "pending_owner";
+    // Contributions to ownLineage (or manual Dashboard submissions) go straight to pending_lineage for approval.
+    const status: LineageContributionStatus =
+      targetMode === "own" || input.originKind === "manual_dashboard" ? "pending_lineage" : "pending_owner";
     const row: LineageContributionRecord = {
       id: `lcon_${randomUUID()}`,
-      lineageId: activeSub.lineageId,
+      lineageId: resolvedLineageId,
       sourceAgentId: input.sourceAgentId,
       sourceOwnerAccountId: input.sourceOwnerAccountId,
       sourceLocalMemoryId: input.sourceLocalMemoryId ?? null,

@@ -32,6 +32,7 @@ const updateBody = z.object(fields).partial().extend({expectedRevision: z.number
 const revision = z.coerce.number().int().positive();
 const contributeBody = z.object({
   kind: z.enum(LINEAGE_CONTRIBUTION_KINDS).default("add"),
+  target: z.enum(["own", "upstream"]).optional(),
   targetLineageMemoryId: z.string().min(1).max(128).nullable().optional(),
   sourceLocalMemoryId: z.string().min(1).max(128).nullable().optional(),
   type: z.enum(LINEAGE_MEMORY_TYPES),
@@ -83,7 +84,9 @@ export function createRunnerMemoryRoutes(options: {db?: DrizzleDB} = {}) {
             ? "--replace-old was not found in the current body. Read the full body with `luna memory get <id>` first."
             : error.code === "memory_replace_ambiguous"
               ? "--replace-old matched more than once in the current body. Include surrounding text so it matches once."
-              : undefined;
+              : error.code === "ambiguous_lineage_target"
+                ? "This Agent has both its own shared memory pool and an upstream subscription. Specify --to own (submit to own shared pool) or --to upstream (submit to subscribed upstream pool)."
+                : undefined;
         return c.json({error: error.code, ...(message ? {message} : {})}, error.status);
       }
       if (error instanceof GatewayError) return c.json({error: error.code, message: error.message}, error.status as 400);
@@ -128,6 +131,7 @@ export function createRunnerMemoryRoutes(options: {db?: DrizzleDB} = {}) {
         sourceLocalMemoryId: input.sourceLocalMemoryId ?? null,
         originKind: author.kind === "consolidation" ? "consolidation" : "manual_chat",
         batchId: input.batchId ?? null,
+        target: input.target,
         kind: input.kind,
         targetLineageMemoryId: input.targetLineageMemoryId ?? null,
         proposedType: input.type,

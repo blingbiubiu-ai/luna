@@ -6,7 +6,7 @@ const usage = [
   "luna memory list [--type persona|person|chat|feedback|project|procedure|reference|episode] [--limit N]",
   "luna memory search <keywords> [--type T] [--subject USER_ID] [--archived] [--ancestors] [--max-depth N]   # --ancestors searches older lineage generations",
   "luna memory lineage   # show current inherited lineage chain",
-  "luna memory contribute --kind add|update [--target LMEM_ID] --type procedure|feedback|reference|project --title TITLE --description DESC [--source-memory MEM_ID] [--rationale WHY] (--body TEXT | --stdin)",
+  "luna memory contribute [--to own|upstream] --kind add|update [--target LMEM_ID] --type procedure|feedback|reference|project --title TITLE --description DESC [--source-memory MEM_ID] [--rationale WHY] (--body TEXT | --stdin)",
   "luna memory timeline [--since 7d|YYYY-MM-DD] [--until YYYY-MM-DD] [--shadow SHADOW_ID] [--with USER_ID] [--limit N] [--archived]   # what happened, newest first",
   "luna memory get <id>",
   "luna memory add --type T --title TITLE --description DESC [--subject USER_ID] [--visibility agent|shadow] [--expires YYYY-MM-DD] [--core true] [--force] (--body TEXT | --stdin)",
@@ -29,7 +29,7 @@ const KNOWN_FLAGS = new Set([
   "--type", "--title", "--description", "--subject", "--visibility", "--expires", "--core",
   "--body", "--stdin", "--force", "--expected-revision", "--reason", "--superseded-by",
   "--replace-old", "--replace-new", "--since", "--until", "--shadow", "--with", "--limit",
-  "--archived", "--ancestors", "--max-depth", "--kind", "--target", "--source-memory", "--rationale", "--batch-id",
+  "--archived", "--ancestors", "--max-depth", "--kind", "--to", "--target", "--source-memory", "--rationale", "--batch-id",
   "--help", "-h",
 ]);
 
@@ -111,6 +111,7 @@ export async function runMemoryCli(argv: readonly string[], env: Env, readStdin:
         path: "/api/runner/memory/contribute",
         body: bodyWithDefinedValues({
           kind: option("--kind") ?? "add",
+          target: option("--to"),
           targetLineageMemoryId: option("--target"),
           sourceLocalMemoryId: option("--source-memory"),
           type: option("--type"),

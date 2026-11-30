@@ -368,3 +368,109 @@ test("firstTurnOnboardingInjection fires once on a Shadow's first message and co
   expect(records.length).toBe(1);
   expect(records[0]!.scopeKey).toBe("default");
 });
+
+test("createContribution routes to ownLineage (pending_lineage) and disambiguates when agent has both own and upstream", () => {
+  createAccount("acc_disciple_a", "DiscipleA");
+  setAccountPublishLineage(conn.db, "acc_master", true);
+  setAccountPublishLineage(conn.db, "acc_disciple_a", true);
+
+  const master = agents.create("acc_master", {name: "Master"}, "k-m-own");
+  const masterLin = lineages.upsertForAgent("acc_master", master.id, {name: "上游共享"});
+  const masterMem = lineages.publishMemory("acc_master", masterLin.id, {
+    type: "procedure", title: "上游流程", description: "上游发布流程", body: "步骤1",
+  });
+
+  // Source-only Agent contributes without target -> routes to ownLineage with status pending_lineage.
+  const ownContrib = lineages.createContribution({
+    sourceAgentId: master.id,
+    sourceOwnerAccountId: "acc_master",
+    originKind: "manual_chat",
+    kind: "add",
+    proposedType: "procedure",
+    proposedTitle: "源Agent自荐经验",
+    proposedDescription: "由源Agent通过CLI提交到审批箱",
+    proposedBody: "详细步骤",
+  });
+  expect(ownContrib.lineageId).toBe(masterLin.id);
+  expect(ownContrib.status).toBe("pending_lineage");
+  const approved = lineages.lineageDecideContribution("acc_master", masterLin.id, ownContrib.id, {action: "approve"});
+  expect(approved.contribution.status).toBe("approved");
+
+  // Middle Agent has BOTH upstream subscription and its own active lineage.
+  const {token} = lineages.createInvite("acc_master", master.id);
+  const middle = lineages.acceptInvite("acc_disciple_a", token, {mode: "create_agent", agentName: "Middle"});
+  const middleLin = lineages.upsertForAgent("acc_disciple_a", middle.agentId, {name: "中游共享"});
+  const middleMem = lineages.publishMemory("acc_disciple_a", middleLin.id, {
+    type: "procedure", title: "中游流程", description: "中游发布流程", body: "步骤A",
+  });
+
+  // Omitting target on add throws ambiguous_lineage_target.
+  expect(() => lineages.createContribution({
+    sourceAgentId: middle.agentId,
+    sourceOwnerAccountId: "acc_disciple_a",
+    originKind: "manual_chat",
+    kind: "add",
+    proposedType: "procedure",
+    proposedTitle: "歧义条目",
+    proposedDescription: "未指定目标",
+    proposedBody: "正文",
+  })).toThrow("ambiguous_lineage_target");
+
+  // Explicit target="own" -> middleLin (pending_lineage); target="upstream" -> masterLin (pending_owner).
+  const toOwn = lineages.createContribution({
+    sourceAgentId: middle.agentId,
+    sourceOwnerAccountId: "acc_disciple_a",
+    originKind: "manual_chat",
+    target: "own",
+    kind: "add",
+    proposedType: "procedure",
+    proposedTitle: "发给自己的池",
+    proposedDescription: "明确own",
+    proposedBody: "正文",
+  });
+  expect(toOwn.lineageId).toBe(middleLin.id);
+  expect(toOwn.status).toBe("pending_lineage");
+
+  const toUpstream = lineages.createContribution({
+    sourceAgentId: middle.agentId,
+    sourceOwnerAccountId: "acc_disciple_a",
+    originKind: "manual_chat",
+    target: "upstream",
+    kind: "add",
+    proposedType: "procedure",
+    proposedTitle: "发给上游的池",
+    proposedDescription: "明确upstream",
+    proposedBody: "正文",
+  });
+  expect(toUpstream.lineageId).toBe(masterLin.id);
+  expect(toUpstream.status).toBe("pending_owner");
+
+  // Update auto-routes by targetLineageMemoryId even without target.
+  const updOwn = lineages.createContribution({
+    sourceAgentId: middle.agentId,
+    sourceOwnerAccountId: "acc_disciple_a",
+    originKind: "manual_chat",
+    kind: "update",
+    targetLineageMemoryId: middleMem.id,
+    proposedType: "procedure",
+    proposedTitle: "中游流程",
+    proposedDescription: "更新中游",
+    proposedBody: "步骤A+B",
+  });
+  expect(updOwn.lineageId).toBe(middleLin.id);
+  expect(updOwn.status).toBe("pending_lineage");
+
+  const updUp = lineages.createContribution({
+    sourceAgentId: middle.agentId,
+    sourceOwnerAccountId: "acc_disciple_a",
+    originKind: "manual_chat",
+    kind: "update",
+    targetLineageMemoryId: masterMem.id,
+    proposedType: "procedure",
+    proposedTitle: "上游流程",
+    proposedDescription: "更新上游",
+    proposedBody: "步骤1+2",
+  });
+  expect(updUp.lineageId).toBe(masterLin.id);
+  expect(updUp.status).toBe("pending_owner");
+});
