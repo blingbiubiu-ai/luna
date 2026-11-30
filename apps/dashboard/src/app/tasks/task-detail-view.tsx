@@ -812,7 +812,7 @@ export function TaskDetailView({
                   const runPauseReason = run.pauseReason ?? run.pause_reason ?? null;
                   const runPaused =
                     runState === "waiting" &&
-                    (run.id === latestRun?.id ? isSuspended : Boolean(runPauseReason));
+                    (Boolean(runPauseReason) || (run.id === latestRun?.id && isSuspended));
                   const duration = formatRunDuration(run.startedAt, run.finishedAt);
                   return (
                     <div

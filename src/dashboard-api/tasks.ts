@@ -4,6 +4,7 @@ import { type ContextPackItemRow, type TaskSourceContextItem } from "@/context";
 import { artifacts, channelIdentities, channelSurfaces, messages, sessionTimelineEntries, sessionTurnEntries, sessions, taskParticipants, taskRuns, taskSubscriptions, tasks, timelineEvents, channelUserBindings, users } from "@/data/schema";
 import { config } from "@/shared";
 
+import { resolveProjectedTaskStatus } from "@/tasks/task-status-projection";
 import {
   buildDashboardContextBundle,
   type DashboardContextBundleRows,
@@ -466,7 +467,7 @@ export function toDashboardTask(
       latest === undefined || run.runIndex > latest.runIndex ? run : latest,
     undefined,
   );
-  const resolvedStatus = latestRun?.status ?? row.status;
+  const resolvedStatus = resolveProjectedTaskStatus(row.status, latestRun?.status);
   const isWaiting = resolvedStatus === "waiting";
   const blockReason = isWaiting ? (row.block_reason ?? null) : null;
   const wakeAt = isWaiting ? (row.wake_at ?? null) : null;
