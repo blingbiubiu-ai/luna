@@ -223,7 +223,6 @@
   "Profile name": "配置名称",
   "Model": "模型",
   "Connection": "连接",
-  "Default OpenAI": "默认 OpenAI",
   "Custom gateway": "自定义网关",
   "Set OPENAI_BASE_URL in Environment variables and OPENAI_API_KEY in Secrets.": "在环境变量中设置 OPENAI_BASE_URL，在密钥中设置 OPENAI_API_KEY。",
   "Resume after model-only changes": "仅更换模型后恢复会话",

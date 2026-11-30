@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { AgentConfigDashboardView } from "../src/app/settings/agent-config-dashboard";
+import { AgentConfigDashboardView, extractSavedRevisionTarget } from "../src/app/settings/agent-config-dashboard";
 
 const types = [
   { type: "claude", label: "Claude", defaultResumeOnModelChange: true, allowedCustomPrefixes: ["ANTHROPIC_"], envFields: [] },
@@ -75,5 +75,21 @@ describe("AgentConfigDashboardView", () => {
     expect(html).toContain("Provider rejected credentials (401)");
     expect(html).toContain("Interactive PTY (pty)");
     expect(html).toContain("Edit");
+  });
+
+  test("extractSavedRevisionTarget resolves both create-profile and create-revision payloads", () => {
+    expect(extractSavedRevisionTarget({ profile: { id: "p-1", latestRevision: { id: "r-1" } } })).toEqual({
+      profileId: "p-1",
+      revisionId: "r-1",
+    });
+    expect(extractSavedRevisionTarget({ revision: { id: "r-2", profileId: "p-1" } })).toEqual({
+      profileId: "p-1",
+      revisionId: "r-2",
+    });
+    expect(extractSavedRevisionTarget({ revision: { id: "r-3" } }, "p-fallback")).toEqual({
+      profileId: "p-fallback",
+      revisionId: "r-3",
+    });
+    expect(extractSavedRevisionTarget(undefined)).toBeNull();
   });
 });

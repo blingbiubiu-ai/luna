@@ -19,7 +19,6 @@ import {
 } from "@/lib/api";
 import { ApiFetchError } from "@/lib/api/client";
 import { appHistory, navigateInApp } from "@/lib/app-history";
-import { accountPageHref } from "@/lib/account-pages";
 import { AccountModelsPage, AccountPluginsPage, AccountWorkersPage } from "@/app/account-resources";
 import type { DashboardAgentChoice } from "@/lib/api/hooks";
 
@@ -135,9 +134,6 @@ export function NoAgents() {
 }
 
 function PlatformPlugins() {
-  const agents=useDashboardAgents();const me=useDashboardMe();
-  const modelAgent=agents.data?.agents.find(agent=>agent.ownerAccountId===me.data?.account?.id&&agent.status==="active");
-  const modelConfigHref=modelAgent?accountPageHref("models",modelAgent.id):undefined;
   const plugins = usePlugins();
   const refresh = useRefreshPlugins();
   const enable = useEnablePlugin();
@@ -159,11 +155,10 @@ function PlatformPlugins() {
     catch (error) { setActionError(error); }
   }
   if (plugins.error instanceof ApiFetchError && plugins.error.code === "plugin_marketplace_unconfigured") {
-    return <div>{modelConfigHref?<div className="px-6 pt-6"><Button asChild variant="outline"><a href={modelConfigHref}>模型账号登录与 API</a></Button></div>:null}<PluginSourceUnconfigured /></div>;
+    return <PluginSourceUnconfigured />;
   }
   return (
     <PluginsDashboard
-      {...(modelConfigHref?{modelConfigHref}:{})}
       error={plugins.error}
       actionError={actionError}
       pendingPluginId={pendingPluginId}

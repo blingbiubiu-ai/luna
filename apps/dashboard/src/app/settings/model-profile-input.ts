@@ -4,7 +4,7 @@ export function initialProfileExecutionDriver(revision?: { executionDriver?: Das
   return revision ? revision.executionDriver ?? "stdio" : "pty";
 }
 export interface ProfileDraft {
-  agentType: DashboardAgentType; model: string; executionDriver: DashboardExecutionDriver; resume: boolean; gateway: boolean; workerMode: boolean;
+  agentType: DashboardAgentType; model: string; executionDriver: DashboardExecutionDriver; resume: boolean; workerMode: boolean;
   source: DashboardModelProviderReference | null; envText: string; replacements: Record<string, string>; newSecrets: { key: string; value: string }[]; configuredKeys: string[]; descriptor?: DashboardAgentTypeDescriptor;
 }
 export function parsePairs(text: string): Record<string, string> {
@@ -17,7 +17,7 @@ export function buildProfileRevision(draft: ProfileDraft): Omit<CreateAgentProfi
   const env = parsePairs(draft.envText);
   if (!draft.model.trim()) throw new Error("请选择或填写模型。");
   if (draft.workerMode && (draft.agentType !== "codex" || !draft.source)) throw new Error("请选择已登录的 Worker 账号和模型。");
-  if (draft.agentType === "codex") { if (draft.gateway && !draft.workerMode) env.CODEX_PROVIDER_MODE = "gateway"; else delete env.CODEX_PROVIDER_MODE; }
+  if (draft.agentType === "codex") { if (!draft.workerMode) env.CODEX_PROVIDER_MODE = "gateway"; else delete env.CODEX_PROVIDER_MODE; }
   if (draft.workerMode) delete env.OPENAI_BASE_URL;
   const values: Record<string, string> = { ...draft.replacements };
   for (const secret of draft.newSecrets) { const key = secret.key.trim(); if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error("Each new secret needs a valid environment variable name."); if (draft.configuredKeys.includes(key) || Object.hasOwn(values, key)) throw new Error(`Secret ${key} already exists. Use Replace to update it.`); values[key] = secret.value; }
