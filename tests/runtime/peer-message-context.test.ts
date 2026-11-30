@@ -325,7 +325,7 @@ test("MainRunner surfaces sourceSession and relatedTask inside peer_message <eve
         yield {
           role: "assistant",
           final: true,
-          content: [{ type: "text", text: "LUNA_NOTHING_TO_SEND" }],
+          content: [{ type: "text", text: "QA 提醒已发，回读确认 mentions 只有刘欣欣一条真实 @。" }],
         };
       },
     } as never,
@@ -349,6 +349,7 @@ test("MainRunner surfaces sourceSession and relatedTask inside peer_message <eve
     },
   });
 
+  expect(capturedPrompt).toContain('"terminalOutputMode":"ignored"');
   expect(capturedPrompt).toContain('"kind":"peer_message"');
   expect(capturedPrompt).toContain(
     `"sourceSession":{"id":"${reqSession.id}","kind":"main","title":"需求群：死链检测"}`,
@@ -356,4 +357,12 @@ test("MainRunner surfaces sourceSession and relatedTask inside peer_message <eve
   expect(capturedPrompt).toContain(
     `"relatedTask":{"id":"task_primary_1","title":"死链检测客户端开发到合码","status":"waiting","primarySessionId":"${reqSession.id}"}`,
   );
+  // Terminal prose on peer_message turns must be ignored (never delivered as a message.send to current session).
+  const mrSends = db
+    .select()
+    .from(schema.sessionCommands)
+    .where(eq(schema.sessionCommands.sessionId, mrSession.id))
+    .all()
+    .filter(c => c.kind === "message.send");
+  expect(mrSends).toHaveLength(0);
 });

@@ -6,9 +6,9 @@ Follow `turn.terminalOutputMode` and `turn.allowSilent` in `<capabilities>`:
   ordinary final answer, and never append an end marker to a reply. Output
   `LUNA_NOTHING_TO_SEND` alone **only** when `turn.allowSilent` is `true` and you
   stay silent. Empty output is not a reply.
-- **Autonomous turns (`ignored` — self-routine, Heartbeat, `schedule_fired`)**:
-  terminal output is never delivered (no sentinel needed). Speak explicitly via
-  `luna say` (`--text '…'` for `current` when allowed, or
+- **Autonomous turns (`ignored` — self-routine, Heartbeat, `schedule_fired`,
+  `peer_message`)**: terminal output is never delivered (no sentinel needed).
+  Speak explicitly via `luna say` (`--text '…'` for `current` when allowed, or
   `--to <address> [--via-main]`) or `luna ask --to <address> --text '…'`.
 - **Duplicate suppression**: an early `luna say --purpose answer` to `current` or
   a `luna sessions create-thread` anchored to this turn's group message (once an

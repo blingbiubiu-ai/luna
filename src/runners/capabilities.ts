@@ -226,7 +226,8 @@ export function shouldIgnoreMainTerminalOutput(
   );
   return (
     classified.originKind === "self_routine" ||
-    classified.originKind === "schedule_fired"
+    classified.originKind === "schedule_fired" ||
+    classified.originKind === "peer_message"
   );
 }
 
@@ -280,8 +281,10 @@ export function buildMainCapabilities(
 
   const isRoutine = originKind === "self_routine";
   const isScheduleFired = originKind === "schedule_fired";
+  const isPeerMessage = originKind === "peer_message";
   const inHeartbeatSession = db ? isHeartbeatSession(db, sessionId) : false;
-  const ignoreTerminal = isRoutine || isScheduleFired || inHeartbeatSession;
+  const ignoreTerminal =
+    isRoutine || isScheduleFired || isPeerMessage || inHeartbeatSession;
   const allowSilent = ignoreTerminal ? true : resolveMainAllowSilent(db, input);
   const terminalOutputMode: TerminalOutputMode = ignoreTerminal
     ? "ignored"
@@ -394,6 +397,7 @@ export function compactTurnCapabilities(
     (manifest.identity.runnerKind === "main" &&
       manifest.turn.terminalOutputMode === "ignored" &&
       manifest.turn.originKind !== "schedule_fired" &&
+      manifest.turn.originKind !== "peer_message" &&
       !isMemoryRoutine);
   const gov = manifest.outboundGovernance;
   const includeOutboundGovernance =
