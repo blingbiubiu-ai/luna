@@ -225,7 +225,7 @@ class Kernel {
     });
   }
 
-  resolveAgentExecutionSnapshot(scope: AgentScope, invocationId?:string): AgentExecutionSnapshot {
+  resolveAgentExecutionSnapshot(scope: AgentScope, invocationId?:string, options?: { readonly taskId?: string }): AgentExecutionSnapshot {
     new TaskScopeResolver(this._database.db).active(scope);
     if(invocationId) {
       const invocation=new InvocationStore(this._database.db).find(invocationId);
@@ -235,6 +235,9 @@ class Kernel {
         if(!invocation.agentConfig) throw new Error("Invocation model configuration is missing");
         return this._activeAgentConfig.resolvePinnedSnapshot(scope.agentId,invocation.agentConfig);
       }
+    }
+    if (options?.taskId) {
+      return this._activeAgentConfig.resolveTaskExecutionSnapshot(scope, options.taskId);
     }
     return this._activeAgentConfig.resolveShadowExecutionSnapshot(scope);
   }

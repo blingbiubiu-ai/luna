@@ -51,6 +51,8 @@ import {
 export interface TaskDetailData {
   id: string;
   type: string;
+  taskRoleId?: string | null;
+  taskRoleSlug?: string | null;
   status: string;
   block_reason?: string | null;
   blockReason?: string | null;
@@ -458,6 +460,11 @@ export function TaskDetailView({
                 type={taskDetail?.type ?? "type"}
                 className="px-2.5 py-0.5 text-xs"
               />
+              {taskDetail?.taskRoleSlug ? (
+                <span className="rounded-full border border-border bg-secondary px-2.5 py-0.5 font-mono text-xs text-secondary-foreground">
+                  role:{taskDetail.taskRoleSlug}
+                </span>
+              ) : null}
               {taskDetail?.priority ? (
                 <TaskPriorityPill
                   priority={taskDetail.priority}

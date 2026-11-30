@@ -89,6 +89,20 @@ cannot be deleted until the selection is released. The Dashboard marks draft or
 failed-validation choices unavailable and shows the active model beside the
 default option.
 
+An Agent owner can also define named Task Roles in `agent_task_roles`
+(`slug`, `name`, `description`, validated `profile_id`/`revision_id`, optional
+`prompt_instructions`, `enabled`, `sort_order`), managed via
+`/api/agents/:agentId/task-roles` and the standalone Task Roles Dashboard page
+(`/$agentId/task-roles`).
+SQLite triggers enforce that a Task Role's profile belongs to the Agent's
+owner account, and `AgentProfileStore.deleteProfile` refuses to delete a
+profile referenced by any non-deleted Agent's Task Role. When Main dispatches a
+Task with `role`, `tasks.task_role_id` / `tasks.task_role_slug` record the
+selection and `ActiveAgentConfigService.resolveTaskExecutionSnapshot` resolves
+the Task's execution snapshot in priority order: enabled Task Role revision →
+Shadow fixed selection → Agent active revision (while active/recoverable
+invocations remain pinned to their `agent_config_json`).
+
 Kernel requires an explicit Agent/Shadow scope and validates active state. Main resolves from the actual session; Task resolves from the actual task. Task result notifications and session triggers resolve runner type from their destination session. Cached runner identity includes Agent, revision and configuration fingerprint. There is no global current/default-Agent fallback. New executions resolve the Shadow's fixed revision, or the Agent's active revision when the Shadow inherits. Invocation registration persists `agent_config_json` containing Agent/Profile/Revision IDs, activation sequence, runner type/model and configuration fingerprints, without environment or secrets. Recovery resolves that exact revision and verifies fingerprints; missing or changed references fail closed. Main restores the invocation before model selection; Task resolves its original model type before preparing its context. Transport validates the pinned type/model before preparing or submitting a Job. Database triggers reject a cross-Agent/revision reference or later replacement of the reference.
 
 An unconfigured/mock invocation can have no model reference, but Claude/Codex transport rejects it. Production service environment creation records the selected snapshot reference alongside invocation registration. A profile used by an unsettled invocation cannot be deleted even after another profile activates. Credentials are decrypted again from the pinned revision on recovery; model activation cannot swap the credentials of an existing invocation. Scope/lifecycle admission checks still run before reuse. Full end-to-end recovery with the new Worker topology and the converted real database remains pending.

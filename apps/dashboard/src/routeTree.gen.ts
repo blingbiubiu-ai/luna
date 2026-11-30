@@ -29,6 +29,7 @@ import { Route as PluginsIndexRouteImport } from './app/plugins/index'
 import { Route as SessionsIndexRouteImport } from './app/sessions/index'
 import { Route as TerminalsIndexRouteImport } from './app/terminals/index'
 import { Route as TasksIndexRouteImport } from './app/tasks/index'
+import { Route as TaskRolesIndexRouteImport } from './app/task-roles/index'
 import { Route as SchedulesIndexRouteImport } from './app/schedules/index'
 import { Route as ProactivityIndexRouteImport } from './app/proactivity/index'
 import { Route as SessionsSessionIdRouteImport } from './app/sessions/$sessionId'
@@ -42,6 +43,11 @@ const AgentIdRoute = AgentIdRouteImport.update({
 const UsersIndexRoute = UsersIndexRouteImport.update({
   id: '/users/',
   path: '/users/',
+  getParentRoute: () => AgentIdRoute,
+} as any)
+const TaskRolesIndexRoute = TaskRolesIndexRouteImport.update({
+  id: '/task-roles/',
+  path: '/task-roles/',
   getParentRoute: () => AgentIdRoute,
 } as any)
 const UsersUserIdRoute = UsersUserIdRouteImport.update({
@@ -162,6 +168,7 @@ export interface FileRoutesByFullPath {
   '/$agentId/tasks/$taskId': typeof TasksTaskIdRoute
   '/$agentId/sessions/$sessionId': typeof SessionsSessionIdRoute
   '/$agentId/tasks/': typeof TasksIndexRoute
+  '/$agentId/task-roles/': typeof TaskRolesIndexRoute
   '/$agentId/schedules/': typeof SchedulesIndexRoute
   '/$agentId/proactivity/': typeof ProactivityIndexRoute
   '/$agentId/sessions/': typeof SessionsIndexRoute
@@ -187,6 +194,7 @@ export interface FileRoutesByTo {
   '/$agentId/tasks/$taskId': typeof TasksTaskIdRoute
   '/$agentId/sessions/$sessionId': typeof SessionsSessionIdRoute
   '/$agentId/tasks': typeof TasksIndexRoute
+  '/$agentId/task-roles': typeof TaskRolesIndexRoute
   '/$agentId/schedules': typeof SchedulesIndexRoute
   '/$agentId/proactivity': typeof ProactivityIndexRoute
   '/$agentId/sessions': typeof SessionsIndexRoute
@@ -213,6 +221,7 @@ export interface FileRoutesById {
   '/$agentId/tasks/$taskId': typeof TasksTaskIdRoute
   '/$agentId/sessions/$sessionId': typeof SessionsSessionIdRoute
   '/$agentId/tasks/': typeof TasksIndexRoute
+  '/$agentId/task-roles/': typeof TaskRolesIndexRoute
   '/$agentId/schedules/': typeof SchedulesIndexRoute
   '/$agentId/proactivity/': typeof ProactivityIndexRoute
   '/$agentId/sessions/': typeof SessionsIndexRoute
@@ -241,6 +250,7 @@ export interface FileRouteTypes {
     | '/$agentId/tasks/$taskId'
     | '/$agentId/sessions/$sessionId'
     | '/$agentId/tasks/'
+    | '/$agentId/task-roles/'
     | '/$agentId/schedules/'
     | '/$agentId/proactivity/'
     | '/$agentId/sessions/'
@@ -266,6 +276,7 @@ export interface FileRouteTypes {
     | '/$agentId/tasks/$taskId'
     | '/$agentId/sessions/$sessionId'
     | '/$agentId/tasks'
+    | '/$agentId/task-roles'
     | '/$agentId/schedules'
     | '/$agentId/proactivity'
     | '/$agentId/sessions'
@@ -292,6 +303,7 @@ export interface FileRouteTypes {
     | '/$agentId/tasks/$taskId'
     | '/$agentId/sessions/$sessionId'
     | '/$agentId/tasks/'
+    | '/$agentId/task-roles/'
     | '/$agentId/schedules/'
     | '/$agentId/proactivity/'
     | '/$agentId/sessions/'
@@ -318,6 +330,7 @@ interface AgentRouteChildren {
   TasksTaskIdRoute: typeof TasksTaskIdRoute
   SessionsSessionIdRoute: typeof SessionsSessionIdRoute
   TasksIndexRoute: typeof TasksIndexRoute
+  TaskRolesIndexRoute: typeof TaskRolesIndexRoute
   SchedulesIndexRoute: typeof SchedulesIndexRoute
   ProactivityIndexRoute: typeof ProactivityIndexRoute
   SessionsIndexRoute: typeof SessionsIndexRoute
@@ -481,6 +494,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof UsersIndexRouteImport
       parentRoute: typeof AgentIdRoute
     }
+    '/$agentId/task-roles/': {
+      id: '/$agentId/task-roles/'
+      path: '/task-roles'
+      fullPath: '/$agentId/task-roles/'
+      preLoaderRoute: typeof TaskRolesIndexRouteImport
+      parentRoute: typeof AgentIdRoute
+    }
     '/$agentId/users/$userId': {
       id: '/$agentId/users/$userId'
       path: '/users/$userId'
@@ -517,6 +537,7 @@ const agentRouteChildren: AgentRouteChildren = {
   TasksTaskIdRoute: TasksTaskIdRoute,
   SessionsSessionIdRoute: SessionsSessionIdRoute,
   TasksIndexRoute: TasksIndexRoute,
+  TaskRolesIndexRoute: TaskRolesIndexRoute,
   SchedulesIndexRoute: SchedulesIndexRoute,
   ProactivityIndexRoute: ProactivityIndexRoute,
   SessionsIndexRoute: SessionsIndexRoute,

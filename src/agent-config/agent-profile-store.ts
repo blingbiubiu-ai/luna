@@ -11,6 +11,8 @@ import {
   agentProfiles,
   agentProfileSecrets,
   agentShadows,
+  agentTaskRoles,
+  lunaAgents,
   shadowModelSelections,
 } from "@/data/schema";
 import { uuid } from "@/shared";
@@ -179,6 +181,10 @@ export class AgentProfileStore {
       .innerJoin(agentShadows,eq(agentShadows.id,shadowModelSelections.shadowId))
       .where(and(eq(shadowModelSelections.profileId,profileId),ne(agentShadows.status,"deleted"))).get();
     if(selected)throw new AgentError("agent_profile_in_use",409);
+    const taskRole = this.db.select({ id: agentTaskRoles.id }).from(agentTaskRoles)
+      .innerJoin(lunaAgents, eq(lunaAgents.id, agentTaskRoles.agentId))
+      .where(and(eq(agentTaskRoles.profileId, profileId), ne(lunaAgents.status, "deleted"))).get();
+    if (taskRole) throw new AgentError("agent_profile_in_use", 409);
     const retained=this.db.select({config:runnerInvocations.agentConfig,settledAt:runnerInvocations.settledAt}).from(runnerInvocations)
       .where(isNull(runnerInvocations.settledAt)).all();
     if(retained.some(row=>row.settledAt===null && row.config?.profileId===profileId)) throw new Error("Cannot delete an Agent profile used by an unsettled invocation");

@@ -17,6 +17,7 @@ import { SessionStore } from "@/sessions/session-store";
 import { SessionTimelineStore } from "@/sessions/session-timeline-store";
 import { TaskSubscriptionStore } from "./task-subscription-store";
 import { AgentSettingsStore } from "@/agents/agent-settings-store";
+import { AgentTaskRoleStore, type AgentTaskRoleView } from "@/agents/agent-task-role-store";
 import type { TaskRunSupervisor } from "./task-run-supervisor";
 
 type TaskRequest = Extract<
@@ -297,14 +298,53 @@ export class TaskCommandService {
     const creatorUserId = canonicalUserIdForRequestedIdentity(db, scope.agentId, identity) ?? actorUserId;
     const sourceMessageId = sourceMessageIds.at(-1);
     const entry = sourceMessageId ? db.select().from(sessionTimelineEntries).where(and(eq(sessionTimelineEntries.sessionId, sessionId), eq(sessionTimelineEntries.messageId, sourceMessageId))).get() : undefined;
+    let resolvedRole: AgentTaskRoleView | undefined;
+    if (request.kind === "task.create" && request.payload.role !== undefined) {
+      const roles = new AgentTaskRoleStore(db);
+      resolvedRole = roles.resolveForDispatch(scope.agentId, request.payload.role);
+      if (!resolvedRole) {
+        const available = roles.list(scope.agentId, { enabledOnly: true }).filter((r) => r.available).map((r) => r.slug);
+        throw new GatewayError(
+          "invalid_task_role",
+          available.length > 0
+            ? `Unknown or unavailable task role "${request.payload.role}". Available roles: ${available.join(", ")}`
+            : `Unknown or unavailable task role "${request.payload.role}". No task roles are configured for this Agent.`,
+          400,
+        );
+      }
+    } else if (request.kind === "task.update" && request.payload.role !== undefined && request.payload.role !== null) {
+      const roles = new AgentTaskRoleStore(db);
+      resolvedRole = roles.resolveForDispatch(scope.agentId, request.payload.role);
+      if (!resolvedRole) {
+        const available = roles.list(scope.agentId, { enabledOnly: true }).filter((r) => r.available).map((r) => r.slug);
+        throw new GatewayError(
+          "invalid_task_role",
+          available.length > 0
+            ? `Unknown or unavailable task role "${request.payload.role}". Available roles: ${available.join(", ")}`
+            : `Unknown or unavailable task role "${request.payload.role}". No task roles are configured for this Agent.`,
+          400,
+        );
+      }
+    }
     if (request.kind === "task.create") {
-      db.insert(tasks).values({id: taskId, agent_id:scope.agentId,shadow_id:scope.shadowId, type: request.payload.taskType, title: request.payload.title,
+      db.insert(tasks).values({id: taskId, agent_id:scope.agentId,shadow_id:scope.shadowId, type: request.payload.taskType,
+        task_role_id: resolvedRole?.id ?? null, task_role_slug: resolvedRole?.slug ?? null,
+        title: request.payload.title,
         summary: request.payload.summary, status: "new", creator_user_id: creatorUserId, primary_session_id: target.id,
         source_message_id: sourceMessageId ?? null, source_entry_id: entry?.id ?? null,
         context_json: {latestUserMessage: inbound.text, knownFacts: request.payload.facts, pendingQuestions: [],
           requestedByIdentity: identity, ...(assumptions ? {assumptions: assumptions} : {})},
         created_at: now, updated_at: now, last_activity_at: now}).run();
       new SessionStateStore(db).clearClarification(sessionId);
+    } else if (request.kind === "task.update" && request.payload.role !== undefined) {
+      db.update(tasks)
+        .set({
+          task_role_id: resolvedRole?.id ?? null,
+          task_role_slug: resolvedRole?.slug ?? null,
+          updated_at: now,
+        })
+        .where(eq(tasks.id, taskId))
+        .run();
     }
     // The command itself is recorded in runner_operations; the Task's sources are the people's
     // own messages. Its title, summary and facts live on the Task row.

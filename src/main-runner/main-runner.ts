@@ -16,6 +16,7 @@ import type { AgentExecutionSnapshot } from "@/agent-config";
 import type { DrizzleDB } from "@/data";
 import { channelSurfaces, correlatedRequests, runnerOperations, sessions, tasks } from "@/data/schema";
 import { CorrelatedRequestService, type CorrelatedRequestRow } from "@/messaging/correlated-request-service";
+import { AgentTaskRoleStore } from "@/agents/agent-task-role-store";
 import {
   buildMainCapabilities,
   compactTurnCapabilities,
@@ -521,8 +522,23 @@ export function renderMainRunnerPrompt(input: MainRunnerInput, options: MainRunn
   const { primaryEvents, text } = buildPrimaryMainEvents(input, clock, options.people, options.db);
   events.push(...primaryEvents);
 
+  const agentId = capabilities.identity.agentId;
+  const taskRoles =
+    options.db && agentId && capabilities.identity.runnerKind === "main" && !capabilities.identity.routineKind
+      ? new AgentTaskRoleStore(options.db)
+          .list(agentId, { enabledOnly: true })
+          .filter((role) => role.available)
+          .map((role) => compact({
+            role: role.slug,
+            name: role.name,
+            description: role.description,
+            model: role.model ?? undefined,
+          }))
+      : [];
+
   return joinBlocks([
     dataBlock("capabilities", { json: compactTurnCapabilities(capabilities) }),
+    taskRoles.length ? dataBlock("task_roles", { json: taskRoles }) : "",
     dataBlock("memory", { text: options.memory ?? "" }),
     Object.keys(history).length ? dataBlock("history", { json: history }) : "",
     dataBlock("now", { json: clock }),

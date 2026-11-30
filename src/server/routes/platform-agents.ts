@@ -1,4 +1,5 @@
 import {createAgentContainerRoutes} from "./agent-containers";
+import {createAgentTaskRoleRoutes} from "./agent-task-roles";
 import {createShadowHostedRoutes} from "./hosted-containers";
 import {createShadowRootAccessRoutes} from "./shadow-root-access";
 import { createAgentKnowledgeSourceRoutes } from "./agent-knowledge-source";
@@ -56,6 +57,7 @@ export function createPlatformAgentRoutes(db: DrizzleDB, resumeChannels?: (job: 
     .route("/",createAgentContainerRoutes(db))
     .route("/",createShadowHostedRoutes(db))
     .route("/",createShadowRootAccessRoutes(db))
+    .route("/",createAgentTaskRoleRoutes(db))
     .use("*", async (c, next) => {
       const auth = requireDashboardOnly(c);
       if (isGuardResponse(auth)) return auth;

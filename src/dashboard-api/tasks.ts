@@ -61,6 +61,8 @@ export interface ArtifactRow {
 export interface TaskRow {
   readonly id: string;
   readonly type: string;
+  readonly task_role_id?: string | null;
+  readonly task_role_slug?: string | null;
   readonly title: string;
   readonly summary: string | null;
   readonly status: string;
@@ -475,6 +477,8 @@ export function toDashboardTask(
   return signDashboardArtifactReferencesInValue({
     id: row.id,
     type: row.type,
+    taskRoleId: row.task_role_id ?? null,
+    taskRoleSlug: row.task_role_slug ?? null,
     status: resolvedStatus,
     block_reason: blockReason,
     blockReason,

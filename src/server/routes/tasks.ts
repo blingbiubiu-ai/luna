@@ -54,6 +54,7 @@ function sessionTasks(db: DrizzleDB, sessionId: string) {
   const rows = db.select({
     id: tasks.id,
     type: tasks.type,
+    taskRoleSlug: tasks.task_role_slug,
     status: tasks.status,
     title: tasks.title,
     primarySessionId: tasks.primary_session_id,
@@ -72,6 +73,7 @@ function sessionTasks(db: DrizzleDB, sessionId: string) {
   return rows.map(row => ({
     taskId: row.id,
     taskType: row.type,
+    ...(row.taskRoleSlug ? { role: row.taskRoleSlug } : {}),
     status: row.status,
     title: row.title,
     sessionRole: row.primarySessionId === sessionId || row.primarySessionId === null ? "primary" : "watcher",
@@ -247,6 +249,8 @@ function dashboardTaskSelection() {
   return {
     id: tasks.id,
     type: tasks.type,
+    task_role_id: tasks.task_role_id,
+    task_role_slug: tasks.task_role_slug,
     title: tasks.title,
     summary: tasks.summary,
     status: tasks.status,

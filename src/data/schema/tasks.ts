@@ -1,4 +1,5 @@
 import {lunaAgents,agentShadows} from "./luna-agents";
+import { agentTaskRoles } from "./agent-task-roles";
 import {
   index,
   integer,
@@ -15,6 +16,8 @@ export const tasks = sqliteTable("tasks", {
   agent_id: text("agent_id").notNull().references(()=>lunaAgents.id),
   shadow_id: text("shadow_id").notNull().references(()=>agentShadows.id),
   type: text("type").notNull(),
+  task_role_id: text("task_role_id").references(() => agentTaskRoles.id, { onDelete: "set null" }),
+  task_role_slug: text("task_role_slug"),
   title: text("title").notNull(),
   summary: text("summary"),
   status: text("status").notNull(),

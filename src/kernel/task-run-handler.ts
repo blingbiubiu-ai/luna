@@ -28,6 +28,7 @@ import {
 } from "@/context";
 import type { DrizzleDB } from "@/data";
 import {
+  agentTaskRoles,
   artifacts as artifactRows,
   messages,
   taskRuns,
@@ -108,6 +109,8 @@ export interface TaskPromptInboxEvent {
 
 export interface BuildTaskRunPromptInput {
   readonly taskType: string;
+  readonly roleSlug?: string;
+  readonly rolePrompt?: string;
   readonly title: string;
   readonly summary: string;
   readonly reason: string;
@@ -149,7 +152,7 @@ export async function executeTaskRun(
     await delay(250, undefined, input.signal ? { signal: input.signal } : {});
   }
   const agentConfig=input.runnerType === "mock" ? undefined : getKernel().resolveAgentExecutionSnapshot(
-    new TaskScopeResolver(input.db).task(input.taskId),activeInvocation?.id);
+    new TaskScopeResolver(input.db).task(input.taskId),activeInvocation?.id,{ taskId: input.taskId });
   if(agentConfig) input={...input,runnerType:agentConfig.agentType,
     runnerContext:new RunnerContextStore(input.db).resolveForTask(input.taskId,agentConfig.agentType)};
   if (activeInvocation?.activeJobId) {
@@ -269,8 +272,15 @@ function _buildTaskRunPromptPackage(input: {
     createdAt: ev.createdAt,
   }));
   const context = _isRecord(taskRow?.context_json) ? taskRow.context_json : {};
+  const taskRole = taskRow?.task_role_id
+    ? input.db.select().from(agentTaskRoles).where(eq(agentTaskRoles.id, taskRow.task_role_id)).get()
+    : undefined;
+  const roleSlug = taskRole?.slug ?? taskRow?.task_role_slug ?? undefined;
+  const rolePrompt = taskRole?.enabled && taskRole.promptInstructions?.trim() ? taskRole.promptInstructions.trim() : undefined;
   const promptInput: BuildTaskRunPromptInput = {
     taskType: taskRow?.type ?? "task",
+    ...(roleSlug ? { roleSlug } : {}),
+    ...(rolePrompt ? { rolePrompt } : {}),
     title: taskRow?.title ?? input.taskId,
     summary: taskRow?.summary ?? "",
     reason: input.reason,
@@ -638,7 +648,8 @@ export function buildTaskRunPrompt(input: BuildTaskRunPromptInput): string {
   }));
   const launch = context(input.launchContext), update = context(input.updateContext);
   return joinBlocks([
-    dataBlock("task", { json: { type: input.taskType, reason: input.reason, title: input.title, summary: input.summary, facts: input.facts, assumptions: input.assumptions } }),
+    dataBlock("task", { json: compact({ type: input.taskType, role: input.roleSlug, reason: input.reason, title: input.title, summary: input.summary, facts: input.facts, assumptions: input.assumptions }) }),
+    input.rolePrompt?.trim() ? promptBlock("role_instructions", input.rolePrompt.trim()) : "",
     launch.length ? dataBlock("launch_context", { json: launch }) : "",
     update.length ? dataBlock("update_context", { json: update }) : "",
     events.length ? dataBlock("task_events", { json: events }) : "",

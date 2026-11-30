@@ -51,6 +51,7 @@ export * from "./runner-resources";
 export * from "./account-workers";
 export * from "./shadow-worker-routing";
 export * from "./shadow-model-selection";
+export * from "./agent-task-roles";
 
 export * from "./agent-memories";
 export * from "./lineage-memories";

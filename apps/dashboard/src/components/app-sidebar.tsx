@@ -12,6 +12,7 @@ import {
   ChevronsUpDownIcon,
   HeartPulseIcon,
   KeyRoundIcon,
+  LayersIcon,
   MessagesSquareIcon,
   PlusIcon,
   BotIcon,
@@ -68,6 +69,7 @@ const navGroups = [
   { title: "Runtime", items: [
     { title: "Agent Settings", icon: SlidersHorizontalIcon, to: "/$agentId/settings/general" },
     { title: "Digital Shadows", icon: BotIcon, to: "/$agentId/settings/channels" },
+    { title: "Task Roles", icon: LayersIcon, to: "/$agentId/task-roles" },
   ] },
 ] as const;
 

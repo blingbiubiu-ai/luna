@@ -104,9 +104,16 @@ Workspace-local paths are runtime facts:
 
 Task Runner uses the same fixed container execution model as Main Runner and runs through `ContainerAgentRunner`.
 
-The supervisor resolves the active Dashboard Agent Profile when a run begins,
-not when a task was originally queued. Provider/model resume compatibility is
-then checked lazily against the selected task runner context.
+The supervisor resolves the effective Agent Profile when a run begins,
+not when a task was originally queued: if the Task has an enabled `task_role_id`
+(`agent_task_roles`), `resolveTaskExecutionSnapshot` uses that role's validated
+profile revision; otherwise it falls back to the Shadow's fixed selection or
+the Agent's active profile. When an Agent has enabled Task Roles, Main receives
+a compact `<task_roles>` catalog (`role`, `name`, `description`, `model`) and
+may select or switch one via `luna tasks create` (`role`) or `luna tasks update`
+(`role` or `null`). Optional `prompt_instructions` on a Task Role are reserved
+and injected as `<role_instructions>` when present. Provider/model resume
+compatibility is then checked lazily against the selected task runner context.
 
 One Task run may take as long as the platform allows: the platform setting
 `execution.taskTimeoutMs` (1 to 10080 minutes, default 600 minutes / 10 hours; Dashboard `/platform/settings` → 运行与重试)

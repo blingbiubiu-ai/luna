@@ -13,6 +13,8 @@ import {
   agentProfileRevisions,
   agentProfiles,
   agentProfileSecrets,
+  agentTaskRoles,
+  tasks,
 } from "@/data/schema";
 import { agentTypeDescriptor, isAgentType } from "./type-registry";
 import type { AgentSecretCipher } from "./secret-cipher";
@@ -100,6 +102,38 @@ export class ActiveAgentConfigService {
     const snapshot=this.resolveRevisionSnapshot(scope.agentId,selection.revisionId);
     if(snapshot.profileId!==selection.profileId)throw new AgentError("shadow_model_unavailable",409);
     return snapshot;
+  }
+
+  resolveTaskExecutionSnapshot(scope: AgentScope, taskId: string): AgentExecutionSnapshot {
+    new TaskScopeResolver(this.db).active(scope);
+    const task = this.db
+      .select({ agentId: tasks.agent_id, taskRoleId: tasks.task_role_id })
+      .from(tasks)
+      .where(eq(tasks.id, taskId))
+      .get();
+    if (task?.taskRoleId && task.agentId === scope.agentId) {
+      const role = this.db
+        .select()
+        .from(agentTaskRoles)
+        .where(eq(agentTaskRoles.id, task.taskRoleId))
+        .get();
+      if (role && role.agentId === scope.agentId && role.enabled) {
+        const revision = this.db
+          .select()
+          .from(agentProfileRevisions)
+          .where(eq(agentProfileRevisions.id, role.revisionId))
+          .get();
+        if (!revision || revision.validation_state !== "validated") {
+          throw new AgentError("task_role_model_not_validated", 409);
+        }
+        const snapshot = this.resolveRevisionSnapshot(scope.agentId, role.revisionId);
+        if (snapshot.profileId !== role.profileId) {
+          throw new AgentError("task_role_model_unavailable", 409);
+        }
+        return snapshot;
+      }
+    }
+    return this.resolveShadowExecutionSnapshot(scope);
   }
 
   resolveActiveAgentType(agentId: string): AgentType {

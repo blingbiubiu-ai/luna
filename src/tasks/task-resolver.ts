@@ -134,6 +134,8 @@ export class TaskResolver {
       wake_reason: null,
       priority: input.workflow === "approval" ? "high" : "medium",
       severity: null,
+      task_role_id: null,
+      task_role_slug: null,
       title: input.title,
       summary: input.text,
       creator_user_id: input.creatorUserId ?? null,
