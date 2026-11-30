@@ -679,7 +679,6 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
   const [description, setDescription] = useState(existing?.description ?? "");
   const [intakeGuidelines, setIntakeGuidelines] = useState(existing?.intakeGuidelines ?? "");
   const [allowAncestorLookup, setAllowAncestorLookup] = useState(existing?.allowAncestorLookup ?? true);
-  const [autoInitiate, setAutoInitiate] = useState(existing?.template.onboarding?.autoInitiate ?? true);
   const [welcomeNote, setWelcomeNote] = useState(existing?.template.onboarding?.welcomeNote ?? "");
   const [personaChecklist, setPersonaChecklist] = useState(existing?.template.onboarding?.personaChecklist ?? "");
   const [gitSshGuide, setGitSshGuide] = useState(existing?.template.onboarding?.gitSshGuide ?? "");
@@ -955,7 +954,6 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
                 setDescription(existing.description);
                 setIntakeGuidelines(existing.intakeGuidelines);
                 setAllowAncestorLookup(existing.allowAncestorLookup);
-                setAutoInitiate(existing.template.onboarding?.autoInitiate ?? true);
                 setWelcomeNote(existing.template.onboarding?.welcomeNote ?? "");
                 setPersonaChecklist(existing.template.onboarding?.personaChecklist ?? "");
                 setGitSshGuide(existing.template.onboarding?.gitSshGuide ?? "");
@@ -1410,13 +1408,6 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
                 </div>
 
                 <div className="space-y-4">
-                  <ToggleSwitch
-                    checked={autoInitiate}
-                    onChange={setAutoInitiate}
-                    label="环境就绪后由 Agent 主动发起初始化引导"
-                    description="开启后，每个分身在模型与执行环境就绪时自动向 Owner 发起一次初始化对话。"
-                  />
-
                   <div className="space-y-1.5">
                     <label className="text-xs font-medium text-foreground">工作定位与请示边界引导要求（可选）</label>
                     <Textarea
@@ -1455,7 +1446,7 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
                       </Button>
                     </div>
                     {onboardingTools.length === 0 ? (
-                      <p className="text-[11px] text-muted-foreground">未配置时默认引导检查 git、node/bun、gh 等基础 CLI。</p>
+                      <p className="text-[11px] text-muted-foreground">未配置时初始化不会要求检查或安装工具，仅对齐工作定位与请示边界。</p>
                     ) : (
                       <div className="space-y-2">
                         {onboardingTools.map((tool, idx) => (
@@ -1611,7 +1602,6 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
                         template: {
                           ...existing.template,
                           onboarding: {
-                            autoInitiate,
                             ...(welcomeNote.trim() ? { welcomeNote: welcomeNote.trim() } : {}),
                             ...(personaChecklist.trim() ? { personaChecklist: personaChecklist.trim() } : {}),
                             ...(cleanTools.length ? { tools: cleanTools } : {}),
