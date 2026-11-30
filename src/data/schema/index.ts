@@ -62,3 +62,4 @@ export * from "./platform-auth-settings";
 export * from "./platform-settings";
 export * from "./proactivity";
 export * from "./hosted-containers";
+export * from "./registration-invites";

@@ -1,4 +1,6 @@
 import { AccountStore } from "@/identity/account-store";
+import { RegistrationInviteStore } from "@/identity/registration-invite-store";
+import { PlatformSettingsStore } from "@/platform/platform-settings-store";
 import { Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { and, desc, eq, inArray } from "drizzle-orm";
@@ -291,16 +293,25 @@ export function createAuthRoutes(
     .get("/feishu/start", (c) => {
       const url = new URL(c.req.url);
       const safeNext = normalizeDashboardNextPath(url.searchParams.get("next"));
+      const invite = url.searchParams.get("invite")?.trim() || null;
+      const db = authDb(options);
+      if (invite && db !== undefined && new PlatformSettingsStore(db).get().general.inviteOnlyRegistration) {
+        const precheck = new RegistrationInviteStore(db).preview(invite, safeNext);
+        if (!precheck.ok) {
+          return c.redirect(loginErrorRedirect(safeNext, precheck.errorCode, invite), 302);
+        }
+      }
       const credentials = feishuAuthStore(options).resolveActiveCredentials();
       if (credentials === null) {
         if ((c.req.header("accept") ?? "").includes("text/html")) {
-          return c.redirect(loginErrorRedirect(safeNext, "feishu_not_configured"), 302);
+          return c.redirect(loginErrorRedirect(safeNext, "feishu_not_configured", invite), 302);
         }
         return c.json({ error: "feishu_not_configured" }, 501);
       }
       const redirectUri = resolveFeishuCallbackUrl(c.req.url, credentials.publicBaseUrl);
       const oauthState = auth.issueOAuthState({
         next: safeNext,
+        invite,
         ttlSeconds: FEISHU_OAUTH_STATE_TTL_SECONDS,
       });
       const secure = isSecureRequest(c);
@@ -359,8 +370,22 @@ export function createAuthRoutes(
       }
 
       let sessionAccount = exchanged.account;
+      let redirectTarget = safeNext;
       const db = authDb(options);
       if (db !== undefined) {
+        const existingAccount = new AccountStore(db).get(exchanged.account.id);
+        if (!existingAccount && new PlatformSettingsStore(db).get().general.inviteOnlyRegistration) {
+          const check = new RegistrationInviteStore(db).verifyAndConsumeForRegistration(
+            verified.invite,
+            safeNext,
+          );
+          if (!check.ok) {
+            return c.redirect(loginErrorRedirect(safeNext, check.errorCode, verified.invite), 302);
+          }
+          if (check.kind === "lineage" && safeNext === "/") {
+            redirectTarget = `/invite/${encodeURIComponent(check.token)}`;
+          }
+        }
         const stored = ensureDashboardAccount(db, exchanged.account, exchanged.identityClaims);
         if (stored.status !== "active") {
           return c.redirect(loginErrorRedirect(safeNext, "account_inactive"), 302);
@@ -374,7 +399,7 @@ export function createAuthRoutes(
 
       const issued = auth.issueSession(sessionAccount);
       auth.setSessionCookie(c, issued.sessionToken);
-      return c.redirect(safeNext, 302);
+      return c.redirect(redirectTarget, 302);
     });
 }
 
@@ -386,11 +411,14 @@ function feishuAuthStore(options: AuthRouteOptions): FeishuAuthConfigStore {
   return new FeishuAuthConfigStore(db === undefined ? {} : { db });
 }
 
-function loginErrorRedirect(next: string, errorCode: string): string {
+function loginErrorRedirect(next: string, errorCode: string, invite?: string | null): string {
   const params = new URLSearchParams();
   const safeNext = normalizeDashboardNextPath(next);
   if (safeNext !== "/") {
     params.set("next", safeNext);
+  }
+  if (invite?.trim()) {
+    params.set("invite", invite.trim());
   }
   params.set("error", errorCode);
   return `/login?${params.toString()}`;

@@ -127,20 +127,24 @@ export class DashboardAuthService {
 
   issueOAuthState(input: {
     readonly next: string | null | undefined;
+    readonly invite?: string | null;
     readonly ttlSeconds?: number;
     readonly nowSeconds?: number;
   }): {
     readonly state: string;
     readonly nonce: string;
     readonly next: string;
+    readonly invite: string | null;
   } {
     const nonce = randomBytes(16).toString("hex");
     const next = normalizeDashboardNextPath(input.next);
+    const invite = input.invite?.trim() || null;
     const now = input.nowSeconds ?? Math.floor(Date.now() / 1000);
     const claims: OAuthStateClaims = {
       kind: "feishu-oauth-state",
       nonce,
       next,
+      ...(invite ? { invite } : {}),
       exp: now + (input.ttlSeconds ?? 600),
     };
     const payload = base64UrlEncode(JSON.stringify(claims));
@@ -148,6 +152,7 @@ export class DashboardAuthService {
       state: `${payload}.${this._signature(payload)}`,
       nonce,
       next,
+      invite,
     };
   }
 
@@ -155,7 +160,7 @@ export class DashboardAuthService {
     state: string,
     cookieNonce?: string,
     nowSeconds = Math.floor(Date.now() / 1000),
-  ): { readonly next: string; readonly nonce: string } | null {
+  ): { readonly next: string; readonly nonce: string; readonly invite: string | null } | null {
     const [payload, signature, extra] = state.split(".");
     if (!payload || !signature || extra !== undefined) {
       return null;
@@ -183,6 +188,7 @@ export class DashboardAuthService {
       return {
         next: normalizeDashboardNextPath(claims.next),
         nonce: claims.nonce,
+        invite: typeof claims.invite === "string" && claims.invite.trim().length > 0 ? claims.invite.trim() : null,
       };
     } catch {
       return null;
@@ -565,5 +571,6 @@ interface OAuthStateClaims {
   readonly kind: "feishu-oauth-state";
   readonly nonce: string;
   readonly next: string;
+  readonly invite?: string;
   readonly exp: number;
 }

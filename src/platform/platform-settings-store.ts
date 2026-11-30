@@ -76,6 +76,7 @@ export const PlatformGeneralSettings = z
       .min(60_000)
       .max(365 * 24 * 3_600_000)
       .default(DEFAULT_ARTIFACT_SIGNED_URL_TTL_MS),
+    inviteOnlyRegistration: z.boolean().default(false),
   })
   .strict();
 export type PlatformGeneralSettings = z.infer<typeof PlatformGeneralSettings>;

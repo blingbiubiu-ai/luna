@@ -144,6 +144,7 @@ test("only administrators read or change platform settings; members read only th
       publicBaseUrl: "http://10.37.108.127:8090",
       timezone: "Asia/Singapore",
       artifactSignedUrlTtlMs: 24 * 3_600_000,
+      inviteOnlyRegistration: false,
     });
     expect(savedGeneralJson.feishuAuth.publicBaseUrl).toBe("http://10.37.108.127:8090");
     expect(await (await app.request("/api/platform-settings/worker-connection", { headers: await as("member") })).json()).toEqual({platform:{general:{publicBaseUrl:"http://10.37.108.127:8090"}}});
@@ -161,6 +162,7 @@ test("only administrators read or change platform settings; members read only th
       publicBaseUrl: "http://10.37.108.127:8090",
       timezone: "Asia/Singapore",
       artifactSignedUrlTtlMs: 24 * 3_600_000,
+      inviteOnlyRegistration: false,
     });
     expect(mergedPlatform.marketplace).toEqual({
       gitUrl: "https://git.example.com/luna-plugins.git",

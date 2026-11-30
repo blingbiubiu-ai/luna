@@ -169,6 +169,13 @@
       "when": 1797120000000,
       "tag": "0024_agent_memory_use_count",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797206400000,
+      "tag": "0025_registration_invites",
+      "breakpoints": true
     }
   ]
 }

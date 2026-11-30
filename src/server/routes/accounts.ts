@@ -7,7 +7,10 @@ import type { DrizzleDB } from "@/data";
 import { accessTokens, accounts, authorizationRules, lunaAgents } from "@/data/schema";
 import { deleteAccount } from "@/dashboard-api/deletion";
 import { isSuperAdminAccountId } from "@/identity/account-store";
+import { RegistrationInviteStore } from "@/identity/registration-invite-store";
+import { PlatformSettingsStore } from "@/platform/platform-settings-store";
 import { canAccountPublishLineage, setAccountPublishLineage } from "@/agents/lineage-memory-store";
+import { AgentError } from "@/agents/agent-store";
 import { isGuardResponse, requireAdmin } from "../auth/guards";
 import { AuthorizationRuleStore } from "../policy/authorization-rule-store";
 import { isPlatformAdministrator, isSuperAdministrator } from "../policy/platform-administrator";
@@ -22,6 +25,16 @@ const statusBodySchema = z.object({
 
 const lineagePublishBodySchema = z.object({
   canPublishLineage: z.boolean(),
+}).strict();
+
+const registrationPolicyBodySchema = z.object({
+  inviteOnly: z.boolean(),
+}).strict();
+
+const createRegistrationInviteBodySchema = z.object({
+  label: z.string().max(120).optional(),
+  maxUses: z.number().int().min(1).max(10_000).nullable().optional(),
+  expiresAt: z.number().int().positive().nullable().optional(),
 }).strict();
 
 /** Platform accounts and administrator grants: managed by platform administrators and the built-in super administrator. */
@@ -52,6 +65,50 @@ export function createAccountRoutes(db: DrizzleDB) {
         .map((account) => serializeAccount(db, account, counts.get(account.id) ?? 0))
         .sort((a, b) => Number(b.isSuperAdmin) - Number(a.isSuperAdmin));
       return c.json({ accounts: rows });
+    })
+    .get("/registration-invites", (c) => {
+      const inviteOnly = new PlatformSettingsStore(db).get().general.inviteOnlyRegistration;
+      const invites = new RegistrationInviteStore(db).list();
+      return c.json({ inviteOnly, invites });
+    })
+    .put("/registration-policy", async (c) => {
+      const admin = requireAdmin(c);
+      if (isGuardResponse(admin)) return admin;
+      const parsed = registrationPolicyBodySchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) {
+        return c.json({ status: "error", code: "invalid_request", message: "请求参数无效。" }, 400);
+      }
+      const updated = new PlatformSettingsStore(db).patch(
+        { general: { inviteOnlyRegistration: parsed.data.inviteOnly } },
+        admin.account.id,
+      );
+      return c.json({ inviteOnly: updated.general.inviteOnlyRegistration });
+    })
+    .post("/registration-invites", async (c) => {
+      const admin = requireAdmin(c);
+      if (isGuardResponse(admin)) return admin;
+      const parsed = createRegistrationInviteBodySchema.safeParse(await c.req.json().catch(() => ({})));
+      if (!parsed.success) {
+        return c.json({ status: "error", code: "invalid_request", message: "请求参数无效。" }, 400);
+      }
+      const { invite, token } = new RegistrationInviteStore(db).create(admin.account.id, parsed.data);
+      return c.json({ invite, token }, 201);
+    })
+    .delete("/registration-invites/:inviteId", (c) => {
+      const store = new RegistrationInviteStore(db);
+      const inviteId = c.req.param("inviteId");
+      try {
+        if (c.req.query("permanent") === "true") {
+          store.delete(inviteId);
+          return c.json({ deleted: true, inviteId });
+        }
+        return c.json({ invite: store.revoke(inviteId) });
+      } catch (error) {
+        if (error instanceof AgentError) {
+          return c.json({ status: "error", code: error.code, message: "邀请记录不存在。" }, error.status as 404);
+        }
+        throw error;
+      }
     })
     .put("/:id/admin", async (c) => {
       const admin = requireAdmin(c);

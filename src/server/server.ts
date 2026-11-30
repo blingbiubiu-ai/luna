@@ -57,6 +57,7 @@ import {
 } from "./auth";
 import { hashAccessToken } from "./auth/access-token-service";
 import { FeishuAuthConfigStore, type FeishuFetch } from "./auth/feishu-oauth";
+import { PlatformSettingsStore } from "@/platform/platform-settings-store";
 import {
   agentRoutes,
   artifactsRoutes,
@@ -513,11 +514,14 @@ export class HonoServer {
     this._app.get("/login", (c) => {
       const url = new URL(c.req.url);
       const feishuConfigured = new FeishuAuthConfigStore(db === undefined ? {} : { db }).isEnabled();
+      const inviteOnly = db !== undefined && new PlatformSettingsStore(db).get().general.inviteOnlyRegistration;
       return c.html(
         renderLoginPage({
           next: url.searchParams.get("next"),
           errorCode: url.searchParams.get("error"),
           feishuConfigured,
+          inviteOnly,
+          invite: url.searchParams.get("invite"),
         }),
       );
     });
@@ -588,10 +592,28 @@ function renderLoginPage(input: {
   readonly next: string | null;
   readonly errorCode?: string | null;
   readonly feishuConfigured: boolean;
+  readonly inviteOnly?: boolean;
+  readonly invite?: string | null;
 }): string {
   const safeNext = normalizeDashboardNextPath(input.next);
   const oauthErrorKey = loginOAuthErrorMessage(input.errorCode ?? null);
-  const feishuStartHref = `/api/auth/feishu/start?next=${encodeURIComponent(safeNext)}`;
+  const initialInvite = input.invite?.trim() ?? "";
+  const hasLineageInviteNext = /^\/invite\/[^/?#]+/.test(safeNext);
+  const feishuStartBase = `/api/auth/feishu/start?next=${encodeURIComponent(safeNext)}`;
+  const feishuStartHref = initialInvite
+    ? `${feishuStartBase}&invite=${encodeURIComponent(initialInvite)}`
+    : feishuStartBase;
+  const inviteFieldMarkup = input.inviteOnly
+    ? `<div class="form-field" data-testid="invite-code-section">
+              ${hasLineageInviteNext || initialInvite
+                ? `<p class="invite-badge" data-i18n="Invite link detected. Sign in with Feishu to continue.">Invite link detected. Sign in with Feishu to continue.</p>`
+                : ""}
+              ${hasLineageInviteNext && !initialInvite
+                ? ""
+                : `<label for="invite-code" class="field-label" data-i18n="Invite code (required for new accounts)">Invite code (required for new accounts)</label>
+              <input id="invite-code" name="invite" type="text" value="${escapeHtml(initialInvite)}" placeholder="Paste invite code or invite link" autocomplete="off" />`}
+            </div>`
+    : "";
   const tokenFormMarkup = `<form id="login-form">
             <div class="form-field">
               <label for="token" class="field-label" data-i18n="Access token">Access token</label>
@@ -958,6 +980,32 @@ function renderLoginPage(input: {
         font-size: 13px;
         line-height: 1.45;
       }
+      #invite-code {
+        width: 100%;
+        height: 40px;
+        padding: 0 12px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--background);
+        color: var(--foreground);
+        font: inherit;
+        font-size: 13px;
+        box-sizing: border-box;
+      }
+      #invite-code:focus-visible {
+        outline: 2px solid var(--ink);
+        outline-offset: 1px;
+      }
+      .invite-badge {
+        margin: 0 0 6px;
+        padding: 8px 10px;
+        border-radius: 9px;
+        background: #f2f6f0;
+        border: 1px solid #cfe0c9;
+        color: #2f5233;
+        font-size: 12px;
+        line-height: 1.4;
+      }
       #error {
         margin: 0;
         color: var(--danger);
@@ -1033,6 +1081,7 @@ function renderLoginPage(input: {
             ${oauthErrorKey
               ? `<p id="oauth-error" role="alert" data-i18n="${escapeHtml(oauthErrorKey)}">${escapeHtml(oauthErrorKey)}</p>`
               : ""}
+            ${inviteFieldMarkup}
             ${input.feishuConfigured
               ? `<a class="feishu-login primary" data-testid="feishu-login-button" data-configured="true" href="${escapeHtml(feishuStartHref)}">
               <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -1080,7 +1129,12 @@ function renderLoginPage(input: {
         "Feishu authorization was cancelled.": "飞书授权已取消。",
         "Login state expired or invalid. Please try again.": "登录校验已过期或无效，请重试。",
         "Feishu login failed. Check app settings or try again.": "飞书登录失败，请检查应用配置或稍后重试。",
-        "Feishu login is not configured yet. Sign in with your access token and configure Feishu App ID & App Secret in Settings.": "飞书登录尚未配置，请先使用访问令牌登录并在左下角「设置」中填写飞书应用 App ID 与 App Secret。"
+        "Feishu login is not configured yet. Sign in with your access token and configure Feishu App ID & App Secret in Settings.": "飞书登录尚未配置，请先使用访问令牌登录并在左下角「设置」中填写飞书应用 App ID 与 App Secret。",
+        "Registration is invite-only. Please open an invite link or enter an invite code.": "当前为邀请制，暂不支持自主注册，请通过邀请链接访问或填写邀请码。",
+        "Invite code is invalid, expired, or has reached its usage limit.": "邀请码无效、已过期或已达到使用上限，请联系管理员重新获取。",
+        "Invite code (required for new accounts)": "邀请码（新用户注册必填，已有账号可直接登录）",
+        "Paste invite code or invite link": "粘贴邀请码或邀请链接",
+        "Invite link detected. Sign in with Feishu to continue.": "已识别邀请链接，点击下方飞书登录即可注册使用。"
       };
       let language = navigator.language.startsWith("zh") ? "zh-CN" : "en";
       try {
@@ -1094,6 +1148,16 @@ function renderLoginPage(input: {
       const tokenInput = document.getElementById("token");
       const tokenVisibility = document.getElementById("token-visibility");
       const tokenDisclosure = document.querySelector(".token-fallback");
+      const inviteInput = document.getElementById("invite-code");
+      const feishuLoginButton = document.querySelector("[data-testid='feishu-login-button']");
+      const feishuBaseHref = ${JSON.stringify(feishuStartBase)};
+      const syncFeishuHref = () => {
+        if (!feishuLoginButton || !inviteInput) return;
+        const val = inviteInput.value.trim();
+        feishuLoginButton.href = val ? feishuBaseHref + "&invite=" + encodeURIComponent(val) : feishuBaseHref;
+      };
+      inviteInput?.addEventListener("input", syncFeishuHref);
+      syncFeishuHref();
       document.getElementById("server-url").textContent = window.location.origin;
       tokenVisibility.addEventListener("click", () => {
         const show = tokenInput.type === "password";
@@ -1113,6 +1177,7 @@ function renderLoginPage(input: {
         });
         document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = translate(el.dataset.i18n); });
         tokenInput.placeholder = translate("Enter your access token");
+        if (inviteInput) inviteInput.placeholder = translate("Paste invite code or invite link");
         tokenVisibility.setAttribute("aria-label", translate("Show access token"));
         if (error.dataset.errorKey) error.textContent = translate(error.dataset.errorKey);
       }
@@ -1172,6 +1237,10 @@ function loginOAuthErrorMessage(errorCode: string | null): string | null {
       return "Feishu login is not configured yet. Sign in with your access token and configure Feishu App ID & App Secret in Settings.";
     case "account_inactive":
       return "Account is disabled or deleted. Contact an administrator.";
+    case "invite_required":
+      return "Registration is invite-only. Please open an invite link or enter an invite code.";
+    case "invite_invalid":
+      return "Invite code is invalid, expired, or has reached its usage limit.";
     default:
       return null;
   }
