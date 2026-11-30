@@ -111,7 +111,7 @@ export function memoryInjection(db: DrizzleDB, invocation: MemoryInvocation, mes
 
 function lineageLines(entries: readonly LineageRecallEntry[]): string[] {
   return entries.map(entry => {
-    const label = entry.depth === 0 ? `我的传承: ${entry.lineageName}` : `传承: ${entry.lineageName}`;
+    const label = entry.depth === 0 ? `我的共享: ${entry.lineageName}` : `共享: ${entry.lineageName}`;
     return `- [${entry.memory.id}] (${entry.memory.type} · ${label}) ${entry.memory.title}: ${entry.memory.description} (updated ${new Date(entry.memory.updatedAt).toISOString().slice(0, 10)})`;
   });
 }

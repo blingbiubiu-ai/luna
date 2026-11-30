@@ -63,8 +63,8 @@ export function buildShadowOnboardingInstruction(input: {
   if (lineageName) {
     lines.push(
       "",
-      `2. **检索传承初始化流程（「${lineageName}」）**：`,
-      "   - 先调用 `luna memory search --type procedure` 浏览已接收传承中的流程条目（标题与描述）；",
+      `2. **检索共享记忆中的初始化流程（「${lineageName}」）**：`,
+      "   - 先调用 `luna memory search --type procedure` 浏览已订阅共享记忆中的流程条目（标题与描述）；",
       "   - 如果其中包含「启动引导 / 入职初始化 / 环境搭建」类流程，用 `luna memory get <id>` 读取正文，先自行探测可检查的环境项，再将需要 Owner 配合的步骤分点发出，逐项引导完成。",
     );
   }

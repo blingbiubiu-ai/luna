@@ -39,7 +39,7 @@ export function PlatformShell({ pathname }: { readonly pathname: string }) {
   const inviteMatch = /^\/invite\/([^/]+)$/.exec(path);
   let title = "Agents";
   let page: ReactNode = <AgentsLanding />;
-  if (inviteMatch) { title = "接收传承记忆"; page = <LineageInvitePage token={decodeURIComponent(inviteMatch[1]!)} />; }
+  if (inviteMatch) { title = "订阅共享记忆"; page = <LineageInvitePage token={decodeURIComponent(inviteMatch[1]!)} />; }
   else if (path === "/account/models") { title = "模型配置"; page = <AccountModelsPage />; }
   else if (path === "/account/plugins") { title = "插件"; page = <AccountPluginsPage />; }
   else if (path === "/account/workers") { title = "Workers"; page = <AccountWorkersPage />; }

@@ -214,7 +214,7 @@ export function PlatformAccountsList({
                   )}
                   {account.canPublishLineage && (
                     <span className="inline-flex items-center rounded-full bg-secondary px-2 py-0.5 text-xs font-medium text-secondary-foreground">
-                      可开启传承
+                      可发布共享
                     </span>
                   )}
                   {isSelf && (
@@ -241,7 +241,7 @@ export function PlatformAccountsList({
                   data-testid={`toggle-lineage-publish-${account.id}`}
                   onClick={() => onToggleLineagePublish(account.id, !account.canPublishLineage)}
                 >
-                  {account.canPublishLineage ? "关闭传承权限" : "允许开启传承"}
+                  {account.canPublishLineage ? "关闭共享权限" : "允许发布共享"}
                 </Button>
               )}
               {account.isSuperAdmin ? (

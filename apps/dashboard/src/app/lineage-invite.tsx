@@ -17,7 +17,7 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
   const [selectedAgentId, setSelectedAgentId] = useState("");
 
   if (preview.isPending) {
-    return <div className="p-8 text-sm text-muted-foreground">正在校验传承邀请…</div>;
+    return <div className="p-8 text-sm text-muted-foreground">正在校验共享邀请…</div>;
   }
 
   if (preview.isError || !preview.data?.invite) {
@@ -25,7 +25,7 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
       <div className="mx-auto max-w-lg p-8">
         <div className="space-y-2 rounded-2xl border border-destructive/30 bg-card p-6">
           <h1 className="text-base font-semibold">邀请链接无效或已过期</h1>
-          <p className="text-xs text-muted-foreground">请联系传承方重新生成有效的邀请链接。</p>
+          <p className="text-xs text-muted-foreground">请联系共享维护方重新生成有效的邀请链接。</p>
         </div>
       </div>
     );
@@ -57,7 +57,7 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
         <div className="space-y-2">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Sparkles className="size-4 text-primary" />
-            <span>传承记忆邀请</span>
+            <span>共享记忆邀请</span>
             {invite.requireApproval && <Badge variant="outline">需审批加入</Badge>}
           </div>
           <h1 className="text-xl font-semibold">{invite.lineage.name}</h1>
@@ -65,7 +65,7 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
           <div className="flex flex-wrap gap-3 pt-1 text-xs text-muted-foreground">
             <span>来源 Agent：{invite.lineage.sourceAgentName}</span>
             <span>·</span>
-            <span>传承条目：{invite.lineage.memoryCount} 条</span>
+            <span>共享条目：{invite.lineage.memoryCount} 条</span>
             <span>·</span>
             <span>成员 Agent：{invite.lineage.memberCount} 个</span>
           </div>
@@ -84,7 +84,7 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
             variant={mode === "create_agent" ? "default" : "outline"}
             onClick={() => setMode("create_agent")}
           >
-            创建新 Agent 并接收传承
+            创建新 Agent 并订阅共享
           </Button>
           {userAgents.length > 0 && (
             <Button
@@ -122,7 +122,7 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
         )}
 
         {accept.isError && (
-          <p className="text-xs text-destructive">{accept.error instanceof Error ? accept.error.message : "接收传承失败"}</p>
+          <p className="text-xs text-destructive">{accept.error instanceof Error ? accept.error.message : "订阅共享失败"}</p>
         )}
 
         <Button
@@ -131,7 +131,7 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
           disabled={accept.isPending || (mode === "attach_agent" && !resolvedAgentId)}
           onClick={handleAccept}
         >
-          {accept.isPending ? "正在接入传承…" : "接收传承"}
+          {accept.isPending ? "正在接入共享…" : "订阅共享"}
         </Button>
       </div>
     </main>

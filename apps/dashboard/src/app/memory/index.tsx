@@ -362,7 +362,7 @@ function MemoryWorkspace({ agentId, agentName, defaultShadowId }: { agentId: str
                 surface === "inherited" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <span>已接收传承</span>
+              <span>已订阅共享</span>
             </button>
             {canPublishLineage && (
               <button
@@ -374,7 +374,7 @@ function MemoryWorkspace({ agentId, agentName, defaultShadowId }: { agentId: str
                   surface === "lineage" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <span>我的传承</span>
+                <span>我共享的</span>
               </button>
             )}
           </div>
@@ -409,7 +409,7 @@ function MemoryWorkspace({ agentId, agentName, defaultShadowId }: { agentId: str
             </div>
           ) : (
             <div className="hidden text-xs text-muted-foreground sm:block">
-              独立隔离传承池 · 按需 FTS5 召回 · 支持本地覆写、向上查找记忆与双审反哺
+              独立隔离共享池 · 按需 FTS5 召回 · 支持本地覆写、向上查找记忆与双审反哺
             </div>
           )}
         </div>

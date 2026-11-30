@@ -174,7 +174,7 @@ export function AgentOnboardingView({
                 <div className="flex min-w-0 items-center gap-3.5">
                   <Sparkles className="size-4 shrink-0 text-[#5b8a72] dark:text-[#7fb096]" />
                   <div className="min-w-0 text-xs">
-                    <span className="font-medium text-foreground">已接收传承「{lineage.name}」</span>
+                    <span className="font-medium text-foreground">已订阅共享记忆「{lineage.name}」</span>
                     <span className="ml-2 text-muted-foreground">已挂载 {memoryCount} 条经验，初始化与日常对话自动按需召回</span>
                   </div>
                 </div>
@@ -185,7 +185,7 @@ export function AgentOnboardingView({
                   className="h-7 shrink-0 px-2.5 text-xs"
                   onClick={() => appHistory.push(`${base}/memory`)}
                 >
-                  查看传承
+                  查看共享
                 </Button>
               </div>
             )}
