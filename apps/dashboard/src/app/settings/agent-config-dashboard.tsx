@@ -157,10 +157,11 @@ function ConfigView({
     try { await action(); } catch (cause) { setError(cause instanceof Error ? cause.message : "操作失败，请重试。"); } finally { setBusy(null); }
   }
 
-  async function testRevision(profileId: string, revisionId: string) {
+  async function testRevision(profileId: string, revisionId: string, autoActivate = false) {
     if (testingRef.current) return;
     testingRef.current = true;
     setBusy(`test-${profileId}`);
+    setError("");
     setTestResults(previous => {
       const next = { ...previous };
       delete next[revisionId];
@@ -169,6 +170,13 @@ function ConfigView({
     try {
       await onTest(revisionId);
       setTestResults(previous => ({ ...previous, [revisionId]: { success: true, message: "Connection succeeded" } }));
+      if (autoActivate) {
+        try {
+          await onActivate(revisionId);
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : "操作失败，请重试。");
+        }
+      }
     } catch (cause) {
       setTestResults(previous => ({ ...previous, [revisionId]: { success: false, message: cause instanceof Error ? cause.message : "Connection failed" } }));
     } finally {
@@ -178,7 +186,7 @@ function ConfigView({
   }
 
   function testConnection(profile: DashboardAgentProfile) {
-    return testRevision(profile.id, profile.latestRevision.id);
+    return testRevision(profile.id, profile.latestRevision.id, !active);
   }
 
   return (
@@ -499,7 +507,7 @@ function ConfigView({
               onCancel={() => setOpen(false)}
               onSaved={target => {
                 setSection("saved");
-                if (target) void testRevision(target.profileId, target.revisionId);
+                if (target) void testRevision(target.profileId, target.revisionId, !active);
               }}
               onSavingChange={setSaving}
             />
