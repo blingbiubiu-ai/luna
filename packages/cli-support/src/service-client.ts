@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import type { CliResult, Env, UnifiedServiceRequest } from "./types";
-import { readCredentials, resolveAccessToken, resolveTurnLunaEnv } from "./env";
+import { isInactiveTurnEnv, readCredentials, resolveAccessToken, resolveTurnLunaEnv } from "./env";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isPlainRecord, readIdentityOption } from "./options";
 import {
@@ -15,6 +15,14 @@ import { artifactRef, parseArtifactRef } from "@luna/service-client/artifact-ref
 import { inferMimeType } from "@luna/service-client/mime";
 
 export async function callUnifiedService(env: Env, request: UnifiedServiceRequest): Promise<CliResult> {
+  if (isInactiveTurnEnv(env)) {
+    return {
+      status: "error",
+      code: "inactive_pty_turn",
+      message:
+        "No active Luna turn credentials (LUNA_TURN_ENV_FILE is absent). This PTY session is currently idle or paused; resume or send a message from Luna to start a new turn before running luna commands.",
+    };
+  }
   let headers: Headers;
   try {
     headers = unifiedServiceHeaders(env);

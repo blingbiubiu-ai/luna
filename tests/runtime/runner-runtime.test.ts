@@ -25,12 +25,29 @@ test("the runtime installs once per version, readable by the container, with cur
  expect(statSync(join(first.root,first.version,"luna-client.js")).mode&0o777).toBe(0o644);
  expect(statSync(join(first.root,"current/bin/luna")).mode&0o777).toBe(0o755);
  expect(readFileSync(join(first.root,"current/bin/luna"),"utf8")).toContain("../luna-client.js");
+ expect(readFileSync(join(first.root,"current/bin/luna"),"utf8")).toContain("127.0.0.1 localhost ::1 host.docker.internal");
  expect(installRunnerRuntime(home,files("one"))).toEqual(first);
  const second=installRunnerRuntime(home,files("two"));
  expect(second.version).not.toBe(first.version);
  expect(readFileSync(join(second.root,"current/executor.js"),"utf8")).toBe("executor two");
- // A running Executor may still use the earlier version.
- expect(existsSync(join(second.root,first.version))).toBe(true);
+  // A running Executor may still use the earlier version.
+  expect(existsSync(join(second.root,first.version))).toBe(true);
+});
+
+test("bin/luna shim appends loopback and host.docker.internal to NO_PROXY before exec bun",()=>{
+ const installed=installRunnerRuntime(home,{
+  ...files("proxy"),
+  "luna-client.js":'console.log(JSON.stringify({NO_PROXY:process.env.NO_PROXY,no_proxy:process.env.no_proxy}));',
+ });
+ const proc=Bun.spawnSync([join(installed.root,"current/bin/luna")],{
+  env:{PATH:process.env.PATH,HTTP_PROXY:"http://proxy.example:8118",NO_PROXY:"127.0.0.0/8,localhost",no_proxy:"127.0.0.0/8,localhost"},
+ });
+ expect(proc.exitCode).toBe(0);
+ const out=JSON.parse(proc.stdout.toString().trim()) as {NO_PROXY:string;no_proxy:string};
+ for(const host of ["127.0.0.0/8","localhost","127.0.0.1","::1","host.docker.internal"]){
+  expect(out.NO_PROXY.split(",")).toContain(host);
+  expect(out.no_proxy.split(",")).toContain(host);
+ }
 });
 
 test("old versions beyond the three newest are removed, along with abandoned staging",()=>{

@@ -83,3 +83,19 @@ export function resolveAccessToken(env: Env): string | undefined {
   const effective = resolveTurnLunaEnv(env);
   return readIdentityOption(effective.LUNA_ACCESS_TOKEN) ?? readIdentityOption(readCredentials(effective)?.accessToken);
 }
+
+/**
+ * True when running inside a warm PTY whose per-turn credentials file has been cleared
+ * (i.e. the turn ended, paused, or was cancelled) and no explicit token or local login
+ * overrides it.
+ */
+export function isInactiveTurnEnv(env: Env): boolean {
+  const path = env.LUNA_TURN_ENV_FILE?.trim();
+  if (!path || existsSync(path)) {
+    return false;
+  }
+  return (
+    readIdentityOption(env.LUNA_ACCESS_TOKEN) === undefined &&
+    readCredentials(env) === undefined
+  );
+}

@@ -7,8 +7,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { contentHash, openExecutionDatabase } from "@luna/execution-store";
 import { ExecutionClient, TokenAuthority, closeExecutionServer, executionServer, json, readJson, requirePeer } from "@luna/execution-transport";
 import type { Assignment, ExecutorEvent, JobRequest, ProviderOutput } from "@luna/runner-protocol";
-import { resolveAccessToken, resolveTurnLunaEnv } from "@luna/cli-support/env";
-import { unifiedServiceHeaders } from "@luna/cli-support/service-client";
+import { isInactiveTurnEnv, resolveAccessToken, resolveTurnLunaEnv } from "@luna/cli-support/env";
+import { callUnifiedService, unifiedServiceHeaders } from "@luna/cli-support/service-client";
 import { createExecutor } from "@luna/executor/executor/server";
 import {
   ClaudeTranscriptTurnBridge,
@@ -92,6 +92,29 @@ describe("LUNA_TURN_ENV_FILE dynamic credential overlay", () => {
     const linkPath = join(root, "link-env.json");
     symlinkSync(realTarget, linkPath);
     expect(resolveTurnLunaEnv({ LUNA_TURN_ENV_FILE: linkPath }).LUNA_ACCESS_TOKEN).toBeUndefined();
+  });
+
+  test("callUnifiedService returns inactive_pty_turn when LUNA_TURN_ENV_FILE is missing without fallback credentials", async () => {
+    const root = makeTempDir("luna-inactive-turn-");
+    const missingTurnFile = join(root, "turn-env.json");
+    const idleEnv = {
+      HOME: root,
+      LUNA_HOME: join(root, ".luna"),
+      LUNA_TURN_ENV_FILE: missingTurnFile,
+    };
+
+    expect(isInactiveTurnEnv(idleEnv)).toBe(true);
+    expect(isInactiveTurnEnv({ ...idleEnv, LUNA_ACCESS_TOKEN: "explicit-token" })).toBe(false);
+    expect(isInactiveTurnEnv({ HOME: root, LUNA_HOME: join(root, ".luna") })).toBe(false);
+
+    const res = await callUnifiedService(idleEnv, {
+      method: "POST",
+      path: "/api/runner/task-reports",
+      body: { content: "final report" },
+    });
+    expect(res.status).toBe("error");
+    expect(res.code).toBe("inactive_pty_turn");
+    expect(res.message).toContain("LUNA_TURN_ENV_FILE");
   });
 });
 

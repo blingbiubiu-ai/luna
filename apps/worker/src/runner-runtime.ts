@@ -7,7 +7,20 @@ import { contentHash } from "@luna/execution-store";
 export const RUNNER_RUNTIME_MOUNT = "/opt/luna-runtime";
 /** Versions kept besides the current one: an Executor started from one keeps using its directory. */
 const KEPT_VERSIONS = 3;
-const LUNA_RUNTIME_BIN_SHIM = `#!/usr/bin/env bash\nexec bun "$(dirname "$0")/../luna-client.js" "$@"\n`;
+const LUNA_RUNTIME_BIN_SHIM = [
+  "#!/usr/bin/env bash",
+  '_luna_np="${NO_PROXY:-${no_proxy:-}}"',
+  "for _h in 127.0.0.1 localhost ::1 host.docker.internal; do",
+  '  case ",$_luna_np," in',
+  '    *",$_h,"*) ;;',
+  '    *) _luna_np="${_luna_np:+$_luna_np,}$_h" ;;',
+  "  esac",
+  "done",
+  'export NO_PROXY="$_luna_np" no_proxy="$_luna_np"',
+  "unset _luna_np _h",
+  'exec bun "$(dirname "$0")/../luna-client.js" "$@"',
+  "",
+].join("\n");
 
 export interface RunnerRuntime { root: string; version: string; }
 
