@@ -148,6 +148,13 @@
       "when": 1796860800000,
       "tag": "0021_simplify_lineage_onboarding_markdown",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796947200000,
+      "tag": "0022_lineage_invite_token",
+      "breakpoints": true
     }
   ]
 }

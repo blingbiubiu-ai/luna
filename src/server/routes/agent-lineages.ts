@@ -244,6 +244,10 @@ export function createAgentLineageRoutes(db: DrizzleDB) {
     })
     .delete("/:agentId/lineage/invites/:inviteId", c => {
       const accountId = requireAccount(c);
+      if (c.req.query("permanent") === "true") {
+        store.deleteInvite(accountId, c.req.param("agentId"), c.req.param("inviteId"));
+        return c.json({deleted: true, inviteId: c.req.param("inviteId")});
+      }
       const invite = store.revokeInvite(accountId, c.req.param("agentId"), c.req.param("inviteId"));
       return c.json({invite});
     })

@@ -362,7 +362,7 @@ function MemoryWorkspace({ agentId, agentName, defaultShadowId }: { agentId: str
                 surface === "inherited" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <span>已订阅共享</span>
+              <span>共享记忆</span>
             </button>
             {canPublishLineage && (
               <button

@@ -87,6 +87,7 @@ export interface DashboardLineageMemory {
 export interface DashboardLineageInvite {
   id: string;
   lineageId: string;
+  token?: string | null;
   label: string;
   requireApproval: boolean;
   maxUses: number | null;
@@ -247,6 +248,12 @@ export function useAgentLineage(agentId: string) {
     onSuccess: invalidate,
   });
 
+  const deleteInvite = useMutation({
+    mutationFn: (inviteId: string) =>
+      apiFetch<{ deleted: boolean; inviteId: string }>(`${base}/invites/${encodeURIComponent(inviteId)}?permanent=true`, { method: "DELETE" }),
+    onSuccess: invalidate,
+  });
+
   const members = useQuery({
     queryKey: ["agent-lineage", agentId, "members"],
     enabled: Boolean(overview.data?.lineage),
@@ -296,6 +303,7 @@ export function useAgentLineage(agentId: string) {
     invites,
     createInvite,
     revokeInvite,
+    deleteInvite,
     members,
     approveMember,
     removeMember,

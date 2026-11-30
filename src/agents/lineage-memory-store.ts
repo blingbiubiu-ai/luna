@@ -286,6 +286,7 @@ export class LineageMemoryStore {
       id: `inv_${randomUUID()}`,
       lineageId: lineage.id,
       tokenHash: hashToken(rawToken),
+      token: rawToken,
       label: input.label?.trim() ?? "",
       requireApproval: input.requireApproval ?? false,
       maxUses: input.maxUses ?? null,
@@ -313,6 +314,18 @@ export class LineageMemoryStore {
     if (!invite) throw new AgentError("invite_not_found", 404);
     this.db.update(lineageInvites).set({status: "revoked"}).where(eq(lineageInvites.id, inviteId)).run();
     return {...invite, status: "revoked"};
+  }
+
+  deleteInvite(actorAccountId: string, sourceAgentId: string, inviteId: string): void {
+    const lineage = this.requireByAgent(sourceAgentId);
+    this.requireManager(actorAccountId, lineage.id, "admin");
+    const invite = this.db.select().from(lineageInvites)
+      .where(and(eq(lineageInvites.id, inviteId), eq(lineageInvites.lineageId, lineage.id))).get();
+    if (!invite) throw new AgentError("invite_not_found", 404);
+    this.db.transaction(tx => {
+      tx.update(lineageSubscriptions).set({inviteId: null}).where(eq(lineageSubscriptions.inviteId, inviteId)).run();
+      tx.delete(lineageInvites).where(eq(lineageInvites.id, inviteId)).run();
+    });
   }
 
   private resolveUsableInvite(rawToken: string, now = Date.now()): {invite: LineageInviteRecord; lineage: LineageRecord} {

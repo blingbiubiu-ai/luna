@@ -24,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
 import { Textarea } from "@/components/ui/textarea";
 import { appHistory } from "@/lib/app-history";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import {
   useAgentLineage,
   useAgentSubscription,
@@ -682,7 +683,7 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
   const [inviteLabel, setInviteLabel] = useState("");
   const [inviteRequireApproval, setInviteRequireApproval] = useState(false);
   const [latestInviteUrl, setLatestInviteUrl] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
 
   const memoriesQuery = lin.memories(query, typeFilter);
@@ -887,10 +888,12 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
     );
   };
 
-  const copyUrl = async (url: string) => {
-    await navigator.clipboard?.writeText(url);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+  const copyUrl = async (url: string, key = "latest") => {
+    const ok = await copyTextToClipboard(url);
+    if (ok) {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(prev => (prev === key ? null : prev)), 1800);
+    }
   };
 
   return (
@@ -1290,28 +1293,65 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
                 {latestInviteUrl && (
                   <div className="flex items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 p-3 text-xs">
                     <code className="flex-1 truncate">{latestInviteUrl}</code>
-                    <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" onClick={() => void copyUrl(latestInviteUrl)}>
-                      {copied ? <Check className="mr-1 size-3" /> : <Copy className="mr-1 size-3" />}
-                      {copied ? "已复制" : "复制"}
+                    <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" onClick={() => void copyUrl(latestInviteUrl, "latest")}>
+                      {copiedKey === "latest" ? <Check className="mr-1 size-3" /> : <Copy className="mr-1 size-3" />}
+                      {copiedKey === "latest" ? "已复制" : "复制"}
                     </Button>
                   </div>
                 )}
                 {(lin.invites.data?.invites ?? []).length > 0 && (
                   <div className="space-y-1.5 border-t border-border pt-3">
                     {(lin.invites.data?.invites ?? []).map(inv => (
-                      <div key={inv.id} className="flex items-center justify-between rounded-xl border border-border px-3.5 py-2.5 text-xs">
-                        <div className="flex items-center gap-2">
-                          <span className="font-medium">{inv.label || "未命名邀请"}</span>
-                          <Badge variant={inv.status === "active" ? "secondary" : "outline"} className="text-[10px]">
+                      <div key={inv.id} className="flex items-center justify-between gap-2 rounded-xl border border-border px-3.5 py-2.5 text-xs">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="truncate font-medium">{inv.label || "未命名邀请"}</span>
+                          <Badge variant={inv.status === "active" ? "secondary" : "outline"} className="shrink-0 text-[10px]">
                             {inv.status === "active" ? "有效" : "已吊销"}
                           </Badge>
-                          <span className="text-muted-foreground">已使用 {inv.usedCount}{inv.maxUses ? ` / ${inv.maxUses}` : ""} 次</span>
+                          <span className="shrink-0 text-muted-foreground">已使用 {inv.usedCount}{inv.maxUses ? ` / ${inv.maxUses}` : ""} 次</span>
                         </div>
-                        {inv.status === "active" && (
-                          <Button size="sm" variant="ghost" className="h-7 text-xs text-destructive" onClick={() => lin.revokeInvite.mutate(inv.id)}>
-                            吊销
+                        <div className="flex shrink-0 items-center gap-1">
+                          {inv.status === "active" && inv.token && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2.5 text-xs"
+                              onClick={() => void copyUrl(`${window.location.origin}/invite/${inv.token}`, inv.id)}
+                            >
+                              {copiedKey === inv.id ? <Check className="mr-1 size-3" /> : <Copy className="mr-1 size-3" />}
+                              {copiedKey === inv.id ? "已复制" : "复制链接"}
+                            </Button>
+                          )}
+                          {inv.status === "active" && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 text-xs text-muted-foreground hover:text-destructive"
+                              disabled={lin.revokeInvite.isPending}
+                              onClick={() => lin.revokeInvite.mutate(inv.id)}
+                            >
+                              吊销
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
+                            disabled={lin.deleteInvite.isPending}
+                            onClick={() => {
+                              if (inv.status === "active" && !window.confirm("确定删除这条生效中的邀请链接吗？删除后该链接将立即失效，已订阅成员不受影响。")) {
+                                return;
+                              }
+                              if (inv.token && latestInviteUrl?.endsWith(`/invite/${inv.token}`)) {
+                                setLatestInviteUrl(null);
+                              }
+                              lin.deleteInvite.mutate(inv.id);
+                            }}
+                          >
+                            <Trash2 className="mr-1 size-3" />
+                            删除
                           </Button>
-                        )}
+                        </div>
                       </div>
                     ))}
                   </div>

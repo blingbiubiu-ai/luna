@@ -94,6 +94,7 @@ export const lineageInvites = sqliteTable("lineage_invites", {
   id: text("id").primaryKey(),
   lineageId: text("lineage_id").notNull().references(() => agentLineages.id),
   tokenHash: text("token_hash").notNull().unique(),
+  token: text("token"),
   label: text("label").notNull().default(""),
   requireApproval: integer("require_approval", {mode: "boolean"}).notNull().default(false),
   maxUses: integer("max_uses"),
