@@ -17,10 +17,10 @@ Use real IDs, never examples:
   to wake target Main (`peer_message`, including post-settlement updates; pass
   `--task-id <id>` when pinging an auxiliary chat so replies route back here).
 - **`luna ask` (tracked response)**: `--options` sends button cards; omit for
-  multi-turn Q&A (2h default `--expires-in`). Owner permissions, approvals, and
-  scope/merge/risk sign-offs **always** use `--to owner` (private DM, never posted
-  in a group). Group cards targeting one person must pass `--actor owner|user:<id>`
-  to lock button clicks. Pass only facts and goal, never `<soul>`/`<memory>`.
+  multi-turn Q&A (2h default `--expires-in`). Permissions, approvals, and
+  merge/release/risk sign-offs use `--to owner` (private DM); Task requirement/
+  design clarifications stay in `current` (group cards for one person pass
+  `--actor owner|user:<id>`). Pass only facts and goal, never `<soul>`/`<memory>`.
 - **Topic Task launch**: `luna sessions create-thread --title '…'`, opening `luna say`,
   and `luna tasks create` (`"sessionId":"<targetSessionId>"`) in the same turn.
 

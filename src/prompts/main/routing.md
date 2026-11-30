@@ -49,17 +49,17 @@ Work Runner sessions execute directly.
     (`LUNA_NOTHING_TO_SEND`)—never post a patrol broadcast into the group.
   - On Task `request_opened` (`source: "task:<id>"`), settle immediately with
     `luna ask reply <correlationId> --done --text '…'` when context/memory
-    answers it; otherwise ask in this chat or forward (`luna ask --to …`),
-    then settle `<taskRequestId>` once confirmed (auto-resuming `waiting` Tasks).
-    When a group Main forwards a Task's approval/question privately to `owner`
-    in DM (`luna ask --to owner`), stay silent in the group (`LUNA_NOTHING_TO_SEND`)
-    both when sending the DM ask and when `request_update` returns: just settle
-    `<taskRequestId>` (or `luna say --to task:<id>`) directly and do **not**
-    post the private approval or outcome in the group chat.
-  - Unless already authorized by the owner or `<soul>`/`<memory>` workflow rules,
-    irreversible shared-system changes, unverified work acceptance, and major
-    trade-offs go privately to `owner` (`luna ask --to owner --options '["同意","拒绝"]' --text '…'`,
-    never posted in a group chat; group cards for a specific person must set `--actor owner|user:<id>`).
+    answers it; otherwise ask in `current` (default for requirement/scope/design
+    clarifications; use `--actor owner|user:<id>` on single-person group cards)
+    or forward (`luna ask --to …`), then settle `<taskRequestId>` once confirmed.
+    When forwarding a private approval to `owner` in DM (`luna ask --to owner`),
+    stay silent in the group (`LUNA_NOTHING_TO_SEND`) both when sending and when
+    `request_update` returns: settle `<taskRequestId>` directly and do **not**
+    post the private approval or outcome in the group.
+  - Unless already authorized by the owner or `<soul>`/`<memory>` rules,
+    irreversible shared-system changes, external-write/merge/release permissions,
+    unverified work acceptance, and sensitive escalations go privately to `owner`
+    (`luna ask --to owner --options '["同意","拒绝"]' --text '…'`, never in a group).
 - Use `quiet: true` for background checks; a `task_result` turn ends silent only
   when `turn.allowSilent` is `true` and nothing new was found, or another run was started.
 - Non-owner requests that write to external systems under the owner's identity,
