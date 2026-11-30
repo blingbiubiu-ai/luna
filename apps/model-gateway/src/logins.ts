@@ -1,8 +1,8 @@
 import {z} from "zod";
 import {ExecutionError,contentHash} from "@luna/execution-store";
-import {Id,type ModelAccountSummary} from "@luna/runner-protocol";
+import {AccountId,Id,type ModelAccountSummary} from "@luna/runner-protocol";
 
-const startInput=z.object({ownerId:Id,pluginId:Id,providerId:Id,releaseSha256:z.string().regex(/^[a-f0-9]{64}$/),flowId:Id,expectedRevision:Id.nullable(),callbackUrl:z.url()}).strict();
+const startInput=z.object({ownerId:AccountId,pluginId:Id,providerId:Id,releaseSha256:z.string().regex(/^[a-f0-9]{64}$/),flowId:Id,expectedRevision:Id.nullable(),callbackUrl:z.url()}).strict();
 type Input=z.infer<typeof startInput>;
 interface Flow {input:Input;id:string;authorizationUrl:string;expiresAt:number;account?:ModelAccountSummary;busy?:Promise<ModelAccountSummary|null>;failed?:boolean}
 export class WorkerModelLogins {

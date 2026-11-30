@@ -1,6 +1,6 @@
 import {afterEach,expect,test} from "bun:test";
 import {Database} from "bun:sqlite";
-import {mkdtempSync,rmSync,statSync,symlinkSync} from "node:fs";
+import {existsSync,mkdtempSync,rmSync,statSync,symlinkSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createHash} from "node:crypto";
@@ -145,4 +145,31 @@ test("gateway login owns flow scope, imports exactly once and never returns the 
  await logins.callback("flow","alice",{});const [a,b]=await Promise.all([logins.poll("flow","alice"),logins.poll("flow","alice")]);
  expect(a).toEqual({state:"ready",account:summary});expect(b).toEqual(a);expect(JSON.stringify(a)).not.toContain("private-token");expect(saves).toBe(1);expect(cancelled).toBe(true);
  await expect(logins.start({...input,ownerId:"bob"})).rejects.toThrow("model_login_conflict");
+});
+
+test("provider-prefixed account IDs (e.g. feishu:on_...) work across admin routes, logins, grants and owner home paths",async()=>{
+ const {manager,home}=harness();const token="t".repeat(43);const admin=adminHandler(manager,token);
+ const release=fixtureModelRelease();const file=release.files.find(f=>f.path==="worker.js")!;
+ const code=Buffer.from(file.content,"base64").toString().replace("export default ()=>({",`export default ()=>({login:{async start(){return {id:"p-flow",authorizationUrl:"https://sso.example/authorize"};},async callback(){return {accepted:true};},async poll(){return {state:"ready",credential:{token:"fixture-secret"}};},async cancel(){return {cancelled:true};}},`);
+ file.content=Buffer.from(code).toString("base64");const sums=JSON.parse(release.checksums);sums.files.find((f:any)=>f.path==="worker.js").sha256=createHash("sha256").update(code).digest("hex");release.checksums=canonicalJson(sums);release.releaseSha256=createHash("sha256").update(release.checksums).digest("hex");
+ const ownerId="feishu:on_9f1cf61f4682ec2137a1ed84f40fe8bd";
+ const post=(path:string,body:unknown)=>admin(new Request(`http://127.0.0.1${path}`,{method:"POST",headers:{authorization:`Bearer ${token}`,"content-type":"application/json"},body:JSON.stringify(body)}));
+ expect((await post("/v1/install",release)).status).toBe(200);
+ const before=await post("/v1/account",{ownerId,pluginId:release.pluginId,providerId:release.providerId});
+ expect(before.status).toBe(200);expect(await before.json()).toBeNull();
+ const started=await post("/v1/login/start",{ownerId,pluginId:release.pluginId,providerId:release.providerId,releaseSha256:release.releaseSha256,flowId:"flow-feishu",expectedRevision:null,callbackUrl:"http://127.0.0.1:51121/authorize"});
+ expect(started.status).toBe(200);
+ expect((await post("/v1/login/callback",{ownerId,flowId:"flow-feishu",params:{code:"ok"}})).status).toBe(200);
+ const polled=await post("/v1/login/poll",{ownerId,flowId:"flow-feishu"});
+ expect(polled.status).toBe(200);const {account:summary}=await polled.json() as any;expect(summary.ownerId).toBe(ownerId);
+ const after=await post("/v1/account",{ownerId,pluginId:release.pluginId,providerId:release.providerId});
+ expect(after.status).toBe(200);expect((await after.json() as any).ownerId).toBe(ownerId);
+ const reference:ModelProviderReference={kind:"gateway-plugin",pluginId:release.pluginId,providerId:release.providerId,accountId:summary.accountId,credentialRevision:summary.credentialRevision,releaseSha256:release.releaseSha256};
+ const granted=await post("/v1/grants",{grantId:"job-feishu",ownerId,reference,model:"fixture-model",sessionId:"agent:ctx",expiresAt:Date.now()+60_000});
+ expect(granted.status).toBe(200);const {apiKey}=await granted.json() as {apiKey:string};
+ const reply=await manager.fetch(request(apiKey,{model:"fixture-model",input:"hi"}));
+ expect(reply.status).toBe(200);expect(await reply.text()).toContain("LUNA_AGENT_PROFILE_OK");
+ expect(existsSync(join(home,"owners",encodeURIComponent(ownerId),release.pluginId))).toBe(true);
+ expect((await post("/v1/account",{ownerId:"../escape",pluginId:release.pluginId,providerId:release.providerId})).status).toBe(400);
+ expect((await post("/v1/account",{ownerId:"a/b",pluginId:release.pluginId,providerId:release.providerId})).status).toBe(400);
 });

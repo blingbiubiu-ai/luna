@@ -1,11 +1,11 @@
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { ExecutionError } from "@luna/execution-store";
-import { Id, ModelProviderReference } from "@luna/runner-protocol";
+import { AccountId, Id, ModelProviderReference } from "@luna/runner-protocol";
 import type { ModelGatewayManager } from "./manager";
 
 const MAX_BODY = 24 * 1024 * 1024;
-const ownerPlugin = z.object({ ownerId: Id, pluginId: Id }).strict();
+const ownerPlugin = z.object({ ownerId: AccountId, pluginId: Id }).strict();
 
 function authorized(request: Request, token: string): boolean {
   const value = request.headers.get("authorization") ?? "";
@@ -35,26 +35,26 @@ export function adminHandler(manager: ModelGatewayManager, token: string) {
         case "/v1/login/poll":
         case "/v1/login/callback":
         case "/v1/login/cancel": {
-          const input = z.object({ ownerId: Id, flowId: Id, params: z.record(z.string(), z.string()).optional() }).strict().parse(body);
+          const input = z.object({ ownerId: AccountId, flowId: Id, params: z.record(z.string(), z.string()).optional() }).strict().parse(body);
           if (path.endsWith("/poll")) return Response.json(await manager.logins.poll(input.flowId, input.ownerId));
           if (path.endsWith("/callback")) return Response.json(await manager.logins.callback(input.flowId, input.ownerId, input.params ?? {}));
           await manager.logins.cancel(input.flowId, input.ownerId); return Response.json({ cancelled: true });
         }
         case "/v1/account": {
-          const input = z.object({ ownerId: Id, pluginId: Id, providerId: Id }).strict().parse(body);
+          const input = z.object({ ownerId: AccountId, pluginId: Id, providerId: Id }).strict().parse(body);
           return Response.json(manager.accounts.current(input.ownerId, input.pluginId, input.providerId));
         }
         case "/v1/summary": {
-          const input = z.object({ ownerId: Id, reference: ModelProviderReference }).strict().parse(body);
+          const input = z.object({ ownerId: AccountId, reference: ModelProviderReference }).strict().parse(body);
           manager.accounts.credential(input.ownerId, input.reference);
           return Response.json(manager.accounts.summary(input.reference.credentialRevision));
         }
         case "/v1/check": {
-          const input = z.object({ ownerId: Id, reference: ModelProviderReference, model: z.string().min(1) }).strict().parse(body);
+          const input = z.object({ ownerId: AccountId, reference: ModelProviderReference, model: z.string().min(1) }).strict().parse(body);
           manager.check(input.ownerId, input.reference, input.model); return Response.json({ valid: true });
         }
         case "/v1/refresh": {
-          const input = z.object({ ownerId: Id, reference: ModelProviderReference }).strict().parse(body);
+          const input = z.object({ ownerId: AccountId, reference: ModelProviderReference }).strict().parse(body);
           return Response.json(await manager.refresh(input.ownerId, input.reference));
         }
         case "/v1/disable": {

@@ -2,7 +2,7 @@ import { z } from "zod";
 import {ExecutionScope,ResourceSelection} from "./scope.js";
 
 import { Id } from "./id.js";
-export { Id } from "./id.js";
+export { Id, AccountId } from "./id.js";
 export const Sequence = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const RunnerKind = z.enum(["main", "task"]);
 export const ExecutionDriverKind = z.enum(["stdio", "pty"]);

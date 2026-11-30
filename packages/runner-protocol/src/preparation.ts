@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {Id,RunnerKind} from "./job.js";
+import {AccountId,Id,RunnerKind} from "./job.js";
 import {absoluteRunnerPath} from "./runner-assets.js";
 
 import {AgentScope,ExecutionScope,ResourceSelection} from "./scope.js";
@@ -15,7 +15,7 @@ export const ContextPreparation=z.object({
  /** Who the Shadow is, rendered at the top of Runner instructions. */
  soul:z.object({
   name:z.string().max(256),agent:z.string().max(256),
-  owner:z.object({id:Id,name:z.string().max(256)}).strict(),
+  owner:z.object({id:AccountId,name:z.string().max(256)}).strict(),
   persona:z.array(z.string().max(64*1024)).max(32),
  }).strict().optional(),
 }).strict();

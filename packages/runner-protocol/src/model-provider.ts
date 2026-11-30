@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Id } from "./id.js";
+import { AccountId, Id } from "./id.js";
 
 /**
  * A model served by a plugin through the Luna model gateway. `ownerId` is the Luna account
@@ -18,7 +18,7 @@ export const WorkerModelDescriptor = z.object({
   capabilities: z.object({ tools: z.boolean().optional(), reasoning: z.boolean().optional() }).strict().optional(),
 }).strict();
 export const ModelAccountSummary = z.object({
-  ownerId: Id, pluginId: Id, providerId: Id, accountId: Id, credentialRevision: Id,
+  ownerId: AccountId, pluginId: Id, providerId: Id, accountId: Id, credentialRevision: Id,
   releaseSha256: z.string().regex(/^[a-f0-9]{64}$/), name: z.string().max(512),
   expiresAt: z.number().nullable(), state: z.enum(["ready", "expired", "unavailable"]),
   models: z.array(WorkerModelDescriptor).max(1000),
@@ -34,7 +34,7 @@ export type WorkerModelRelease = z.infer<typeof WorkerModelRelease>;
 
 /** A per-Job key for the gateway's model listener; it names the owner's login and one model. */
 export const ModelGrantRequest = z.object({
-  grantId: Id, ownerId: Id, reference: ModelProviderReference, model: z.string().min(1).max(256),
+  grantId: Id, ownerId: AccountId, reference: ModelProviderReference, model: z.string().min(1).max(256),
   /** Stable across Jobs of one runner context, so adapters can keep upstream multi-turn state. */
   sessionId: z.string().min(1).max(512),
   expiresAt: z.number().int().positive(),

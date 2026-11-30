@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
 import { ExecutionError, type SqlDatabase } from "@luna/execution-store";
-import { Id, ModelGrantRequest, WorkerModelDescriptor, type ModelProviderReference } from "@luna/runner-protocol";
+import { AccountId, Id, ModelGrantRequest, WorkerModelDescriptor, type ModelProviderReference } from "@luna/runner-protocol";
 import { ModelAccountStore } from "./accounts";
 import { installModelRelease } from "./release";
 import { ModelProviderProcess } from "./process";
@@ -10,7 +10,7 @@ import { WorkerModelLogins } from "./logins";
 
 type Grant = ModelGrantRequest;
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-const importSchema = z.object({ ownerId: Id, pluginId: Id, providerId: Id, releaseSha256: z.string().regex(/^[a-f0-9]{64}$/),
+const importSchema = z.object({ ownerId: AccountId, pluginId: Id, providerId: Id, releaseSha256: z.string().regex(/^[a-f0-9]{64}$/),
   requestId: Id, expectedRevision: Id.nullable(), credential: z.unknown() }).strict();
 export const MODEL_ROUTE_PREFIX = "/model/v1";
 
@@ -54,7 +54,7 @@ export class ModelGatewayManager {
     const row = this.db.prepare("SELECT body FROM model_releases WHERE id=?").get(this.releaseKey(pluginId, providerId, digest)) as { body: string } | undefined;
     if (!row) throw new ExecutionError(409, "model_release_not_installed");
     const { entrypoint } = installModelRelease(this.home, JSON.parse(row.body));
-    const child = new ModelProviderProcess(this.home, entrypoint, join(this.home, "owners", ownerId, pluginId));
+    const child = new ModelProviderProcess(this.home, entrypoint, join(this.home, "owners", encodeURIComponent(ownerId), pluginId));
     this.processes.set(key, child);
     return child;
   }
