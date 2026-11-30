@@ -1098,7 +1098,7 @@ export class LineageMemoryStore {
         contributorAgentId: row.sourceAgentId,
         contributorAccountId: row.sourceOwnerAccountId,
         contributionId: row.id,
-        reason: decision.reviewComment?.trim() || row.rationale || "审批通过反哺新增",
+        reason: decision.reviewComment?.trim() || row.rationale || "审批通过贡献新增",
       });
     } else {
       if (!row.targetLineageMemoryId) throw new AgentError("target_lineage_memory_required", 400);
@@ -1115,7 +1115,7 @@ export class LineageMemoryStore {
         contributionId: row.id,
         contributorAgentId: row.sourceAgentId,
         contributorAccountId: row.sourceOwnerAccountId,
-        reason: decision.reviewComment?.trim() || row.rationale || "审批通过反哺更新",
+        reason: decision.reviewComment?.trim() || row.rationale || "审批通过贡献更新",
       });
     }
 

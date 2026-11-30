@@ -206,7 +206,7 @@ export function InheritedMemoryPanel({ agentId }: { readonly agentId: string }) 
                   <GitPullRequestArrow className="size-3.5" />
                 </span>
                 <div className="space-y-0.5">
-                  <div className="text-xs font-medium">记忆整理自动推荐反哺</div>
+                  <div className="text-xs font-medium">记忆整理自动推荐贡献</div>
                   <p className="text-[11px] leading-relaxed text-muted-foreground">
                     沉淀出通用经验后，经你脱敏确认并由维护方审批合入，所有成员同步受益。
                   </p>
@@ -347,7 +347,7 @@ export function InheritedMemoryPanel({ agentId }: { readonly agentId: string }) 
                 tab === "contributions" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              我的反哺{pendingOwnerCount > 0 ? ` (${pendingOwnerCount})` : ""}
+              我的贡献{pendingOwnerCount > 0 ? ` (${pendingOwnerCount})` : ""}
             </button>
           </div>
 
@@ -390,7 +390,7 @@ export function InheritedMemoryPanel({ agentId }: { readonly agentId: string }) 
               </Button>
               <Button size="sm" variant="outline" className="h-8 bg-card text-xs" onClick={openContributeNew}>
                 <Send className="mr-1.5 size-3.5" />
-                提交反哺
+                提交贡献
               </Button>
             </div>
           )}
@@ -429,7 +429,7 @@ export function InheritedMemoryPanel({ agentId }: { readonly agentId: string }) 
               })
             )
           ) : contributions.length === 0 ? (
-            <li className="px-4 py-12 text-center text-xs text-muted-foreground">暂无反哺记录。</li>
+            <li className="px-4 py-12 text-center text-xs text-muted-foreground">暂无贡献记录。</li>
           ) : (
             contributions.map(c => {
               const active = !showContribute && selectedContrib?.id === c.id;
@@ -492,7 +492,7 @@ export function InheritedMemoryPanel({ agentId }: { readonly agentId: string }) 
               <div className="flex items-center justify-between border-b border-border pb-4">
                 <div>
                   <h3 className="text-sm font-semibold">
-                    {contribKind === "add" ? "提交新增反哺提案" : `提议修改共享条目：${targetMemory?.title}`}
+                    {contribKind === "add" ? "提交新增贡献提案" : `提议修改共享条目：${targetMemory?.title}`}
                   </h3>
                   <p className="mt-0.5 text-xs text-muted-foreground">请确保内容已去除个人偏好与私密信息，提交后由维护方审批合入。</p>
                 </div>
@@ -645,7 +645,7 @@ export function InheritedMemoryPanel({ agentId }: { readonly agentId: string }) 
             </div>
           ) : (
             <div className={`${cardClass} p-10 text-center text-xs text-muted-foreground`}>
-              暂无反哺记录，记忆整理会自动筛选可共享经验，你也可以点击左侧「向维护方提交反哺」手动发起。
+              暂无贡献记录，记忆整理会自动筛选可共享经验，你也可以点击左侧「提交贡献」手动发起。
             </div>
           )}
         </div>
@@ -719,7 +719,7 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
               </div>
               <h2 className="text-lg font-semibold tracking-tight">为「{agentName}」开启对外共享</h2>
               <p className="text-xs leading-relaxed text-muted-foreground">
-                把沉淀好的流程规范与通用经验放入独立的共享记忆池，邀请同事一键接入复用，并通过审批接收大家的新实践反哺。
+                把沉淀好的流程规范与通用经验放入独立的共享记忆池，邀请同事一键接入复用，并通过审批接收大家的新实践贡献。
               </p>
             </div>
 
@@ -1025,7 +1025,7 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
             )
           ) : subTab === "inbox" ? (
             allContributions.length === 0 ? (
-              <li className="px-4 py-12 text-center text-xs text-muted-foreground">暂无反哺提案。</li>
+              <li className="px-4 py-12 text-center text-xs text-muted-foreground">暂无贡献提案。</li>
             ) : (
               allContributions.map(c => {
                 const active = selectedContrib?.id === c.id;
@@ -1255,7 +1255,7 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
               </div>
             ) : (
               <div className={`${cardClass} p-10 text-center text-xs text-muted-foreground`}>
-                暂无反哺提案。订阅成员在记忆整理或手动提交经验后，会出现在这里等待审批。
+                暂无贡献提案。订阅成员在记忆整理或手动提交经验后，会出现在这里等待审批。
               </div>
             )
           )}

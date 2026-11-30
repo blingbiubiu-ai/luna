@@ -12,11 +12,11 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
   const preview = useLineageInvitePreview(token);
   const agents = useDashboardAgents();
   const accept = useAcceptLineageInvite(token);
-  const [mode, setMode] = useState<"create_agent" | "attach_agent">("create_agent");
+  const [userMode, setUserMode] = useState<"create_agent" | "attach_agent" | null>(null);
   const [agentName, setAgentName] = useState("");
   const [selectedAgentId, setSelectedAgentId] = useState("");
 
-  if (preview.isPending) {
+  if (preview.isPending || agents.isPending) {
     return <div className="p-8 text-sm text-muted-foreground">正在校验共享邀请…</div>;
   }
 
@@ -33,6 +33,7 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
 
   const { invite } = preview.data;
   const userAgents = agents.data?.agents ?? [];
+  const mode: "create_agent" | "attach_agent" = userMode ?? (userAgents.length > 0 ? "attach_agent" : "create_agent");
   const resolvedAgentId = selectedAgentId || userAgents[0]?.id || "";
 
   const handleAccept = () => {
@@ -78,24 +79,24 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
         </div>
 
         <div className="flex gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant={mode === "create_agent" ? "default" : "outline"}
-            onClick={() => setMode("create_agent")}
-          >
-            创建新 Agent 并订阅共享
-          </Button>
           {userAgents.length > 0 && (
             <Button
               type="button"
               size="sm"
               variant={mode === "attach_agent" ? "default" : "outline"}
-              onClick={() => setMode("attach_agent")}
+              onClick={() => setUserMode("attach_agent")}
             >
               挂载到已有 Agent
             </Button>
           )}
+          <Button
+            type="button"
+            size="sm"
+            variant={mode === "create_agent" ? "default" : "outline"}
+            onClick={() => setUserMode("create_agent")}
+          >
+            创建新 Agent 并订阅共享
+          </Button>
         </div>
 
         {mode === "create_agent" ? (

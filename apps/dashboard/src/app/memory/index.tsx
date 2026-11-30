@@ -409,7 +409,7 @@ function MemoryWorkspace({ agentId, agentName, defaultShadowId }: { agentId: str
             </div>
           ) : (
             <div className="hidden text-xs text-muted-foreground sm:block">
-              独立隔离共享池 · 按需 FTS5 召回 · 支持本地覆写、向上查找记忆与双审反哺
+              独立隔离共享池 · 按需 FTS5 召回 · 支持本地覆写、向上查找记忆与审批合入
             </div>
           )}
         </div>
