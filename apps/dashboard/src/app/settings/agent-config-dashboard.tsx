@@ -342,6 +342,7 @@ function ConfigView({
                     const valid = revision.validationState === "validated";
                     const failed = revision.validationState === "invalid" || revision.validationState === "failed";
                     const testing = busy === `test-${profile.id}`;
+                    const deleting = busy === `delete-${profile.id}`;
                     const savedMessage =
                       revision.validationResult &&
                       typeof revision.validationResult === "object" &&
@@ -386,6 +387,17 @@ function ConfigView({
                               onClick={() => edit(profile)}
                             >
                               <Pencil className="size-3.5" />
+                            </Button>
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              className="text-muted-foreground hover:text-destructive"
+                              aria-label={`${t("Delete")} ${profile.name}`}
+                              title={isActive ? t("Active profiles cannot be deleted") : t("Delete profile")}
+                              disabled={isActive || !!busy}
+                              onClick={() => void run(`delete-${profile.id}`, () => onDelete(profile.id))}
+                            >
+                              {deleting ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
                             </Button>
                             {!current && (
                               <Button
@@ -454,20 +466,6 @@ function ConfigView({
                                 </div>
                               ))}
                             </dl>
-                            <div className="flex justify-end border-t border-border/60 pt-2.5">
-                              <Button
-                                size="xs"
-                                variant="ghost"
-                                className="text-muted-foreground hover:text-destructive"
-                                disabled={isActive || !!busy}
-                                aria-label={`${t("Delete")} ${profile.name}`}
-                                title={isActive ? t("Active profiles cannot be deleted") : t("Delete profile")}
-                                onClick={() => void run(`delete-${profile.id}`, () => onDelete(profile.id))}
-                              >
-                                <Trash2 className="size-3" />
-                                删除配置
-                              </Button>
-                            </div>
                           </div>
                         </details>
                       </article>

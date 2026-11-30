@@ -75,6 +75,8 @@ describe("AgentConfigDashboardView", () => {
     expect(html).toContain("Provider rejected credentials (401)");
     expect(html).toContain("Interactive PTY (pty)");
     expect(html).toContain("Edit");
+    expect(html).toContain("Delete Primary Codex");
+    expect(html).toContain("Active profiles cannot be deleted");
   });
 
   test("extractSavedRevisionTarget resolves both create-profile and create-revision payloads", () => {
