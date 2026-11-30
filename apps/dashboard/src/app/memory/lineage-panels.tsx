@@ -660,6 +660,7 @@ export function InheritedMemoryPanel({ agentId }: { readonly agentId: string }) 
 export function MyLineagePanel({ agentId, agentName }: { readonly agentId: string; readonly agentName: string }) {
   const lin = useAgentLineage(agentId);
   const [subTab, setSubTab] = useState<"memories" | "inbox" | "invites" | "settings">("memories");
+  const [inboxFilter, setInboxFilter] = useState<"pending" | "handled">("pending");
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("");
   const [selectedMemId, setSelectedMemId] = useState<string>();
@@ -689,6 +690,9 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
   const memoriesQuery = lin.memories(query, typeFilter);
   const memories = memoriesQuery.data?.memories ?? [];
   const allContributions = lin.contributions.data?.contributions ?? [];
+  const pendingContributions = allContributions.filter(c => c.status === "pending_lineage");
+  const handledContributions = allContributions.filter(c => c.status !== "pending_lineage");
+  const visibleContributions = inboxFilter === "pending" ? pendingContributions : handledContributions;
 
   useEffect(() => {
     if (subTab === "memories" && !editorMode && memories.length > 0 && !memories.some(m => m.id === selectedMemId)) {
@@ -697,10 +701,14 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
   }, [subTab, editorMode, memories, selectedMemId]);
 
   useEffect(() => {
-    if (subTab === "inbox" && allContributions.length > 0 && !allContributions.some(c => c.id === selectedContribId)) {
-      setSelectedContribId(allContributions[0]!.id);
+    if (subTab === "inbox") {
+      if (visibleContributions.length > 0 && !visibleContributions.some(c => c.id === selectedContribId)) {
+        setSelectedContribId(visibleContributions[0]!.id);
+      } else if (visibleContributions.length === 0 && selectedContribId !== undefined) {
+        setSelectedContribId(undefined);
+      }
     }
-  }, [subTab, allContributions, selectedContribId]);
+  }, [subTab, visibleContributions, selectedContribId]);
 
   if (lin.overview.isPending) {
     return <div className="p-8 text-xs text-muted-foreground">正在加载我共享的记忆…</div>;
@@ -823,10 +831,9 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
     );
   }
 
-  const pendingContributions = allContributions.filter(c => c.status === "pending_lineage");
   const stats = lin.overview.data?.stats;
   const selectedMem = memories.find(m => m.id === selectedMemId) ?? null;
-  const selectedContrib = allContributions.find(c => c.id === selectedContribId) ?? null;
+  const selectedContrib = visibleContributions.find(c => c.id === selectedContribId) ?? visibleContributions[0] ?? null;
 
   const openNewMemory = () => {
     setMType("procedure");
@@ -996,6 +1003,27 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
               </div>
             </>
           )}
+          {subTab === "inbox" && (
+            <div className="flex items-center gap-1">
+              {([
+                ["pending", `待审批 (${pendingContributions.length})`],
+                ["handled", `已处理 (${handledContributions.length})`],
+              ] as const).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setInboxFilter(val)}
+                  className={`cursor-pointer rounded-full px-2.5 py-1 text-xs transition-colors ${
+                    inboxFilter === val
+                      ? "bg-primary font-medium text-primary-foreground"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Left List Body */}
@@ -1027,10 +1055,12 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
               })
             )
           ) : subTab === "inbox" ? (
-            allContributions.length === 0 ? (
-              <li className="px-4 py-12 text-center text-xs text-muted-foreground">暂无贡献提案。</li>
+            visibleContributions.length === 0 ? (
+              <li className="px-4 py-12 text-center text-xs text-muted-foreground">
+                {inboxFilter === "pending" ? "暂无待审批的贡献提案。" : "暂无已处理记录。"}
+              </li>
             ) : (
-              allContributions.map(c => {
+              visibleContributions.map(c => {
                 const active = selectedContrib?.id === c.id;
                 return (
                   <li key={c.id}>
