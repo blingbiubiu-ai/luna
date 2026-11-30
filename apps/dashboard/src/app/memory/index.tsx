@@ -1133,6 +1133,7 @@ function MemoryWorkspace({ agentId, agentName, defaultShadowId }: { agentId: str
                     <div className="text-xs text-muted-foreground">{selected.type === "persona" ? "创建时间" : "最近使用"}</div>
                     <div className="truncate text-xs font-medium">
                       {selected.type === "persona" ? day(selected.createdAt) : day(selected.lastUsedAt)}
+                      {selected.type !== "persona" && selected.useCount > 0 ? ` · 调阅 ${selected.useCount} 次` : ""}
                       {selected.expiresAt !== null ? ` · ${dateInput(selected.expiresAt)} 到期` : ""}
                     </div>
                   </div>

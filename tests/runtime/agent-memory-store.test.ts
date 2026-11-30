@@ -576,3 +576,61 @@ test("partial replace updates exact single matches in order, enforces persona ow
   expect(history).toHaveLength(2);
   expect(history[0]).toMatchObject({revision: 2, snapshot: {body: updated.body, reason: "去名字并补环境"}});
 });
+
+test("explicit reads strengthen memory (rank + forgetting resistance + merge inheritance), while passive recall and maintenance reads do not", () => {
+  const now = Date.now();
+  const me = viewer(a.shadowId);
+  const weak = store.add(owner(), {type: "procedure", title: "KMP 预加载排障步骤", description: "KMP 预加载链路排查顺序", body: "步骤 A"});
+  const strong = store.add(owner(), {type: "procedure", title: "KMP 预加载排障清单", description: "KMP 预加载链路排查清单", body: "步骤 B"});
+  expect(weak.useCount).toBe(0);
+
+  // Passive recall (markUsed) refreshes lastUsedAt without incrementing useCount.
+  store.markUsed([weak.id], now + 1000);
+  expect(store.get(me, weak.id).useCount).toBe(0);
+
+  // Maintenance reads (strengthen: false) neither increment useCount nor bump lastUsedAt.
+  const beforeMaint = store.get(me, weak.id).lastUsedAt;
+  store.use(me, weak.id, now + 5000, {strengthen: false});
+  expect(store.get(me, weak.id)).toMatchObject({useCount: 0, lastUsedAt: beforeMaint});
+
+  // Explicit normal reads (use) increment useCount and boost retrieval rank.
+  for (let i = 0; i < 6; i++) store.use(me, strong.id, now + 2000 + i);
+  expect(store.get(me, strong.id).useCount).toBe(6);
+  // Updating does not increment useCount.
+  store.update(owner(), me, strong.id, {expectedRevision: 1, body: "步骤 B 补充"});
+  expect(store.get(me, strong.id).useCount).toBe(6);
+
+  const ranked = store.search(me, "KMP 预加载排障");
+  expect(ranked[0]!.id).toBe(strong.id);
+
+  // Forgetting resistance: at base unusedMs (180d), weak is archived while strong survives.
+  db.db.update(schema.agentMemories).set({lastUsedAt: now}).run();
+  expect(store.forget(180 * DAY, now + 181 * DAY)).toBe(1);
+  expect(store.get(me, weak.id).status).toBe("archived");
+  expect(store.get(me, strong.id).status).toBe("active");
+
+  // Explicit expiresAt still forgets on time regardless of useCount.
+  const expiring = store.add(owner(), {type: "project", title: "已合入项目", description: "已完成上线", body: "b", expiresAt: now + 7 * DAY});
+  for (let i = 0; i < 5; i++) store.use(me, expiring.id, now + 1000 + i);
+  expect(store.forget(180 * DAY, now + 8 * DAY)).toBe(1);
+  expect(store.get(me, expiring.id).status).toBe("archived");
+
+  // Merging via remove(..., supersededBy) carries over useCount to the kept entry.
+  const target = store.add(owner(), {type: "procedure", title: "保留条目", description: "合并目标", body: "目标"});
+  store.use(me, target.id, now + 1000);
+  store.remove(owner(), me, strong.id, 2, target.id);
+  expect(store.get(me, target.id).useCount).toBe(7);
+});
+
+test("consolidation cannot add, edit, or delete episode or persona entries", () => {
+  const all: MemoryViewer = {agentId: a.agentId, all: true};
+  const consolidator: MemoryWriter = {agentId: a.agentId, kind: "consolidation", trusted: true, owner: true, userId: "user:alice", shadowId: a.shadowId, reason: "consolidate"};
+  const ep = store.add({...owner(), kind: "reflection"}, {type: "episode", title: "一次排查经历", description: "排查完结", body: "细节"}, {participants: ["user:alice"]});
+  const soul = store.add({...owner(), kind: "owner", owner: true}, {type: "persona", title: "岗位", description: "数字员工", body: "正文"});
+  expect(() => store.add(consolidator, {type: "episode", title: "新增经历", description: "d", body: "b"})).toThrow("memory_write_forbidden");
+  expect(() => store.add(consolidator, {type: "persona", title: "新增人格", description: "d", body: "b"})).toThrow("memory_write_forbidden");
+  expect(() => store.update(consolidator, all, ep.id, {expectedRevision: 1, body: "改"})).toThrow("memory_protected");
+  expect(() => store.remove(consolidator, all, ep.id, 1)).toThrow("memory_protected");
+  expect(() => store.update(consolidator, all, soul.id, {expectedRevision: 1, body: "改"})).toThrow("memory_protected");
+  expect(() => store.remove(consolidator, all, soul.id, 1)).toThrow("memory_protected");
+});

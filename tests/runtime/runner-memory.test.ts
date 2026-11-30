@@ -185,8 +185,9 @@ test("core needs a trusted actor; expiry is stored; reading an entry counts as u
   expect(added).toMatchObject({ core: false, expiresAt, status: "active" });
   f.db.update(schema.agentMemories).set({ lastUsedAt: 1 }).run();
   await f.call("GET", ""); await f.call("GET", `/search?q=${encodeURIComponent("冻结")}`);
-  expect(new AgentMemoryStore(f.db).page(f.session.agent_id, {limit: 200}).entries[0]!.lastUsedAt).toBe(1);
-  await f.call("GET", `/${added.id}`);
+  expect(new AgentMemoryStore(f.db).page(f.session.agent_id, {limit: 200}).entries[0]).toMatchObject({ lastUsedAt: 1, useCount: 0 });
+  const got = await f.call("GET", `/${added.id}`);
+  expect(got.body.memory.useCount).toBe(1);
   expect(new AgentMemoryStore(f.db).page(f.session.agent_id, {limit: 200}).entries[0]!.lastUsedAt).toBeGreaterThan(1);
   f.grant("allow", "memory.write");
   expect((await f.call("PUT", `/${added.id}`, { expectedRevision: 1, core: true, expiresAt: null })).body.memory).toMatchObject({ core: true, expiresAt: null });

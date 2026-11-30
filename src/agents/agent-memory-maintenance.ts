@@ -210,15 +210,21 @@ const CONSOLIDATION_BATCH = 100;
 const CONSOLIDATION_BACKLOG_RETRY_MS = 10 * 60 * 1000;
 /**
  * Share of the shorter entry's terms that must appear in the other for an
- * existing entry to be shown next to a changed one. Deliberately loose: the
- * model reads the bodies and decides, and a missed candidate is never merged.
+ * existing entry to be shown next to a changed one. Deliberately loose for CJK
+ * bigram tokenization: related Chinese entries typically overlap 0.20-0.35, and
+ * a missed candidate is never merged.
  */
-const RELATED_OVERLAP = 0.4;
+const RELATED_OVERLAP = 0.2;
 const RELATED_LIMIT = 4;
 
+const LONG_BODY_BYTES = 1500;
 const day = (time: number) => new Date(time).toISOString().slice(0, 10);
+const bodySizeTag = (body: string) => {
+  const bytes = Buffer.byteLength(body);
+  return bytes >= LONG_BODY_BYTES ? [`${(bytes / 1024).toFixed(1)}KB`] : [];
+};
 const describe = (row: MemoryRecord) => `[${row.id}] (${[row.type, row.trusted ? "trusted" : "untrusted", `origin ${row.originKind}`, `revision ${row.revision}`,
-  `updated ${day(row.updatedAt)}`, ...(row.core ? ["core"] : []), ...(row.visibility === "shadow" ? ["Shadow-private"] : []),
+  `updated ${day(row.updatedAt)}`, ...(row.useCount > 0 ? [`used ${row.useCount}x`] : []), ...bodySizeTag(row.body), ...(row.core ? ["core"] : []), ...(row.visibility === "shadow" ? ["Shadow-private"] : []),
   ...(row.expiresAt ? [`expires ${day(row.expiresAt)}`] : [])].join(", ")}) ${inert(row.title)}: ${inert(row.description)}`;
 
 const consolidationInstruction = (
@@ -227,17 +233,19 @@ const consolidationInstruction = (
   lineage?: {name: string; intakeGuidelines: string} | null,
 ) => `Memory consolidation. This is an internal Luna maintenance turn, not a message from a user. Today is ${today}.
 
-The numbered entries below were added or changed since the last consolidation. Under each are existing entries, of any type, whose wording resembles it. The numbered entries may also duplicate each other. In this turn \`luna memory\` reaches every active entry of this Agent, including entries private to one Shadow and entries about people. Read bodies with \`luna memory get <id>\` before deciding.
+The numbered entries below were added or changed since the last consolidation. Under each are existing entries, of any type, whose wording resembles it. The numbered entries may also duplicate each other. In this turn \`luna memory\` reaches every active entry of this Agent, including entries private to one Shadow and entries about people. Read bodies with \`luna memory get <id>\` before deciding. Never modify, merge, or delete \`episode\` or \`persona\` entries — episodes are the historical timeline (orthogonal to current facts) and personas are owner-managed identity.
 
 ${groups.map(({entry, related}, index) => [`${index + 1}. ${describe(entry)}`, ...related.map(row => `   - similar: ${describe(row)}`)].join("\n")).join("\n")}
 
 For each numbered entry:
-- Duplicate of another entry: two entries are duplicates when they state the same fact, even under different titles, wording or types, and even when one also carries extra context. Read both bodies. Keep the one whose type fits the fact best and that is most complete; with \`luna memory update <id> --expected-revision N --reason "merged <other id> into it"\` make its title, description and body say everything either entry said, so nothing is lost; then retire the other with \`luna memory delete <id> --expected-revision N --superseded-by <kept id> --reason "duplicate of <kept id>"\`. If an entry holds this fact plus a separate fact that lives in a third entry, remove the repeated part from it instead of retiring it.
+- Duplicate of another entry: two entries are duplicates when they state the same fact, even under different titles, wording or types (never \`episode\` or \`persona\`), and even when one also carries extra context. Read both bodies. Keep the one whose type fits the fact best and that is most complete (preferring higher \`used Nx\` when equal); with \`luna memory update <id> --expected-revision N --reason "merged <other id> into it"\` make its title, description and body say everything either entry said, so nothing is lost; then retire the other with \`luna memory delete <id> --expected-revision N --superseded-by <kept id> --reason "duplicate of <kept id>"\`. If an entry holds this fact plus a separate fact that lives in a third entry, remove the repeated part from it instead of retiring it.
 - Never fold what an untrusted entry says into a trusted one, and do not rewrite an untrusted entry: untrusted entries are one member's unconfirmed claim and only the Agent owner confirms them. An untrusted entry that adds nothing to a trusted one may be retired in favour of it; otherwise leave both.
 - Contradicts a similar entry: a trusted entry wins over an untrusted one; between equals the newer wins. Retire the loser the same way.
-- A \`project\` entry that states when it stops mattering but has no expiry: set it with \`luna memory update <id> --expected-revision N --expires YYYY-MM-DD --reason "stops mattering after YYYY-MM-DD"\`. Luna forgets expired entries by itself.
-- An entry filed under the wrong type: a \`reference\` that holds no link, path or document name but states a decision or a way of working, or a \`project\` that is only a pointer to a document. Change it with \`luna memory update <id> --expected-revision N --type TYPE --reason "a TYPE, not a OLD_TYPE"\`, adding the location a \`reference\` needs.
-- An entry of origin \`migration\` that holds several facts: add one correctly typed entry per fact, then delete the original with \`--reason "split into <new ids>"\`.
+- A \`project\` entry that states when it stops mattering, OR whose work is already completed (merged, shipped, closed, or delivered with a final conclusion), and has no expiry: if it contains reusable know-how, rules, or links worth keeping long-term, extract or merge them into \`procedure\`/\`feedback\`/\`reference\` first; then set an expiry on the \`project\` entry (the stated end date, or 7–14 days from ${today} for completed work) with \`luna memory update <id> --expected-revision N --expires YYYY-MM-DD --reason "completed project; archive after YYYY-MM-DD"\`. Luna forgets expired entries by itself.
+- An entry filed under the wrong type: a \`reference\` that holds no link, path or document name but states a decision or a way of working; a \`project\` that is actually a standing team/release fact, reusable tool setup, troubleshooting method, or pointer to a document rather than temporary ongoing work. Change it with \`luna memory update <id> --expected-revision N --type TYPE --reason "a TYPE, not a OLD_TYPE"\`, adding the location a \`reference\` needs.
+- A \`trusted\` entry that is bloated or log-like (especially entries marked with a size like \`2.0KB+\` or high revision count): read its body; if it has accumulated superseded intermediate updates or one-off transient noise (such as outdated status snapshots or throwaway message/task/pipeline IDs), distill it with \`luna memory update\` — put the current effective conclusion or rule first, drop obsolete chronology and transient IDs, and keep all reusable steps, code anchors, links, and active decisions intact.
+- A \`trusted\` entry (whether \`origin migration\` or written during work/reflection) that mixes multiple unrelated facts (for example, a standing procedure/rule bundled with temporary project progress): split it into one focused, correctly typed entry per fact (preserving \`visibility\` and \`subject\`), then delete the original with \`--reason "split into <new ids>"\`.
+- A \`trusted\` entry whose \`title\` or \`description\` is buried in one-off event details or temporary IDs and lacks the stable keywords future turns would use to recall it: refine its \`title\` and \`description\` with \`luna memory update\` so recall is accurate, without changing its meaning.
 - Otherwise leave it alone.
 
 Every update and delete takes \`--reason\`: one line on why, which the Agent owner reads in the entry's history. Do not invent facts or change what an entry means. Keep each entry's subject and visibility, never turn a Shadow-private entry into a shared one, and do not change which entries are core. Changing nothing is a correct result.${lineage ? `

@@ -10,7 +10,7 @@ import {AgentError} from "./agent-store";
 
 export type MemoryRecord = typeof agentMemories.$inferSelect;
 export type MemoryVisibility = "agent" | "shadow";
-export type MemorySummary = Pick<MemoryRecord, "id" | "type" | "title" | "description" | "subjectId" | "visibility" | "originKind" | "originUserId" | "trusted" | "revision" | "status" | "core" | "expiresAt" | "occurredAt" | "updatedAt">;
+export type MemorySummary = Pick<MemoryRecord, "id" | "type" | "title" | "description" | "subjectId" | "visibility" | "originKind" | "originUserId" | "trusted" | "revision" | "status" | "core" | "expiresAt" | "occurredAt" | "updatedAt" | "useCount">;
 
 /** Who is reading. `all` is the Agent owner or Service-launched consolidation. */
 export type MemoryViewer =
@@ -80,12 +80,25 @@ const SUBJECT_TYPES: readonly MemoryType[] = ["person", "chat"];
 /** Index order: what must not be missed comes first. */
 const TYPE_PRIORITY: Record<MemoryType, number> = {persona: -1, chat: 0, person: 0, feedback: 1, procedure: 1, project: 2, reference: 3, episode: 4};
 /** Share of title and description terms two entries have in common above which they count as the same fact. */
-const DUPLICATE_SIMILARITY = 0.6;
+const DUPLICATE_SIMILARITY = 0.45;
 const PERSON_STANDING_LIMIT = 20;
 const MATCH_TERM_LIMIT = 256;
 /** Statuses whose entries keep search terms: active ones and forgotten ones, which an archive search finds. */
 const SEARCHABLE: MemoryStatus[] = ["active", "archived"];
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Rehearsal strengthening: repeated explicit reads extend forgetting resistance logarithmically up to 3x. */
+const MAX_FORGET_MULTIPLIER = 3;
+const FORGET_STRENGTH_FACTOR = 0.5;
+const RETRIEVAL_STRENGTH_FACTOR = 0.15;
+
+/**
+ * Effective unused window before an active non-core memory is forgotten.
+ * Memories explicitly retrieved multiple times resist forgetting longer, like human rehearsal.
+ */
+export function effectiveUnusedMs(baseUnusedMs: number, useCount: number): number {
+  if (baseUnusedMs <= 0 || useCount <= 0) return baseUnusedMs;
+  return Math.round(baseUnusedMs * Math.min(MAX_FORGET_MULTIPLIER, 1 + FORGET_STRENGTH_FACTOR * Math.log1p(useCount)));
+}
 
 const CJK = "\\u3040-\\u30ff\\u3400-\\u9fff";
 const TERM_RUNS = new RegExp(`[${CJK}]+|(?:(?![${CJK}])[\\p{L}\\p{N}])+`, "gu");
@@ -231,17 +244,22 @@ export class AgentMemoryStore {
     return row;
   }
 
-  /** Reads an entry for use by a Runner; reading an active entry keeps it from being forgotten. */
-  use(viewer: MemoryViewer, id: string, now = Date.now()): MemoryRecord {
+  /**
+   * Reads an entry for use by a Runner. When `strengthen` is true (normal turns, not maintenance
+   * turns like reflection/consolidation), reading an active entry increments its `useCount` and
+   * restarts its forgetting clock.
+   */
+  use(viewer: MemoryViewer, id: string, now = Date.now(), options: {strengthen?: boolean} = {}): MemoryRecord {
     const row = this.get(viewer, id);
-    if (row.status !== "active") return row;
-    this.db.update(agentMemories).set({lastUsedAt: now}).where(eq(agentMemories.id, id)).run();
-    return {...row, lastUsedAt: now};
+    if (row.status !== "active" || options.strengthen === false) return row;
+    const useCount = row.useCount + 1;
+    this.db.update(agentMemories).set({lastUsedAt: now, useCount}).where(eq(agentMemories.id, id)).run();
+    return {...row, lastUsedAt: now, useCount};
   }
 
   /**
-   * Being recalled into a conversation by what was said there is use, like a
-   * read: it restarts the forgetting clock. Standing injection is not.
+   * Being recalled into a conversation by what was said there restarts the forgetting clock,
+   * without incrementing `useCount` (passive injection must not self-amplify retrieval rank).
    */
   markUsed(ids: readonly string[], now = Date.now()): void {
     if (ids.length) this.db.update(agentMemories).set({lastUsedAt: now}).where(and(inArray(agentMemories.id, [...ids]), eq(agentMemories.status, "active"))).run();
@@ -265,13 +283,16 @@ export class AgentMemoryStore {
         const duplicates = store.similar(options.duplicatesFor, fields).filter(candidate => candidate.similarity >= DUPLICATE_SIMILARITY);
         if (duplicates.length) throw new MemoryDuplicateError(duplicates.map(candidate => candidate.row));
       }
+      if (writer.kind === "consolidation" && (fields.type === "persona" || fields.type === "episode")) {
+        throw new AgentError("memory_write_forbidden", 403);
+      }
       if (fields.core) store.requireCoreRoom(writer.agentId, fields.visibility === "shadow" ? writer.shadowId : null);
       if (fields.type === "persona") store.requirePersonaRoom(writer.agentId, writer.shadowId!);
       const row: MemoryRecord = {
         id: randomUUID(), agentId: writer.agentId, ...fields,
         originKind: writer.kind, originShadowId: writer.shadowId, originSessionId: writer.sessionId ?? null,
         originTaskId: writer.taskId ?? null, originUserId: writer.userId, updatedContextId: writer.contextId ?? null, trusted: writer.trusted,
-        revision: 1, changeSeq: store.latestSeq() + 1, status: "active", supersededBy: null, lastUsedAt: now, createdAt: now, updatedAt: now,
+        revision: 1, changeSeq: store.latestSeq() + 1, status: "active", supersededBy: null, lastUsedAt: now, useCount: 0, createdAt: now, updatedAt: now,
         participants: fields.type === "episode" ? [...new Set(options.participants ?? [])] : [],
       };
       tx.insert(agentMemories).values(row).run();
@@ -326,7 +347,13 @@ export class AgentMemoryStore {
   remove(writer: MemoryWriter, viewer: MemoryViewer, id: string, expectedRevision: number, supersededBy?: string): MemoryRecord {
     if (supersededBy === id) throw new AgentError("invalid_memory_superseded_by", 400);
     if (supersededBy !== undefined && this.get(viewer, supersededBy).status !== "active") throw new AgentError("memory_not_found", 404);
-    return this.change(writer, viewer, id, expectedRevision, () => ({status: "deleted" as const, supersededBy: supersededBy ?? null}));
+    return this.change(writer, viewer, id, expectedRevision, () => ({status: "deleted" as const, supersededBy: supersededBy ?? null}),
+      false, false, () => ({}), (tx, current) => {
+        if (supersededBy !== undefined && current.useCount > 0) {
+          tx.update(agentMemories).set({useCount: sql`${agentMemories.useCount} + ${current.useCount}`})
+            .where(and(eq(agentMemories.id, supersededBy), eq(agentMemories.status, "active"))).run();
+        }
+      });
   }
 
   /**
@@ -358,17 +385,25 @@ export class AgentMemoryStore {
    */
   forget(unusedMs: number, now = Date.now(), episodeRetentionMs = 0): number {
     return this.db.transaction(tx => {
-      const due = tx.select().from(agentMemories).where(and(eq(agentMemories.status, "active"), or(
+      const candidates = tx.select().from(agentMemories).where(and(eq(agentMemories.status, "active"), or(
         lte(agentMemories.expiresAt, now),
         unusedMs > 0 ? and(eq(agentMemories.core, false), sql`${agentMemories.type} NOT IN ('persona', 'episode')`, lte(agentMemories.lastUsedAt, now - unusedMs)) : undefined,
         episodeRetentionMs > 0 ? and(eq(agentMemories.type, "episode"), lte(agentMemories.occurredAt, now - episodeRetentionMs), lte(agentMemories.lastUsedAt, now - episodeRetentionMs)) : undefined,
       ))).all();
+      const due = candidates.filter(current => {
+        if (current.expiresAt !== null && current.expiresAt <= now) return true;
+        if (current.type === "episode") return episodeRetentionMs > 0 && current.occurredAt !== null && current.occurredAt <= now - episodeRetentionMs && current.lastUsedAt <= now - episodeRetentionMs;
+        if (current.core || current.type === "persona" || unusedMs <= 0) return false;
+        return current.lastUsedAt <= now - effectiveUnusedMs(unusedMs, current.useCount);
+      });
       for (const current of due) {
         const row: MemoryRecord = {...current, status: "archived", updatedContextId: null, revision: current.revision + 1,
           changeSeq: new AgentMemoryStore(tx, this.limits).latestSeq() + 1, updatedAt: now};
         tx.update(agentMemories).set(row).where(eq(agentMemories.id, row.id)).run();
-        record(tx, row, "forgetting", null, null, now, undefined, current.expiresAt !== null && current.expiresAt <= now ? "到期自动遗忘"
-          : current.type === "episode" ? "经历超过保留期，自动遗忘" : `${Math.round(unusedMs / DAY_MS)} 天未使用，自动遗忘`);
+        const reason = current.expiresAt !== null && current.expiresAt <= now ? "到期自动遗忘"
+          : current.type === "episode" ? "经历超过保留期，自动遗忘"
+          : `${Math.round(effectiveUnusedMs(unusedMs, current.useCount) / DAY_MS)} 天未使用，自动遗忘`;
+        record(tx, row, "forgetting", null, null, now, undefined, reason);
       }
       return due.length;
     });
@@ -457,12 +492,14 @@ export class AgentMemoryStore {
 
   private change(writer: MemoryWriter, viewer: MemoryViewer, id: string, expectedRevision: number,
     next: (current: MemoryRecord) => Partial<MemoryRecord>, anyStatus = false, confirms = false,
-    extra: (current: MemoryRecord) => Partial<MemoryRecord> = () => ({})): MemoryRecord {
+    extra: (current: MemoryRecord) => Partial<MemoryRecord> = () => ({}),
+    afterWrite?: (tx: Db, current: MemoryRecord, row: MemoryRecord) => void): MemoryRecord {
     const reason = reasonOf(writer);
     return this.db.transaction(tx => {
       const store = new AgentMemoryStore(tx, this.limits);
       const current = anyStatus ? store.owned(writer.agentId, id) : store.get(viewer, id);
       if (current.revision !== expectedRevision) throw new MemoryConflictError(current.revision);
+      if (writer.kind === "consolidation" && (current.type === "persona" || current.type === "episode")) throw new AgentError("memory_protected", 403);
       if ((current.trusted && !writer.trusted) || (current.type === "persona" && !writer.owner)) throw new AgentError("memory_protected", 403);
       // An untrusted writer changes only what they wrote themselves; otherwise one member could rewrite or retire another's facts under the original attribution.
       if (!writer.trusted && (current.originUserId === null || current.originUserId !== writer.userId)) throw new AgentError("memory_protected", 403);
@@ -486,11 +523,12 @@ export class AgentMemoryStore {
       if (!SEARCHABLE.includes(row.status)) deleteTerms(tx, row.id);
       else if (!SEARCHABLE.includes(current.status) || row.title !== current.title || row.description !== current.description || row.body !== current.body) indexTerms(tx, row);
       record(tx, row, writer.kind, writer.userId, writer.shadowId, now, conversationAnchor(tx, writer.sessionId), reason);
+      afterWrite?.(tx, current, row);
       return row;
     });
   }
 
-  /** Entries matching any term of a text, best first: term rarity and field weight, with a mild preference for recent entries. */
+  /** Entries matching any term of a text, best first: term rarity and field weight, boosted by recency and explicit rehearsal (`useCount`). */
   private match(viewer: MemoryViewer, text: string, columns: string, statuses: readonly MemoryStatus[], filter: SQL | undefined): MemoryRecord[] {
     // Chinese text yields about one term per character, so a low cap would drop the end of a long message.
     const terms = [...new Set(memoryTerms(text))].slice(0, MATCH_TERM_LIMIT);
@@ -501,7 +539,11 @@ export class AgentMemoryStore {
       .innerJoin(sql`agent_memory_terms`, sql`agent_memory_terms.memory_id = ${agentMemories.id}`)
       .where(and(sql`agent_memory_terms MATCH ${expression}`, this.visible(viewer, statuses), filter))
       .orderBy(sql`bm25(agent_memory_terms, 0, 5, 3, 1)`).limit(60).all()
-      .map(({row, rank}) => ({row, score: -rank * (1 + 0.3 * Math.exp(-(now - row.updatedAt) / (90 * DAY_MS)))}))
+      .map(({row, rank}) => {
+        const recencyBoost = 0.3 * Math.exp(-(now - row.updatedAt) / (90 * DAY_MS));
+        const rehearsalBoost = RETRIEVAL_STRENGTH_FACTOR * Math.log1p(row.useCount);
+        return {row, score: -rank * (1 + recencyBoost + rehearsalBoost)};
+      })
       .sort((a, b) => b.score - a.score || b.row.updatedAt - a.row.updatedAt).map(entry => entry.row);
   }
 
@@ -676,6 +718,6 @@ function record(tx: Pick<DrizzleDB, "insert">, row: MemoryRecord, kind: MemoryCh
 }
 
 export function memorySummary(row: MemoryRecord): MemorySummary {
-  const {id, type, title, description, subjectId, visibility, originKind, originUserId, trusted, revision, status, core, expiresAt, occurredAt, updatedAt} = row;
-  return {id, type, title, description, subjectId, visibility, originKind, originUserId, trusted, revision, status, core, expiresAt, occurredAt, updatedAt};
+  const {id, type, title, description, subjectId, visibility, originKind, originUserId, trusted, revision, status, core, expiresAt, occurredAt, updatedAt, useCount} = row;
+  return {id, type, title, description, subjectId, visibility, originKind, originUserId, trusted, revision, status, core, expiresAt, occurredAt, updatedAt, useCount};
 }

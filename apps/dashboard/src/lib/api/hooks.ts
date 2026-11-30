@@ -1739,6 +1739,7 @@ export interface DashboardMemory extends DashboardMemoryFields {
   status: DashboardMemoryStatus;
   supersededBy: string | null;
   lastUsedAt: number;
+  useCount: number;
   createdAt: number;
   updatedAt: number;
 }

@@ -57,12 +57,16 @@ export function createRunnerMemoryRoutes(options: {db?: DrizzleDB} = {}) {
     const {invocation, snapshot} = new InvocationService(db()).requireActive(claims, claims.runnerKind);
     // A Service-queued turn carries its command id as the trigger of a Main turn.
     const trigger = snapshot.kind === "main" && snapshot.input.input.type === "session_trigger" ? snapshot.input.input.triggerId : undefined;
-    return memoryAccess(
-      db(),
-      invocation,
-      trigger ? memoryOriginOfTrigger(db(), trigger) : "inline",
-      trigger ? selfRoutineKindOfTrigger(db(), trigger) : undefined,
-    );
+    const originKind = trigger ? memoryOriginOfTrigger(db(), trigger) : "inline";
+    return {
+      ...memoryAccess(
+        db(),
+        invocation,
+        originKind,
+        trigger ? selfRoutineKindOfTrigger(db(), trigger) : undefined,
+      ),
+      originKind,
+    };
   };
   /** Summaries name who said it and when, so the reader can weigh the source. */
   const summaries = (rows: readonly MemoryRecord[]) => {
@@ -182,7 +186,7 @@ export function createRunnerMemoryRoutes(options: {db?: DrizzleDB} = {}) {
       });
     })
     .get("/memory/:id", c => {
-      const {viewer} = access(c.get("lunaAccessTokenClaims"));
+      const {viewer, originKind} = access(c.get("lunaAccessTokenClaims"));
       const memoryId = c.req.param("id");
       if (memoryId.startsWith("lmem_")) {
         const entry = new LineageMemoryStore(db()).requireReadableMemory(viewer.agentId, memoryId, true);
@@ -202,7 +206,8 @@ export function createRunnerMemoryRoutes(options: {db?: DrizzleDB} = {}) {
           },
         });
       }
-      const row = new AgentMemoryStore(db()).use(viewer, memoryId);
+      // Only normal work/chat turns strengthen memory; maintenance turns (reflection/consolidation) read bodies to audit without amplifying useCount.
+      const row = new AgentMemoryStore(db()).use(viewer, memoryId, Date.now(), {strengthen: originKind === "inline"});
       // Where each change was made, so the Runner can read the conversation around it.
       const sources = memorySources(db(), row.id).map(({nextEntryId, ...source}) => ({...source, at: new Date(source.at).toISOString(),
         read: `luna sessions timeline --session session:${source.sessionId}${nextEntryId ? ` --before-entry-id ${nextEntryId}` : ""} --limit 20`}));

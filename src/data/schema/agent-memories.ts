@@ -48,6 +48,8 @@ export const agentMemories = sqliteTable("agent_memories", {
   expiresAt: integer("expires_at"),
   /** Last time a Runner read the body or anyone changed the entry. */
   lastUsedAt: integer("last_used_at").notNull(),
+  /** Number of times a non-maintenance Runner explicitly read this entry's body (`luna memory get`). */
+  useCount: integer("use_count").notNull().default(0),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
   /** When an episode happened; null for every other type. */

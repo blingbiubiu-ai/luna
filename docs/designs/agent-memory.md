@@ -18,8 +18,8 @@ without bound; what a conversation is shown stays small.
 | Habits | Core entries, told to every conversation |
 | Long-term memory | Active entries, recalled when a message brings them to mind |
 | Sleep | Daily consolidation of what changed |
-| Forgetting | Expired and long-unused entries are archived |
-| Rehearsal | Reading or changing an entry restarts its forgetting clock |
+| Forgetting | Expired and long-unused entries are archived; repeated explicit reads extend resistance |
+| Rehearsal | Explicitly reading an entry (`luna memory get` in a normal turn) strengthens it (`use_count`), boosting recall rank and delaying forgetting |
 | Effortful recall | Searching the archive and restoring an entry |
 
 ## Why not the snapshot
@@ -211,7 +211,7 @@ Deletes are soft and an entry cannot supersede itself. A forgotten entry is
 restored before it is edited (`memory_not_active`).
 
 **Duplicates.** A Runner `add` is compared with the active entries of the same
-type (and person or chat) the writer can see. When the title and description share 60%
+type (and person or chat) the writer can see. When the title and description share 45%
 or more of their terms with an existing entry, the add is rejected with
 `memory_duplicate` and the candidates; the Runner updates one of them or repeats
 with `--force`. Owner edits are not checked.
@@ -265,12 +265,20 @@ cannot widen the artifact allowlist.
 Once a minute Service archives active entries that
 
 - have an `expires_at` in the past, or
-- are not core and were not used for `memory.forget_unused_ms` (180 days; 0
-  turns this rule off).
+- are not core and were not used for their effective unused window
+  (`memory.forget_unused_ms`, default 180 days; 0 turns this rule off), which
+  scales logarithmically up to 3× with `use_count` (`1 + 0.5 * ln(1 + use_count)`).
 
-An entry is *used* when a Runner reads its body (`luna memory get`), when a
-message recalls it into a turn the provider accepted, or when anyone changes
-it. Standing injection, an index and a search result are not use.
+An entry is *rehearsed* (`use_count` incremented and `last_used_at` refreshed)
+only when a normal (non-maintenance) Runner explicitly reads its body via
+`luna memory get`. Passive recall injection into a committed turn refreshes
+`last_used_at` to restart the forgetting clock, without incrementing `use_count`
+(preventing self-amplifying feedback loops on common keywords). Maintenance
+reads (`reflection` / `consolidation`) neither increment `use_count` nor refresh
+`last_used_at`. Standing injection, an index and a search result are not use.
+When a duplicate entry is retired with `--superseded-by`, its `use_count` is
+carried over to the kept entry. Search and recall ranking combine BM25 with
+recency and a logarithmic `use_count` boost (`0.15 * ln(1 + use_count)`).
 Archiving is recorded as a revision with change kind `forgetting` and does not
 alter trust. An archived entry stays readable, is found by
 `luna memory search --archived`, and returns with `luna memory restore` or from
@@ -337,17 +345,24 @@ for reflection once its result has been handled there.
 
 Consolidation is incremental. Service hands the turn the entries changed since
 the last run (up to 100; a backlog continues ten minutes later), each with up to
-four existing entries of any type that resemble it: at least 40% of the shorter
+four existing entries of any type that resemble it: at least 20% of the shorter
 entry's title and description terms appear in the other. The threshold is loose
-on purpose, because a candidate that is not shown can never be merged. `person`
-and `chat` entries are only compared with entries about the same person or chat. Memory text in
-the instruction is made inert so it never forms an `artifact:` reference.
+on purpose for CJK bigram tokenization, because a candidate that is not shown
+can never be merged. `person` and `chat` entries are only compared with entries
+about the same person or chat. Memory text in the instruction is made inert so
+it never forms an `artifact:` reference.
 The model merges duplicates of equal trust (it never folds an untrusted entry
 into a trusted one or rewrites an untrusted entry), resolves contradictions by
-trust then recency,
-gives dated `project` entries an expiry and splits imported documents. The turn
-runs as the Agent owner, is the only Runner turn that sees every entry, and
-starts from an empty provider context, cleared when the run starts.
+trust then recency, gives dated or completed `project` entries a short-term
+expiry after extracting reusable knowledge, corrects misfiled types, and
+refactors `trusted` entries when needed — distilling bloated/log-like bodies
+(entries ≥ 1.5 KB are tagged with their size), splitting multi-fact entries
+(including migrated documents) into single-fact entries, and refining noisy
+titles/descriptions for better recall. Consolidation is forbidden (both by
+prompt and by `AgentMemoryStore`) from adding, modifying, or deleting `episode`
+or `persona` entries. The turn runs as the Agent owner, is the only Runner turn
+that sees every entry, and starts from an empty provider context, cleared when
+the run starts.
 `memory_consolidations` records its session, the latest run's command and the
 range of changes it covered. Only one run of an Agent is outstanding at a time,
 and a run that did not complete is handed the same changes again.

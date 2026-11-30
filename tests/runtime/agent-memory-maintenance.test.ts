@@ -481,3 +481,33 @@ test("Main reflection and inline triggers do not re-inject <history> into an exi
   expect(capturedPrompts[0]).not.toContain("<history>");
   expect(capturedPrompts[1]).toContain("<history>");
 });
+
+test("consolidation surfaces Chinese bigram-related candidates (overlap >= 0.2), shows useCount, and instructs protecting episodes and expiring completed projects", () => {
+  const store = new AgentMemoryStore(db.db);
+  const first = store.add(writer("reflection"), {
+    type: "project",
+    title: "iOS 影视 KMP 预加载补齐：四入口 + 动漫桥，复用 enable_standalone_play_page，已进 Build",
+    description: "开关结论：没有搜索专属开关，复用 sdk_key_xbrowser.tt_web_transcode.enable_standalone_play_page（默认 NO）；Spec/Plan 已确认，授权直接编码。",
+    body: "详述 A\n" + "历史状态流水账记录。".repeat(120),
+  });
+  store.use({agentId: scope.agentId, all: true}, first.id);
+  store.use({agentId: scope.agentId, all: true}, first.id);
+  const second = store.add(writer("reflection"), {
+    type: "project",
+    title: "KMP 独立页群预加载缺口：索引已答复、补齐做到 MR 8661122，构建卡 LTO 后 owner 接手",
+    description: "索引确认 iOS 仅搜索页接 KMP/Prophet，Snackbar/我的 Tab/历史 JSB 只有 legacy；四入口含动漫桥已实现并发 MR 8661122。",
+    body: "详述 B",
+  });
+  const [cmdId] = consolidate(NOW);
+  expect(cmdId).toBeDefined();
+  const prompt = String(command(cmdId!).payload.content);
+  expect(prompt).toContain(`- similar: [${first.id}]`);
+  expect(prompt).toContain("used 2x");
+  expect(prompt).toMatch(/\d+\.\dKB/);
+  expect(prompt).toContain(`- similar: [${second.id}]`);
+  expect(prompt).toContain("Never modify, merge, or delete `episode` or `persona` entries");
+  expect(prompt).toContain("already completed (merged, shipped, closed, or delivered with a final conclusion)");
+  expect(prompt).toContain("bloated or log-like");
+  expect(prompt).toContain("mixes multiple unrelated facts");
+  expect(prompt).toContain("refine its `title` and `description`");
+});
