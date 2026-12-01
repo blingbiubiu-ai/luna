@@ -10,6 +10,7 @@ export const hostedSpecs=sqliteTable("hosted_specs",{
  memoryMib:integer("memory_mib").notNull(),
  diskGib:integer("disk_gib").notNull(),
  systemDiskGib:integer("system_disk_gib").notNull().default(10),
+ maxInstances:integer("max_instances"),
  status:text("status",{enum:["active","disabled"]}).notNull(),
  createdByAccountId:text("created_by_account_id").notNull().references(()=>accounts.id),
  createdAt:integer("created_at").notNull(),

@@ -14,8 +14,9 @@ const SpecBase={
  memoryMib:z.number().int().min(256).max(4*1024*1024),
  diskGib:z.number().int().min(1).max(64*1024),
  systemDiskGib:z.number().int().min(1).max(4096),
+ maxInstances:z.number().int().min(0).max(10000).nullable(),
 };
-export const SpecInput=z.object({...SpecBase,systemDiskGib:SpecBase.systemDiskGib.default(10)}).strict();
+export const SpecInput=z.object({...SpecBase,systemDiskGib:SpecBase.systemDiskGib.default(10),maxInstances:SpecBase.maxInstances.optional().default(null)}).strict();
 const SpecUpdateInput=z.object(SpecBase).partial().extend({status:z.enum(["active","disabled"]).optional()}).strict();
 export const HostedWorkerInput=z.object({
  cpus:z.number().positive().max(4096),
@@ -43,21 +44,33 @@ export class HostedContainerStore {
  specs(includeDisabled=false):HostedSpec[]{
   return this.db.select().from(hostedSpecs).where(includeDisabled?undefined:eq(hostedSpecs.status,"active")).orderBy(asc(hostedSpecs.cpus),asc(hostedSpecs.memoryMib)).all();
  }
- /** How many additional instances of each spec can currently fit across accepting hosted Workers. */
- availableCounts(specs:Pick<HostedSpec,"id"|"cpus"|"memoryMib"|"diskGib"|"systemDiskGib">[]):Map<string,number>{
+ /** How many additional instances of each spec can currently fit across accepting hosted Workers, bounded by optional maxInstances. */
+ availableCounts(specs:Pick<HostedSpec,"id"|"cpus"|"memoryMib"|"diskGib"|"systemDiskGib"|"maxInstances">[]):Map<string,number>{
   const accepting=this.workers().filter(worker=>worker.accepting);
+  const holding=this.holdingCountsBySpec();
   const counts=new Map<string,number>();
   for(const spec of specs){
-   let total=0;
+   let physical=0;
    for(const worker of accepting){
     const remCpus=Math.max(0,worker.cpus-worker.allocated.cpus);
     const remMem=Math.max(0,worker.memoryMib-worker.allocated.memoryMib);
     const remDisk=Math.max(0,worker.diskGib-worker.allocated.diskGib);
     const diskCost=spec.diskGib+spec.systemDiskGib;
     const fits=Math.floor(Math.min((remCpus+1e-9)/spec.cpus,remMem/spec.memoryMib,remDisk/diskCost));
-    if(fits>0)total+=fits;
+    if(fits>0)physical+=fits;
    }
+   const limit=spec.maxInstances;
+   const total=limit===null || limit===undefined ? physical : Math.min(physical,Math.max(0,limit-(holding.get(spec.id)??0)));
    counts.set(spec.id,total);
+  }
+  return counts;
+ }
+ private holdingCountsBySpec(exceptInstanceId?:string):Map<string,number>{
+  const rows=this.db.select({id:hostedInstances.id,specId:hostedInstances.specId}).from(hostedInstances).where(inArray(hostedInstances.status,[...HOLDING])).all();
+  const counts=new Map<string,number>();
+  for(const row of rows){
+   if(row.id===exceptInstanceId)continue;
+   counts.set(row.specId,(counts.get(row.specId)??0)+1);
   }
   return counts;
  }
@@ -188,6 +201,7 @@ export class HostedContainerStore {
    const instance=this.requireInstance(id);
    if(instance.status!=="pending")throw new AgentError("hosted_instance_not_pending",409);
    const spec=this.requireSpec(instance.specId);
+   if(spec.maxInstances!==null && (this.holdingCountsBySpec().get(spec.id)??0)>=spec.maxInstances)throw new AgentError("hosted_spec_quota_reached",409);
    const candidates=this.db.select().from(hostedWorkers).where(eq(hostedWorkers.accepting,true)).orderBy(asc(hostedWorkers.workerId)).all()
     .filter(worker=>!input.workerId || worker.workerId===input.workerId);
    const worker=candidates.find(candidate=>this.fits(candidate,spec));
@@ -210,6 +224,8 @@ export class HostedContainerStore {
    if(instance.status!=="active" && instance.status!=="pending")throw new AgentError("hosted_instance_not_open",409);
    const spec=this.requireSpec(specId);
    if(spec.status!=="active")throw new AgentError("hosted_spec_disabled",409);
+   if(instance.status==="active" && spec.maxInstances!==null && (this.holdingCountsBySpec(id).get(spec.id)??0)>=spec.maxInstances)
+    throw new AgentError("hosted_spec_quota_reached",409);
    if(instance.workerId && !this.fits(this.requireWorker(instance.workerId),spec,id))throw new AgentError("hosted_capacity_unavailable",409);
    this.db.update(hostedInstances).set({specId,decidedByAccountId:admin,updatedAt:Date.now()}).where(eq(hostedInstances.id,id)).run();
    return this.requireInstance(id);

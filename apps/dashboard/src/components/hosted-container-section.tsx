@@ -17,7 +17,7 @@ import { WorkerRoutingFields, type WorkerRoutingOption } from "@/components/work
 import { apiFetch } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
 
-export interface HostedSpec { id: string; name: string; cpus: number; memoryMib: number; diskGib: number; systemDiskGib?: number; status: "active" | "disabled"; availableCount?: number }
+export interface HostedSpec { id: string; name: string; cpus: number; memoryMib: number; diskGib: number; systemDiskGib?: number; maxInstances?: number | null; status: "active" | "disabled"; availableCount?: number }
 export interface HostedInstance {
   id: string; status: "pending" | "active" | "releasing" | "released" | "rejected"; specId: string; workerId: string | null;
   rootAllowed: boolean; spec: HostedSpec;

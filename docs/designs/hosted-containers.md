@@ -17,7 +17,7 @@ Platform host
 
 | Table (migration `0020_hosted_containers`) | Meaning |
 | --- | --- |
-| `hosted_specs` | Preset sizes: name, CPUs, memory (MiB), system disk (GiB, default 10), data disk (GiB), active/disabled. Sizes are immutable while any open instance uses the spec |
+| `hosted_specs` | Preset sizes: name, CPUs, memory (MiB), system disk (GiB, default 10), data disk (GiB), optional `max_instances` stock cap, active/disabled. Resource sizes are immutable while any open instance uses the spec; `name` and `max_instances` remain editable |
 | `hosted_workers` | A registered platform Worker: allocatable CPUs, memory, disk, and whether it accepts new instances |
 | `hosted_instances` | One per Shadow: spec, hosted Worker (set on approval), root allowance, status `pending` → `active` → `releasing` → `released`, or `rejected` |
 

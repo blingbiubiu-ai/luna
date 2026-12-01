@@ -908,7 +908,7 @@ export function PlatformHostedPage() {
             <div>
               <h2 className="text-sm font-medium text-foreground">预设容器规格</h2>
               <p className="text-xs text-muted-foreground">
-                每个规格包含 CPU、内存、系统盘（/ 可写层）与数据盘（/home/luna）配额。在用实例为 0 时可直接编辑大小，有实例在用时可停用后新建。
+                每个规格包含 CPU、内存、系统盘（/ 可写层）与数据盘（/home/luna）配额。在用实例为 0 时可调整全部资源大小；已有在用实例时仍可随时修改「数量上限」控制可申请余量。
               </p>
             </div>
 
@@ -939,11 +939,16 @@ export function PlatformHostedPage() {
                         <TableCell className="tabular-nums text-muted-foreground">{spec.activeInstances ?? 0}</TableCell>
                         <TableCell className="tabular-nums">
                           {typeof spec.availableCount === "number" ? (
-                            spec.availableCount > 0 ? (
-                              <span className="font-medium text-emerald-700 dark:text-emerald-300">剩 {spec.availableCount} 个</span>
-                            ) : (
-                              <span className="text-amber-700 dark:text-amber-300">暂无余量</span>
-                            )
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {spec.availableCount > 0 ? (
+                                <span className="font-medium text-emerald-700 dark:text-emerald-300">剩 {spec.availableCount} 个</span>
+                              ) : (
+                                <span className="text-amber-700 dark:text-amber-300">暂无余量</span>
+                              )}
+                              {spec.maxInstances !== null && spec.maxInstances !== undefined && (
+                                <span className="text-[11px] text-muted-foreground">（上限 {spec.maxInstances}）</span>
+                              )}
+                            </div>
                           ) : (
                             <span className="text-muted-foreground">—</span>
                           )}
@@ -959,17 +964,15 @@ export function PlatformHostedPage() {
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex justify-end gap-1.5">
-                            {(spec.activeInstances ?? 0) === 0 && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={act.isPending}
-                                onClick={() => setEditSpecTarget(spec)}
-                              >
-                                编辑
-                              </Button>
-                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={act.isPending}
+                              onClick={() => setEditSpecTarget(spec)}
+                            >
+                              编辑
+                            </Button>
                             <Button
                               type="button"
                               size="sm"
@@ -1008,6 +1011,7 @@ export function PlatformHostedPage() {
           mode={editSpecTarget ? "edit" : "create"}
           open={createSpecOpen || Boolean(editSpecTarget)}
           initial={editSpecTarget ?? undefined}
+          lockedSizes={Boolean(editSpecTarget && (editSpecTarget.activeInstances ?? 0) > 0)}
           onOpenChange={open => {
             if (!open) {
               setCreateSpecOpen(false);
@@ -1592,6 +1596,7 @@ function SpecFormDialog({
   mode,
   open,
   initial,
+  lockedSizes = false,
   onOpenChange,
   busy,
   onSubmit,
@@ -1599,11 +1604,12 @@ function SpecFormDialog({
   mode: "create" | "edit";
   open: boolean;
   initial?: AdminSpec;
+  lockedSizes?: boolean;
   onOpenChange: (open: boolean) => void;
   busy: boolean;
-  onSubmit: (body: { name: string; cpus: number; memoryMib: number; diskGib: number; systemDiskGib: number }) => void;
+  onSubmit: (body: { name: string; cpus?: number; memoryMib?: number; diskGib?: number; systemDiskGib?: number; maxInstances: number | null }) => void;
 }) {
-  const [form, setForm] = useState({ name: "", cpus: "2", memoryGib: "4", systemDiskGib: "10", diskGib: "20" });
+  const [form, setForm] = useState({ name: "", cpus: "2", memoryGib: "4", systemDiskGib: "10", diskGib: "20", maxInstances: "" });
 
   useEffect(() => {
     if (open) {
@@ -1613,18 +1619,26 @@ function SpecFormDialog({
         memoryGib: String(initial ? Math.round((initial.memoryMib / 1024) * 10) / 10 : 4),
         systemDiskGib: String(initial?.systemDiskGib ?? 10),
         diskGib: String(initial?.diskGib ?? 20),
+        maxInstances: initial?.maxInstances !== null && initial?.maxInstances !== undefined ? String(initial.maxInstances) : "",
       });
     }
-  }, [open, initial?.id, initial?.name, initial?.cpus, initial?.memoryMib, initial?.diskGib, initial?.systemDiskGib]);
+  }, [open, initial?.id, initial?.name, initial?.cpus, initial?.memoryMib, initial?.diskGib, initial?.systemDiskGib, initial?.maxInstances]);
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    const trimmedMax = form.maxInstances.trim();
+    const maxInstances = trimmedMax === "" ? null : Number(trimmedMax);
+    if (lockedSizes) {
+      onSubmit({ name: form.name.trim(), maxInstances });
+      return;
+    }
     onSubmit({
       name: form.name.trim(),
       cpus: Number(form.cpus),
       memoryMib: Math.round(Number(form.memoryGib) * 1024),
       diskGib: Number(form.diskGib),
       systemDiskGib: Number(form.systemDiskGib),
+      maxInstances,
     });
   }
 
@@ -1635,7 +1649,9 @@ function SpecFormDialog({
           <DialogTitle>{mode === "edit" ? "编辑托管容器规格" : "新建托管容器规格"}</DialogTitle>
           <DialogDescription>
             {mode === "edit"
-              ? "修改该规格的资源配额（仅在用实例为 0 时可调整）。"
+              ? lockedSizes
+                ? "该规格已有在用实例，CPU/内存/磁盘大小已锁定，但仍可随时修改名称与数量上限。"
+                : "修改该规格的资源配额与数量上限。"
               : "创建后用户可在分身设置中选择该规格申请托管容器。"}
           </DialogDescription>
         </DialogHeader>
@@ -1657,6 +1673,7 @@ function SpecFormDialog({
               <Input
                 id="spec-cpus"
                 required
+                disabled={lockedSizes}
                 type="number"
                 min="0.5"
                 step="0.5"
@@ -1669,6 +1686,7 @@ function SpecFormDialog({
               <Input
                 id="spec-mem"
                 required
+                disabled={lockedSizes}
                 type="number"
                 min="0.5"
                 step="0.5"
@@ -1681,6 +1699,7 @@ function SpecFormDialog({
               <Input
                 id="spec-sysdisk"
                 required
+                disabled={lockedSizes}
                 type="number"
                 min="1"
                 step="1"
@@ -1693,6 +1712,7 @@ function SpecFormDialog({
               <Input
                 id="spec-disk"
                 required
+                disabled={lockedSizes}
                 type="number"
                 min="1"
                 step="1"
@@ -1700,6 +1720,21 @@ function SpecFormDialog({
                 onChange={e => setForm({ ...form, diskGib: e.target.value })}
               />
             </div>
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="spec-max-instances" className="text-sm font-medium">数量上限（可选，留空不限）</label>
+            <Input
+              id="spec-max-instances"
+              type="number"
+              min="0"
+              step="1"
+              value={form.maxInstances}
+              onChange={e => setForm({ ...form, maxInstances: e.target.value })}
+              placeholder="留空按节点剩余容量自动计算，填 0 可暂锁该规格"
+            />
+            <p className="text-xs text-muted-foreground">
+              剩余可开数取「节点物理可放数量」与「数量上限 - 当前在用数」的较小值。
+            </p>
           </div>
           <p className="text-xs text-muted-foreground">
             系统盘仅统计容器可写层（不含共享基础镜像），一般 5~10G 即可；如需允许 Root 安装系统包建议 10~15G。

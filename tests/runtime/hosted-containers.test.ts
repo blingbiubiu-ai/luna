@@ -176,3 +176,22 @@ test("hosted binding codes, platform pool visibility across admins, upgrade rout
  expect(script).toContain("--hosted) HOSTED=\"1\"; shift ;;");
  expect(script).toContain("INIT_ARGS+=(--hosted)");
 });
+
+test("spec maxInstances caps availableCount, blocks approval over cap, and remains editable while in use",()=>{
+ const spec=store.createSpec("admin",{...small,maxInstances:1});
+ pool(8,16384,200);
+ // Physical capacity fits 4, but maxInstances caps availableCount to 1.
+ expect(store.specsWithAvailability()[0]?.availableCount).toBe(1);
+ const first=store.request("alice",alice,spec.id);
+ store.approve("admin",first.id);
+ expect(store.specsWithAvailability()[0]?.availableCount).toBe(0);
+ const second=store.request("bob",bob,spec.id);
+ expect(()=>store.approve("admin",second.id)).toThrow("hosted_spec_quota_reached");
+ // Admin can raise maxInstances even while spec is in use.
+ expect(store.updateSpec(spec.id,{maxInstances:2}).maxInstances).toBe(2);
+ expect(store.specsWithAvailability()[0]?.availableCount).toBe(1);
+ expect(store.approve("admin",second.id).status).toBe("active");
+ // Clearing maxInstances (null) restores pure physical capacity calculation.
+ expect(store.updateSpec(spec.id,{maxInstances:null}).maxInstances).toBeNull();
+ expect(store.specsWithAvailability()[0]?.availableCount).toBe(2);
+});
