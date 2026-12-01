@@ -8,6 +8,7 @@ export interface WorkerImageRelease {
   variant: WorkerImageVariant;
   label: string;
   image: string;
+  version: string | null;
   digest: string | null;
 }
 
@@ -85,6 +86,8 @@ export function getWorkerReleaseManifest(
   const bundle = readWorkerBundle(env);
   const generalImage = env.LUNA_WORKER_IMAGE_GENERAL?.trim() || DEFAULT_GENERAL_IMAGE;
   const developerImage = env.LUNA_WORKER_IMAGE_DEVELOPER?.trim() || DEFAULT_DEVELOPER_IMAGE;
+  const generalVersion = env.LUNA_WORKER_IMAGE_GENERAL_VERSION?.trim() || null;
+  const developerVersion = env.LUNA_WORKER_IMAGE_DEVELOPER_VERSION?.trim() || null;
   const generalDigest = normalizeDigest(env.LUNA_WORKER_IMAGE_GENERAL_DIGEST);
   const developerDigest = normalizeDigest(env.LUNA_WORKER_IMAGE_DEVELOPER_DIGEST);
   return {
@@ -100,12 +103,14 @@ export function getWorkerReleaseManifest(
         variant: "general",
         label: "通用版 (General)",
         image: generalImage,
+        version: generalVersion,
         digest: generalDigest,
       },
       developer: {
         variant: "developer",
         label: "开发版 (Developer)",
         image: developerImage,
+        version: developerVersion,
         digest: developerDigest,
       },
     },

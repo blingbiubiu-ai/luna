@@ -45,14 +45,17 @@ export function UpgradeWorkerDialog({
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
 
+  const detectedVariant: "developer" | "general" =
+    worker.health?.imageVariant === "developer" || worker.health?.imageRef?.includes("luna-runner-developer")
+      ? "developer"
+      : "general";
+  const platformImage = release?.images[detectedVariant]?.image ?? "";
+  const currentRef = worker.health?.imageRef;
   const defaultImage =
-    worker.health?.imageRef
-    ?? (worker.health?.imageVariant === "developer"
-      ? release?.images.developer.image
-      : worker.health?.imageVariant === "general"
-        ? release?.images.general.image
-        : release?.images.general.image)
-    ?? "";
+    (hasNewImageVersion && platformImage)
+    || (currentRef && currentRef.includes("/") ? currentRef : platformImage)
+    || currentRef
+    || "";
 
   const [upgradeWorker, setUpgradeWorker] = useState(hasNewWorkerVersion && worker.health?.managedBinary !== false);
   const [upgradeImage, setUpgradeImage] = useState(hasNewImageVersion);
@@ -155,15 +158,23 @@ export function UpgradeWorkerDialog({
           </div>
           <div className="space-y-0.5 font-mono text-xs text-muted-foreground">
             <p>当前镜像：{worker.health?.imageRef ?? "未记录（将按下方目标镜像拉取）"}</p>
-            <p>当前 Digest：{shortDigest(worker.health?.imageRepoDigest ?? worker.health?.imageDigest)}</p>
             {(() => {
-              const targetDigest =
+              const matchedRelease =
                 imageRef === release?.images.developer.image
-                  ? release?.images.developer.digest
+                  ? release?.images.developer
                   : imageRef === release?.images.general.image
-                    ? release?.images.general.digest
-                    : null;
-              return targetDigest ? <p>目标 Digest：{shortDigest(targetDigest)}</p> : null;
+                    ? release?.images.general
+                    : release?.images[detectedVariant];
+              const currentD = shortDigest(worker.health?.imageRepoDigest ?? worker.health?.imageDigest);
+              const targetLabel = matchedRelease?.version
+                ? `${matchedRelease.version}${matchedRelease.digest ? ` (${shortDigest(matchedRelease.digest)})` : ""}`
+                : matchedRelease?.digest
+                  ? shortDigest(matchedRelease.digest)
+                  : null;
+              return <p>
+                镜像版本：{currentD}
+                {targetLabel ? ` → ${targetLabel}${hasNewImageVersion ? "（有更新）" : "（已是最新）"}` : ""}
+              </p>;
             })()}
           </div>
 

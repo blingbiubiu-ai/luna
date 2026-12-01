@@ -127,7 +127,9 @@ export function AccountWorkers() {
       : health?.imageVariant === "general" || health?.imageRef?.includes("luna-runner")
         ? "general"
         : undefined;
-    const targetImageDigest = variantKey ? releaseQuery.data?.images[variantKey]?.digest ?? null : null;
+    const targetImageRelease = variantKey ? releaseQuery.data?.images[variantKey] : undefined;
+    const targetImageDigest = targetImageRelease?.digest ?? null;
+    const targetImageVersion = targetImageRelease?.version ?? null;
     const hasNewImageVersion = Boolean(
       targetImageDigest
       && health?.imageDigest !== targetImageDigest
@@ -173,7 +175,7 @@ export function AccountWorkers() {
         ) : null}
         {hasNewImageVersion && (
           <span className="mt-1 inline-block rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400">
-            镜像有新版本
+            镜像有新版本{targetImageVersion ? ` (${targetImageVersion})` : ""}
           </span>
         )}
         {health?.error && <p className="mt-1 break-words text-xs text-destructive">{health.error}</p>}
