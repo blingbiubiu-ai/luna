@@ -1,6 +1,6 @@
 import {and, eq, isNull, notInArray} from "drizzle-orm";
 import type {DrizzleDB} from "@/data";
-import {messages, sessions, tasks, users} from "@/data/schema";
+import {messages, sessions, shadowHeartbeats, tasks, users, type MemoryCoreScope} from "@/data/schema";
 import {AuthorizationRuleStore} from "@/server/policy/authorization-rule-store";
 import {ruleMatchesOperation} from "@/server/policy/operation-policy";
 import {AgentError, AgentStore} from "./agent-store";
@@ -43,6 +43,16 @@ export function memoryChat(db: DrizzleDB, sessionId: string | null): string | nu
   return row?.kind === "main" ? row.chatId : null;
 }
 
+function memoryCoreScope(db: DrizzleDB, invocation: Pick<MemoryInvocation, "sessionId" | "taskId">, routineKind?: SelfRoutineKind): MemoryCoreScope {
+  if (invocation.taskId !== null) return "task";
+  if (routineKind === "heartbeat") return "heartbeat";
+  if (invocation.sessionId) {
+    const hb = db.select({shadowId: shadowHeartbeats.shadowId}).from(shadowHeartbeats).where(eq(shadowHeartbeats.sessionId, invocation.sessionId)).get();
+    if (hb) return "heartbeat";
+  }
+  return "main";
+}
+
 /**
  * Memory scope of a Runner invocation. The actor is trusted when it owns the
  * Agent or holds an allow rule for `memory.write`; an explicit deny blocks the
@@ -59,6 +69,7 @@ export function memoryAccess(
   if (rule("deny", "memory.read")) throw new AgentError("memory_access_denied", 403);
   const owner = new AgentStore(db).isOwnerUser(invocation.agentId, invocation.actorUserId);
   const chatId = memoryChat(db, invocation.sessionId);
+  const coreScope = memoryCoreScope(db, invocation, routineKind);
   return {
     // Consolidation is queued by Service for the owner and has to see everything it tidies.
     viewer: kind === "consolidation" && owner ? {agentId: invocation.agentId, all: true}
@@ -69,7 +80,8 @@ export function memoryAccess(
           actorUserId: invocation.actorUserId,
           owner,
           chatId,
-          ...(routineKind === "heartbeat" && owner ? {shadowSelf: true} : {}),
+          coreScope,
+          ...(coreScope === "heartbeat" && owner ? {shadowSelf: true} : {}),
         },
     writer: () => {
       if (rule("deny", "memory.write")) throw new AgentError("memory_access_denied", 403);

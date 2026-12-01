@@ -187,3 +187,55 @@ test("an entry recalled into a committed turn counts as used; standing entries d
   expect(used[entry.id]).toBeGreaterThan(1);
   expect(used[core.id]).toBe(1);
 });
+
+test("scoped core entries inject only into matching Main, Task or Heartbeat invocations", () => {
+  const hbRule = store.add(elsewhere(), {type: "procedure", title: "心跳专享", description: "只在心跳注入", body: "b", core: true, coreScopes: ["heartbeat"]});
+  const taskRule = store.add(elsewhere(), {type: "procedure", title: "任务专享", description: "只在任务注入", body: "b", core: true, coreScopes: ["task"]});
+  const globalRule = store.add(elsewhere(), {...rule, title: "全局规则", coreScopes: null});
+
+  // Main session gets only globalRule (not hbRule or taskRule)
+  const mainFirst = turn("你好")!;
+  expect(mainFirst).toContain(globalRule.title);
+  expect(mainFirst).not.toContain(hbRule.title);
+  expect(mainFirst).not.toContain(taskRule.title);
+
+  // A later update to a task-only core entry must not be pushed into the resumed Main session
+  store.update(elsewhere(), all, taskRule.id, {expectedRevision: 1, title: "任务专享v2"});
+  expect(turn("继续")).toBeUndefined();
+
+  // Task invocation gets globalRule + taskRule (not hbRule)
+  const ownerId = new AgentStore(db.db).ownerUserId(scope.agentId);
+  db.db.insert(schema.tasks).values({
+    id: "task-1", agent_id: scope.agentId, shadow_id: scope.shadowId, type: "general", title: "Task 1", status: "running",
+    creator_user_id: ownerId, primary_session_id: "session", created_at: 1, updated_at: 1, last_activity_at: 1,
+  }).run();
+  db.db.insert(schema.runnerContexts).values({
+    id: "rc-task", agent_id: scope.agentId, shadow_id: scope.shadowId, owner_type: "task", owner_id: "task-1",
+    runner_type: "claude", runner_root_path: "/tmp/rc-task", runner_session_id: "provider-task", created_at: 1, updated_at: 1,
+  }).run();
+  const taskText = memoryInjection(db.db, {
+    agentId: scope.agentId, shadowId: scope.shadowId, actorUserId: ownerId,
+    sessionId: "session", taskId: "task-1", runnerContextId: "rc-task",
+  }).text!;
+  expect(taskText).toContain(globalRule.title);
+  expect(taskText).toContain("任务专享v2");
+  expect(taskText).not.toContain(hbRule.title);
+
+  // Heartbeat session gets globalRule + hbRule (not taskRule)
+  const baseSession = db.db.select().from(schema.sessions).where(eq(schema.sessions.id, "session")).get()!;
+  db.db.insert(schema.sessions).values({
+    ...baseSession, id: "hb-session", title: "心跳",
+  }).run();
+  db.db.insert(schema.shadowHeartbeats).values({
+    shadowId: scope.shadowId, agentId: scope.agentId, sessionId: "hb-session",
+    cursorAt: 0, coveredFrom: 0, lastQueuedAt: 0, updatedAt: 1,
+  }).run();
+  const hbContextId = contexts.resolveForSession("hb-session", "codex").id;
+  const hbText = memoryInjection(db.db, {
+    agentId: scope.agentId, shadowId: scope.shadowId, actorUserId: ownerId,
+    sessionId: "hb-session", taskId: null, runnerContextId: hbContextId,
+  }).text!;
+  expect(hbText).toContain(globalRule.title);
+  expect(hbText).toContain(hbRule.title);
+  expect(hbText).not.toContain("任务专享v2");
+});

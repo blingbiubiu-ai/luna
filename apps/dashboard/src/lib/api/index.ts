@@ -109,6 +109,7 @@ export type {
   DashboardTask,
   DashboardMemory,
   DashboardMemoryChangeKind,
+  DashboardMemoryCoreScope,
   DashboardMemoryFields,
   DashboardMemoryFilter,
   DashboardMemoryOriginKind,

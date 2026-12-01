@@ -3,7 +3,7 @@ import {HTTPException} from "hono/http-exception";
 import {inArray} from "drizzle-orm";
 import {z} from "zod";
 import type {DrizzleDB} from "@/data";
-import {agentShadows, channelSurfaces, MEMORY_ORIGIN_KINDS, MEMORY_STATUSES, MEMORY_TYPES, users} from "@/data/schema";
+import {agentShadows, channelSurfaces, MEMORY_CORE_SCOPES, MEMORY_ORIGIN_KINDS, MEMORY_STATUSES, MEMORY_TYPES, users} from "@/data/schema";
 import {PlatformSettingsStore} from "@/platform/platform-settings-store";
 import {AgentError, AgentStore} from "@/agents/agent-store";
 import {AgentMemoryStore, MemoryConflictError, type MemoryRecord, type MemoryViewer, type MemoryWriter, MemoryTypeFactsError} from "@/agents/agent-memory-store";
@@ -12,7 +12,9 @@ import {isGuardResponse, requireDashboardOnly} from "../auth/guards";
 const fields = {
   type: z.enum(MEMORY_TYPES), title: z.string(), description: z.string(), body: z.string(),
   subjectId: z.string().min(1).max(128).nullable().optional(),
+  visibility: z.enum(["agent", "shadow"]).optional(),
   core: z.boolean().optional(),
+  coreScopes: z.array(z.enum(MEMORY_CORE_SCOPES)).nullable().optional(),
   expiresAt: z.number().int().positive().nullable().optional(),
 };
 const listQuery = z.object({
@@ -21,13 +23,13 @@ const listQuery = z.object({
   originShadowId: z.string().min(1).optional(), core: z.enum(["true", "false"]).optional(), trusted: z.enum(["true", "false"]).optional(), query: z.string().max(200).optional(),
   sort: z.enum(["updatedAt", "createdAt"]).optional(), limit: z.coerce.number().int().min(1).max(200).default(50), offset: z.coerce.number().int().min(0).default(0),
 });
-/** `shadowId` names the Shadow a new persona entry belongs to. */
-const addBody = z.object({...fields, shadowId: z.string().min(1).max(128).optional()}).strict();
+/** `shadowId` names the Shadow a new persona or shadow-private entry belongs to. */
+const addBody = z.object({...fields, shadowId: z.string().min(1).max(128).nullable().optional()}).strict();
 const revision = z.number().int().positive();
 /** The owner may say why; a revert without one records which revision it went back to. */
 const reason = z.string().max(1000).optional();
 const replaceField = z.array(z.object({old: z.string().min(1), new: z.string()}).strict()).min(1).max(50).optional();
-const updateBody = z.object(fields).partial().extend({expectedRevision: revision, reason, replace: replaceField}).strict()
+const updateBody = z.object(fields).partial().extend({expectedRevision: revision, reason, replace: replaceField, shadowId: z.string().min(1).max(128).nullable().optional()}).strict()
   .refine(value => value.body === undefined || value.replace === undefined, {message: "Use either body or replace, not both."});
 const revertBody = z.object({revision, expectedRevision: revision, reason}).strict();
 
@@ -100,15 +102,31 @@ export function createAgentMemoryRoutes(db: DrizzleDB) {
     .post("/:agentId/memories", async c => {
       const {writer} = owner(c);
       const {shadowId, ...input} = addBody.parse(await c.req.json());
-      if (input.type !== "persona") return c.json({memory: named([store.add(writer, input)])[0]}, 201);
-      const shadow = shadowId ? new AgentStore(db).shadow(shadowId) : undefined;
-      if (!shadow || shadow.agentId !== writer.agentId || shadow.status === "deleted") throw new AgentError("invalid_memory_persona", 400);
-      return c.json({memory: named([store.add({...writer, shadowId: shadow.id}, input)])[0]}, 201);
+      const resolveShadow = (code: string) => {
+        const shadow = shadowId ? new AgentStore(db).shadow(shadowId) : undefined;
+        if (!shadow || shadow.agentId !== writer.agentId || shadow.status === "deleted") throw new AgentError(code, 400);
+        return shadow;
+      };
+      if (input.type === "persona") {
+        const shadow = resolveShadow("invalid_memory_persona");
+        return c.json({memory: named([store.add({...writer, shadowId: shadow.id}, input)])[0]}, 201);
+      }
+      if (input.visibility === "shadow") {
+        const shadow = resolveShadow("invalid_memory_visibility");
+        return c.json({memory: named([store.add({...writer, shadowId: shadow.id}, input)])[0]}, 201);
+      }
+      return c.json({memory: named([store.add(writer, input)])[0]}, 201);
     })
     .put("/:agentId/memories/:id", async c => {
       const {viewer, writer} = owner(c);
-      const {reason, ...input} = updateBody.parse(await c.req.json());
-      return c.json({memory: named([store.update({...writer, reason}, viewer, c.req.param("id"), input)])[0]});
+      const {reason, shadowId, ...input} = updateBody.parse(await c.req.json());
+      let originShadowId: string | undefined;
+      if (shadowId !== undefined && shadowId !== null) {
+        const shadow = new AgentStore(db).shadow(shadowId);
+        if (!shadow || shadow.agentId !== writer.agentId || shadow.status === "deleted") throw new AgentError("invalid_memory_visibility", 400);
+        originShadowId = shadow.id;
+      }
+      return c.json({memory: named([store.update({...writer, reason}, viewer, c.req.param("id"), {...input, ...(originShadowId !== undefined ? {originShadowId} : {})})])[0]});
     })
     .delete("/:agentId/memories/:id", c => {
       const {viewer, writer} = owner(c);

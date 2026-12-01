@@ -176,6 +176,13 @@
       "when": 1797206400000,
       "tag": "0025_registration_invites",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797379200000,
+      "tag": "0026_agent_memory_core_scopes",
+      "breakpoints": true
     }
   ]
 }

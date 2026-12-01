@@ -8,8 +8,10 @@ import {lunaAgents} from "./luna-agents";
  * timeline; they are never core, never recalled by a message and fade by age.
  */
 export const MEMORY_TYPES = ["persona", "person", "chat", "feedback", "project", "procedure", "reference", "episode"] as const;
+export const MEMORY_CORE_SCOPES = ["main", "task", "heartbeat"] as const;
 export const MEMORY_ORIGIN_KINDS = ["inline", "reflection", "consolidation", "owner", "migration"] as const;
 export type MemoryType = typeof MEMORY_TYPES[number];
+export type MemoryCoreScope = typeof MEMORY_CORE_SCOPES[number];
 /** A change is made by one of the writers above, or by Service forgetting an entry. */
 export const MEMORY_CHANGE_KINDS = [...MEMORY_ORIGIN_KINDS, "forgetting"] as const;
 export const MEMORY_STATUSES = ["active", "deleted", "archived"] as const;
@@ -44,6 +46,8 @@ export const agentMemories = sqliteTable("agent_memories", {
   supersededBy: text("superseded_by"),
   /** Core entries are told to every conversation at its start and are never forgotten. */
   core: integer("core", {mode: "boolean"}).notNull(),
+  /** Optional session/runner scopes where a core entry is injected; null means all scopes. */
+  coreScopes: text("core_scopes_json", {mode: "json"}).$type<MemoryCoreScope[] | null>(),
   /** When set, the entry is archived once this time has passed. */
   expiresAt: integer("expires_at"),
   /** Last time a Runner read the body or anyone changed the entry. */
@@ -78,6 +82,8 @@ export interface MemorySnapshot {
   supersededBy: string | null;
   trusted: boolean;
   core: boolean;
+  /** Absent in revisions written before coreScopes existed; null means all scopes. */
+  coreScopes?: MemoryCoreScope[] | null;
   expiresAt: number | null;
   /** Absent in revisions written before episodes existed. */
   occurredAt?: number | null;

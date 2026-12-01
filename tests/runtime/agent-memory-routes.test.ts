@@ -164,3 +164,33 @@ test("owner PUT accepts partial replace and rejects body+replace", async () => {
     body: {memory: {revision: 2, body: "我是数字员工。\n\n保留段落。"}},
   });
 });
+
+test("owner can set and change visibility (agent <-> shadow) and coreScopes via Dashboard routes", async () => {
+  const call = dashboard("alice");
+  // Create shadow-private core memory scoped to heartbeat
+  const created = await call("POST", "", {
+    ...note, type: "procedure", visibility: "shadow", shadowId: a.shadowId, core: true, coreScopes: ["heartbeat"],
+  });
+  expect(created).toMatchObject({
+    status: 201,
+    body: {memory: {visibility: "shadow", originShadowId: a.shadowId, core: true, coreScopes: ["heartbeat"]}},
+  });
+  // Switch to shared agent visibility and expand coreScopes
+  const shared = await call("PUT", `/${created.body.memory.id}`, {
+    expectedRevision: 1, visibility: "agent", coreScopes: ["heartbeat", "main"],
+  });
+  expect(shared).toMatchObject({
+    status: 200,
+    body: {memory: {visibility: "agent", core: true, coreScopes: ["main", "heartbeat"], revision: 2}},
+  });
+  // Switch a Dashboard-created agent memory (originShadowId null) to shadow-private by providing shadowId
+  const dashCreated = (await call("POST", "", {...note, type: "feedback"})).body.memory;
+  expect(dashCreated).toMatchObject({visibility: "agent", originShadowId: null});
+  const narrowed = await call("PUT", `/${dashCreated.id}`, {
+    expectedRevision: 1, visibility: "shadow", shadowId: a.shadowId,
+  });
+  expect(narrowed).toMatchObject({
+    status: 200,
+    body: {memory: {visibility: "shadow", originShadowId: a.shadowId, revision: 2}},
+  });
+});

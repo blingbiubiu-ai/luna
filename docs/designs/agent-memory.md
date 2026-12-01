@@ -136,12 +136,22 @@ been doing lately".
 
 ### Core entries
 
-A core entry is told to every conversation at its start and is never forgotten
+A core entry is told to matching conversations at their start and is never forgotten
 for lack of use. Only trusted writers may mark an entry core and `person` and
 `chat` entries cannot be core. Core is for rules that must hold whatever the
 conversation is about and that the topic would not bring to mind; a preference
 tied to one kind of work stays a normal entry and is recalled when that work
 comes up.
+
+An optional `core_scopes` (`core_scopes_json`) field narrows which execution
+contexts receive a core entry as standing memory: `null` (default) injects into
+all contexts, while a non-empty subset of `["main", "task", "heartbeat"]`
+restricts standing injection and resumed-turn core updates to those runner
+contexts (`main` for Main/Work sessions, `task` for Task Runs, `heartbeat` for
+the Shadow's dedicated heartbeat session). Selecting all three scopes normalizes
+to `null`, and disabling `core` clears `core_scopes` to `null`. `core_scopes`
+only controls standing injection — it never hides an entry from `luna memory
+list`, `search`, `get`, or keyword recall.
 
 There are two allowances. Core entries with `visibility=agent` are told to every
 Shadow and an Agent holds at most `memory.core_limit` (30) of them. Core entries

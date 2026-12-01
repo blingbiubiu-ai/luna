@@ -15,6 +15,7 @@ import { ApiFetchError } from "@/lib/api/client";
 import type {
   DashboardMemory,
   DashboardMemoryChangeKind,
+  DashboardMemoryCoreScope,
   DashboardMemoryFields,
   DashboardMemoryFilter,
   DashboardMemoryRevision,
@@ -56,14 +57,26 @@ const ORIGIN_LABEL: Record<DashboardMemoryChangeKind, string> = {
   forgetting: "自动遗忘",
 };
 const STATUS_LABEL: Record<DashboardMemoryStatus, string> = { active: "有效", deleted: "已删除", archived: "已遗忘" };
-const EMPTY_MEMORY: DashboardMemoryFields = { type: "project", title: "", description: "", body: "", subjectId: null, core: false, expiresAt: null };
-const EMPTY_PERSONA: DashboardMemoryFields = { type: "persona", title: "", description: "", body: "", subjectId: null, core: false, expiresAt: null };
+const CORE_SCOPE_OPTIONS: readonly { value: DashboardMemoryCoreScope; label: string; short: string }[] = [
+  { value: "main", label: "对话 (Main)", short: "对话" },
+  { value: "task", label: "任务 (Task)", short: "任务" },
+  { value: "heartbeat", label: "心跳 (Heartbeat)", short: "心跳" },
+];
+const CORE_SCOPE_LABEL: Record<DashboardMemoryCoreScope, string> = { main: "对话", task: "任务", heartbeat: "心跳" };
+const formatCoreScopes = (scopes: readonly DashboardMemoryCoreScope[] | null | undefined) =>
+  !scopes?.length || scopes.length >= CORE_SCOPE_OPTIONS.length
+    ? "全部会话"
+    : CORE_SCOPE_OPTIONS.filter(option => scopes.includes(option.value)).map(option => CORE_SCOPE_LABEL[option.value]).join("、");
+const sameCoreScopes = (a: readonly DashboardMemoryCoreScope[] | null | undefined, b: readonly DashboardMemoryCoreScope[] | null | undefined) =>
+  formatCoreScopes(a) === formatCoreScopes(b);
+const EMPTY_MEMORY: DashboardMemoryFields = { type: "project", title: "", description: "", body: "", subjectId: null, visibility: "agent", core: false, coreScopes: null, expiresAt: null };
+const EMPTY_PERSONA: DashboardMemoryFields = { type: "persona", title: "", description: "", body: "", subjectId: null, visibility: "shadow", core: false, coreScopes: null, expiresAt: null };
 const PAGE_SIZE = 50;
 
 const day = (time: number) => new Date(time).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 const dateInput = (time: number | null) => time === null ? "" : new Date(time).toISOString().slice(0, 10);
-const fieldsOf = ({ type, title, description, body, subjectId, core, expiresAt }: DashboardMemoryFields): DashboardMemoryFields => ({
-  type, title, description, body, subjectId, core, expiresAt,
+const fieldsOf = ({ type, title, description, body, subjectId, visibility, core, coreScopes, expiresAt }: DashboardMemoryFields): DashboardMemoryFields => ({
+  type, title, description, body, subjectId, visibility: visibility ?? (type === "persona" || type === "chat" ? "shadow" : "agent"), core, coreScopes: core ? (coreScopes ?? null) : null, expiresAt,
 });
 /** What a version changed against the one before it, in a few words; the first version created the entry. */
 function changeSummary(current: DashboardMemoryRevision["snapshot"], previous: DashboardMemoryRevision["snapshot"] | undefined): string {
@@ -77,6 +90,7 @@ function changeSummary(current: DashboardMemoryRevision["snapshot"], previous: D
   if (previous.subjectId !== current.subjectId) parts.push("改了关联对象");
   if (previous.visibility !== current.visibility) parts.push(current.visibility === "shadow" ? "改为分身私有" : "改为分身间共享");
   if (previous.core !== current.core) parts.push(current.core ? "设为核心" : "取消核心");
+  else if (current.core && !sameCoreScopes(previous.coreScopes, current.coreScopes)) parts.push(`核心注入范围改为${formatCoreScopes(current.coreScopes)}`);
   if (previous.expiresAt !== current.expiresAt) parts.push(current.expiresAt === null ? "取消有效期" : `有效期至 ${dateInput(current.expiresAt)}`);
   if (!previous.trusted && current.trusted) parts.push("确认受信");
   return parts.length ? parts.join("；") : "内容未变";
@@ -103,6 +117,8 @@ const ERROR_TEXT: Record<string, string> = {
   invalid_memory_body: "正文不能为空，且不超过 8 KB。",
   invalid_memory_subject: "人物记忆需要填写关联用户 ID，群聊记忆的关联群不能修改，其他类型不能填写。",
   invalid_memory_core: "人物、群聊和人格记忆不能设为核心。",
+  invalid_memory_core_scopes: "核心注入范围至少需要选择一个会话类型（对话、任务或心跳）。",
+  invalid_memory_visibility: "设为分身私有需要选择一个有效分身；群聊与人格记忆必须为分身私有。",
   memory_chat_unavailable: "群聊记忆只能在它所属的群或私聊里由对话写入，这里不能新建或改成群聊记忆。",
   invalid_memory_persona: "人格记忆需要选择所属分身，且不能设置有效期。",
   invalid_memory_expiry: "有效期无效。",
@@ -157,6 +173,7 @@ function MemoryWorkspace({ agentId, agentName, defaultShadowId }: { agentId: str
   const [draft, setDraft] = useState<DashboardMemoryFields>();
   const [editReason, setEditReason] = useState("");
   const [newPersonaShadow, setNewPersonaShadow] = useState("");
+  const [visibilityShadowId, setVisibilityShadowId] = useState("");
 
   const isMem = surface === "memories";
   const isPersona = surface === "persona";
@@ -226,6 +243,7 @@ function MemoryWorkspace({ agentId, agentName, defaultShadowId }: { agentId: str
     setPreviewPrompt(false);
     if (isMem) {
       setDraft(EMPTY_MEMORY);
+      setVisibilityShadowId(memShadowId || defaultShadowId || shadows[0]?.id || "");
     } else {
       setDraft(EMPTY_PERSONA);
       setNewPersonaShadow(personaFilterShadowId || defaultShadowId || shadows[0]?.id || "");
@@ -237,6 +255,7 @@ function MemoryWorkspace({ agentId, agentName, defaultShadowId }: { agentId: str
     setPreviewPrompt(false);
     setSelectedId(entry.id);
     setDraft(fieldsOf(entry));
+    setVisibilityShadowId(entry.originShadowId || defaultShadowId || shadows[0]?.id || "");
     setEditReason("");
     setEditorMode("edit");
   };
@@ -616,7 +635,11 @@ function MemoryWorkspace({ agentId, agentName, defaultShadowId }: { agentId: str
                       {memory.type === "persona" && memory.originShadowName && (
                         <Badge variant="outline" className="px-2 py-0 text-xs text-muted-foreground">{memory.originShadowName}</Badge>
                       )}
-                      {memory.core && <Badge className="px-2 py-0 text-xs">核心</Badge>}
+                      {memory.core && (
+                        <Badge className="px-2 py-0 text-xs">
+                          {memory.coreScopes?.length ? `核心·${formatCoreScopes(memory.coreScopes)}` : "核心"}
+                        </Badge>
+                      )}
                       {memory.status !== "active" && <Badge variant="outline" className="px-2 py-0 text-xs">{STATUS_LABEL[memory.status]}</Badge>}
                       {!memory.trusted && (
                         <span className="shrink-0 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-900 dark:text-amber-200">
@@ -739,7 +762,7 @@ function MemoryWorkspace({ agentId, agentName, defaultShadowId }: { agentId: str
                               disabled={pending}
                               onClick={() => editDraft({
                                 type: t,
-                                ...(t === "person" ? { core: false } : t === "chat" ? { core: false, subjectId: selected?.subjectId ?? null } : { subjectId: null }),
+                                ...(t === "person" ? { core: false, coreScopes: null } : t === "chat" ? { core: false, coreScopes: null, subjectId: selected?.subjectId ?? null } : { subjectId: null }),
                               })}
                               className={`min-w-0 cursor-pointer rounded-xl border px-3 py-2.5 text-left transition-colors ${
                                 active ? "border-primary bg-accent" : "border-border bg-card hover:bg-accent/60"
@@ -858,34 +881,129 @@ function MemoryWorkspace({ agentId, agentName, defaultShadowId }: { agentId: str
                   </div>
 
                   {!isPersona && (
-                    <div className={`${cardClass} flex flex-wrap items-center justify-between gap-4 p-4`}>
-                      <label className="flex cursor-pointer items-start gap-2.5 text-xs" title="核心记忆在每个会话开始时都会告诉分身，且不会被遗忘">
-                        <input
-                          type="checkbox"
-                          aria-label="核心记忆"
-                          checked={form.core}
-                          disabled={pending || isPerson || isChat}
-                          className="mt-0.5 accent-primary"
-                          onChange={event => editDraft({ core: event.target.checked })}
-                        />
-                        <span className="space-y-0.5">
-                          <span className="block font-medium text-foreground">设为常驻核心记忆（Core）</span>
-                          <span className="block text-muted-foreground">
-                            每次会话开始时都会告知分身，且不会因长期未读取而遗忘{isPerson ? "（人物记忆不可设为核心）" : isChat ? "（群聊记忆已在该群每次会话开始时告知，不可设为核心）" : ""}
+                    <div className={`${cardClass} space-y-3 p-4`}>
+                      <div className="flex flex-wrap items-center gap-2 border-b border-border/60 pb-3 text-xs">
+                        <span className="font-medium text-muted-foreground">可见范围</span>
+                        <button
+                          type="button"
+                          disabled={pending || isChat}
+                          aria-pressed={(form.visibility ?? "agent") === "agent"}
+                          onClick={() => editDraft({ visibility: "agent" })}
+                          className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                            (form.visibility ?? "agent") === "agent"
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-border bg-background text-muted-foreground hover:bg-accent disabled:opacity-50"
+                          }`}
+                        >
+                          分身间共享
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pending || shadows.length === 0}
+                          aria-pressed={form.visibility === "shadow"}
+                          onClick={() => {
+                            if (!visibilityShadowId) setVisibilityShadowId(selected?.originShadowId || defaultShadowId || shadows[0]?.id || "");
+                            editDraft({ visibility: "shadow" });
+                          }}
+                          className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                            form.visibility === "shadow"
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-border bg-background text-muted-foreground hover:bg-accent disabled:opacity-50"
+                          }`}
+                        >
+                          仅指定分身可见
+                        </button>
+                        {form.visibility === "shadow" && !isChat && (
+                          <SelectField
+                            aria-label="可见分身"
+                            size="sm"
+                            value={visibilityShadowId}
+                            disabled={pending}
+                            onValueChange={setVisibilityShadowId}
+                            options={shadows.map(shadow => ({ value: shadow.id, label: shadow.name }))}
+                          />
+                        )}
+                        {isChat && (
+                          <span className="text-muted-foreground">（群聊记忆固定为所属分身私有）</span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-4">
+                        <label className="flex cursor-pointer items-start gap-2.5 text-xs" title="核心记忆在匹配的会话开始时都会告诉分身，且不会被遗忘">
+                          <input
+                            type="checkbox"
+                            aria-label="核心记忆"
+                            checked={form.core}
+                            disabled={pending || isPerson || isChat}
+                            className="mt-0.5 accent-primary"
+                            onChange={event => editDraft({ core: event.target.checked, ...(event.target.checked ? {} : { coreScopes: null }) })}
+                          />
+                          <span className="space-y-0.5">
+                            <span className="block font-medium text-foreground">设为常驻核心记忆（Core）</span>
+                            <span className="block text-muted-foreground">
+                              会话开始时告知分身，且不会因长期未读取而遗忘{isPerson ? "（人物记忆不可设为核心）" : isChat ? "（群聊记忆已在该群每次会话开始时告知，不可设为核心）" : ""}
+                            </span>
                           </span>
-                        </span>
-                      </label>
-                      <label className="flex items-center gap-2 text-xs">
-                        <span className="text-muted-foreground">有效期至</span>
-                        <Input
-                          type="date"
-                          aria-label="有效期"
-                          className="h-8 w-38 font-mono text-xs"
-                          value={dateInput(form.expiresAt)}
-                          disabled={pending}
-                          onChange={event => editDraft({ expiresAt: event.target.value ? Date.parse(`${event.target.value}T23:59:59Z`) : null })}
-                        />
-                      </label>
+                        </label>
+                        <label className="flex items-center gap-2 text-xs">
+                          <span className="text-muted-foreground">有效期至</span>
+                          <Input
+                            type="date"
+                            aria-label="有效期"
+                            className="h-8 w-38 font-mono text-xs"
+                            value={dateInput(form.expiresAt)}
+                            disabled={pending}
+                            onChange={event => editDraft({ expiresAt: event.target.value ? Date.parse(`${event.target.value}T23:59:59Z`) : null })}
+                          />
+                        </label>
+                      </div>
+                      {form.core && (
+                        <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3 text-xs">
+                          <span className="font-medium text-muted-foreground">注入范围</span>
+                          <button
+                            type="button"
+                            disabled={pending}
+                            aria-pressed={!form.coreScopes?.length}
+                            onClick={() => editDraft({ coreScopes: null })}
+                            className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                              !form.coreScopes?.length
+                                ? "border-primary bg-primary text-primary-foreground"
+                                : "border-border bg-background text-muted-foreground hover:bg-accent"
+                            }`}
+                          >
+                            全部会话
+                          </button>
+                          {CORE_SCOPE_OPTIONS.map(option => {
+                            const active = Boolean(form.coreScopes?.includes(option.value));
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                disabled={pending}
+                                aria-pressed={active}
+                                onClick={() => {
+                                  const current = form.coreScopes ?? [];
+                                  const next = active
+                                    ? current.filter(item => item !== option.value)
+                                    : [...current, option.value];
+                                  editDraft({
+                                    coreScopes: next.length === 0 || next.length >= CORE_SCOPE_OPTIONS.length ? null : next,
+                                  });
+                                }}
+                                className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                                  active
+                                    ? "border-primary bg-primary text-primary-foreground"
+                                    : "border-border bg-background text-muted-foreground hover:bg-accent"
+                                }`}
+                              >
+                                {option.label}
+                              </button>
+                            );
+                          })}
+                          <span className="text-muted-foreground">
+                            （仅控制常驻注入，不影响手动检索）
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -914,20 +1032,29 @@ function MemoryWorkspace({ agentId, agentName, defaultShadowId }: { agentId: str
                       type="button"
                       size="sm"
                       className="h-9 px-4 text-xs"
-                      disabled={pending || (isPersona && !selected && !newPersonaShadow)}
-                      onClick={() => save.mutate(
-                        selected
-                          ? { ...form, id: selected.id, expectedRevision: selected.revision, reason: editReason }
-                          : { ...form, ...(isPersona ? { shadowId: newPersonaShadow } : {}) },
-                        {
-                          onSuccess: memory => {
-                            setSelectedId(memory.id);
-                            setEditorMode(null);
-                            setDraft(undefined);
-                            setEditReason("");
+                      disabled={
+                        pending
+                        || (isPersona && !selected && !newPersonaShadow)
+                        || (!isPersona && !isChat && form.visibility === "shadow" && !visibilityShadowId)
+                      }
+                      onClick={() => {
+                        const shadowParam = isPersona
+                          ? (!selected ? { shadowId: newPersonaShadow } : {})
+                          : (!isChat && form.visibility === "shadow" ? { shadowId: visibilityShadowId } : {});
+                        save.mutate(
+                          selected
+                            ? { ...form, ...shadowParam, id: selected.id, expectedRevision: selected.revision, reason: editReason }
+                            : { ...form, ...shadowParam },
+                          {
+                            onSuccess: memory => {
+                              setSelectedId(memory.id);
+                              setEditorMode(null);
+                              setDraft(undefined);
+                              setEditReason("");
+                            },
                           },
-                        },
-                      )}
+                        );
+                      }}
                     >
                       保存
                     </Button>
@@ -1001,7 +1128,11 @@ function MemoryWorkspace({ agentId, agentName, defaultShadowId }: { agentId: str
                   <div className="min-w-0 flex-1 space-y-2.5">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <TypePill type={selected.type} />
-                      {selected.core && <Badge className="px-2.5 py-0.5 text-xs">常驻核心</Badge>}
+                      {selected.core && (
+                        <Badge className="px-2.5 py-0.5 text-xs">
+                          {selected.coreScopes?.length ? `常驻核心 · 仅${formatCoreScopes(selected.coreScopes)}` : "常驻核心 · 全部会话"}
+                        </Badge>
+                      )}
                       <Badge variant="outline" className="px-2.5 py-0.5 text-xs text-muted-foreground">
                         {STATUS_LABEL[selected.status]} · 第 {selected.revision} 版
                       </Badge>

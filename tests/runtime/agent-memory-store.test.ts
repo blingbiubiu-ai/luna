@@ -373,6 +373,30 @@ test("Shadow-private core entries use that Shadow's own allowance, not the Agent
   expect(capped.standing(viewer(sibling)).map(row => row.id).sort()).toEqual([mine.id, theirs.id].sort());
 });
 
+test("coreScopes narrows standing injection by runner scope without hiding entries from search or get", () => {
+  const hbOnly = store.add(owner(), {type: "procedure", title: "心跳巡检", description: "只在心跳注入", body: "hb", core: true, coreScopes: ["heartbeat"]});
+  const mainAndTask = store.add(owner(), {type: "procedure", title: "对话与任务规范", description: "对话和任务注入", body: "mt", core: true, coreScopes: ["task", "main"]});
+  const allNormalized = store.add(owner(), {type: "feedback", title: "全范围规范", description: "全选归一化为 null", body: "all", core: true, coreScopes: ["heartbeat", "main", "task"]});
+  expect(hbOnly.coreScopes).toEqual(["heartbeat"]);
+  expect(mainAndTask.coreScopes).toEqual(["main", "task"]);
+  expect(allNormalized.coreScopes).toBeNull();
+  expect(() => store.add(owner(), {type: "procedure", title: "空范围", description: "d", body: "b", core: true, coreScopes: []})).toThrow("invalid_memory_core_scopes");
+
+  const scopedViewer = (coreScope: "main" | "task" | "heartbeat"): MemoryViewer => ({agentId: a.agentId, shadowId: a.shadowId, participants: ["owner"], coreScope});
+  expect(store.standing(scopedViewer("heartbeat")).map(row => row.id).sort()).toEqual([hbOnly.id, allNormalized.id].sort());
+  expect(store.standing(scopedViewer("main")).map(row => row.id).sort()).toEqual([mainAndTask.id, allNormalized.id].sort());
+  expect(store.standing(scopedViewer("task")).map(row => row.id).sort()).toEqual([mainAndTask.id, allNormalized.id].sort());
+  // Non-matching scopes can still search and get the entry directly.
+  expect(store.get(scopedViewer("main"), hbOnly.id).id).toBe(hbOnly.id);
+  expect(store.search(scopedViewer("main"), "心跳巡检").map(row => row.id)).toContain(hbOnly.id);
+
+  // Turning core off clears coreScopes, and reverting restores it.
+  const disabled = store.update(owner(), viewer(a.shadowId), hbOnly.id, {expectedRevision: 1, core: false});
+  expect(disabled).toMatchObject({core: false, coreScopes: null, revision: 2});
+  const reverted = store.revert(owner(), hbOnly.id, 1, 2);
+  expect(reverted).toMatchObject({core: true, coreScopes: ["heartbeat"], revision: 3});
+});
+
 test("persona entries belong to one Shadow, are written only for the Agent owner, and stay out of forgetting, recall and consolidation", () => {
   const forOwner = (shadowId = a.shadowId): MemoryWriter => ({...owner(shadowId), owner: true});
   const soul = {type: "persona" as const, title: "身份", description: "名字和语气", body: "你叫小黑，语气活泼。"};

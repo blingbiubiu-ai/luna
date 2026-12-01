@@ -1709,6 +1709,7 @@ export function useSkill(slug: string | null) {
 // --- Agent memory ---
 
 export type DashboardMemoryType = "persona" | "person" | "chat" | "feedback" | "project" | "procedure" | "reference" | "episode";
+export type DashboardMemoryCoreScope = "main" | "task" | "heartbeat";
 export type DashboardMemoryOriginKind = "inline" | "reflection" | "consolidation" | "owner" | "migration";
 export type DashboardMemoryChangeKind = DashboardMemoryOriginKind | "forgetting";
 export type DashboardMemoryStatus = "active" | "deleted" | "archived";
@@ -1719,7 +1720,9 @@ export interface DashboardMemoryFields {
   description: string;
   body: string;
   subjectId: string | null;
+  visibility?: "agent" | "shadow";
   core: boolean;
+  coreScopes?: DashboardMemoryCoreScope[] | null;
   expiresAt: number | null;
 }
 
@@ -1807,9 +1810,11 @@ export function useAgentMemories(agentId: string, filter: DashboardMemoryFilter)
   });
   const save = useMutation({
     mutationFn: (input: DashboardMemoryFields & { id?: string; expectedRevision?: number; shadowId?: string; reason?: string }) => {
-      // `shadowId` names the Shadow a new persona entry belongs to; it is not part of an update. `reason` says why an update is made.
+      // `shadowId` names the Shadow a persona or shadow-private entry belongs to. `reason` says why an update is made.
       const { id, expectedRevision, shadowId, reason, ...fields } = input;
-      return id ? send(`/${encodeURIComponent(id)}`, "PUT", { ...fields, expectedRevision, ...(reason?.trim() ? { reason: reason.trim() } : {}) }) : send("", "POST", { ...fields, ...(shadowId ? { shadowId } : {}) });
+      return id
+        ? send(`/${encodeURIComponent(id)}`, "PUT", { ...fields, expectedRevision, ...(shadowId ? { shadowId } : {}), ...(reason?.trim() ? { reason: reason.trim() } : {}) })
+        : send("", "POST", { ...fields, ...(shadowId ? { shadowId } : {}) });
     },
     onSettled: refresh,
   });

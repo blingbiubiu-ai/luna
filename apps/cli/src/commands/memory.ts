@@ -9,8 +9,8 @@ const usage = [
   "luna memory contribute [--to own|upstream] --kind add|update [--target LMEM_ID] --type procedure|feedback|reference|project --title TITLE --description DESC [--source-memory MEM_ID] [--rationale WHY] (--body TEXT | --stdin)",
   "luna memory timeline [--since 7d|YYYY-MM-DD] [--until YYYY-MM-DD] [--shadow SHADOW_ID] [--with USER_ID] [--limit N] [--archived]   # what happened, newest first",
   "luna memory get <id>",
-  "luna memory add --type T --title TITLE --description DESC [--subject USER_ID] [--visibility agent|shadow] [--expires YYYY-MM-DD] [--core true] [--force] (--body TEXT | --stdin)",
-  "luna memory update <id> --expected-revision N --reason WHY [--type T] [--title TITLE] [--description DESC] [--subject USER_ID|none] [--visibility agent|shadow] [--expires YYYY-MM-DD|none] [--core true|false] [--body TEXT | --stdin | --replace-old OLD --replace-new NEW ...]",
+  "luna memory add --type T --title TITLE --description DESC [--subject USER_ID] [--visibility agent|shadow] [--expires YYYY-MM-DD] [--core true] [--core-scope main,task,heartbeat|all] [--force] (--body TEXT | --stdin)",
+  "luna memory update <id> --expected-revision N --reason WHY [--type T] [--title TITLE] [--description DESC] [--subject USER_ID|none] [--visibility agent|shadow] [--expires YYYY-MM-DD|none] [--core true|false] [--core-scope main,task,heartbeat|all] [--body TEXT | --stdin | --replace-old OLD --replace-new NEW ...]",
   "luna memory restore <id> --expected-revision N --reason WHY   # bring a forgotten entry back",
   "luna memory delete <id> --expected-revision N --reason WHY [--superseded-by ID]",
   "  --reason is one line on why you change the entry, kept with the version it writes, e.g. \"the user moved the launch to 2026-12-05\"",
@@ -26,7 +26,7 @@ const usage = [
 ].join("\n");
 const SEARCH_VALUE_OPTIONS = new Set(["--type", "--subject", "--limit", "--max-depth"]);
 const KNOWN_FLAGS = new Set([
-  "--type", "--title", "--description", "--subject", "--visibility", "--expires", "--core",
+  "--type", "--title", "--description", "--subject", "--visibility", "--expires", "--core", "--core-scope",
   "--body", "--stdin", "--force", "--expected-revision", "--reason", "--superseded-by",
   "--replace-old", "--replace-new", "--since", "--until", "--shadow", "--with", "--limit",
   "--archived", "--ancestors", "--max-depth", "--kind", "--to", "--target", "--source-memory", "--rationale", "--batch-id",
@@ -63,6 +63,17 @@ export async function runMemoryCli(argv: readonly string[], env: Env, readStdin:
       if (value !== undefined && value !== "true" && value !== "false") throw new Error("--core must be true or false");
       return value === undefined ? undefined : value === "true";
     };
+    const coreScopes = () => {
+      const value = option("--core-scope");
+      if (value === undefined) return undefined;
+      if (value === "all" || value === "none") return null;
+      const scopes = value.split(",").map(item => item.trim()).filter(Boolean);
+      const valid = new Set(["main", "task", "heartbeat"]);
+      if (!scopes.length || scopes.some(scope => !valid.has(scope))) {
+        throw new Error("--core-scope must be all or a comma-separated list of main, task, heartbeat");
+      }
+      return [...new Set(scopes)];
+    };
     /** `none` clears the subject, so a misfiled `person` entry can become another type. A `chat` entry takes the current chat. */
     const subject = () => {
       const value = option("--subject");
@@ -95,7 +106,7 @@ export async function runMemoryCli(argv: readonly string[], env: Env, readStdin:
         throw new Error("use either --replace-old/--replace-new or --body/--stdin, not both");
       }
       return bodyWithDefinedValues({
-        expiresAt: expires(), core: core(),
+        expiresAt: expires(), core: core(), coreScopes: coreScopes(),
         type: option("--type"), title: option("--title"), description: option("--description"),
         subjectId: subject(), visibility: option("--visibility"),
         body: hasFlag(argv, "--stdin") ? await readStdin() : option("--body"),

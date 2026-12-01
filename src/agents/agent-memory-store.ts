@@ -2,15 +2,21 @@ import {randomUUID} from "node:crypto";
 import {and, asc, desc, eq, inArray, like, lte, notInArray, or, sql, type SQL} from "drizzle-orm";
 import type {DrizzleDB} from "@/data";
 import {
-  agentMemories, agentMemoryRevisions, messages, MEMORY_TYPES, sessionTimelineEntries,
-  type MemoryChangeKind, type MemorySource, type MemoryOriginKind, type MemoryStatus, type MemoryType,
+  agentMemories, agentMemoryRevisions, messages, MEMORY_CORE_SCOPES, MEMORY_TYPES, sessionTimelineEntries,
+  type MemoryChangeKind, type MemoryCoreScope, type MemorySource, type MemoryOriginKind, type MemoryStatus, type MemoryType,
 } from "@/data/schema";
 import { PlatformSettingsStore } from "@/platform/platform-settings-store";
 import {AgentError} from "./agent-store";
 
 export type MemoryRecord = typeof agentMemories.$inferSelect;
 export type MemoryVisibility = "agent" | "shadow";
-export type MemorySummary = Pick<MemoryRecord, "id" | "type" | "title" | "description" | "subjectId" | "visibility" | "originKind" | "originUserId" | "trusted" | "revision" | "status" | "core" | "expiresAt" | "occurredAt" | "updatedAt" | "useCount">;
+export type MemorySummary = Pick<MemoryRecord, "id" | "type" | "title" | "description" | "subjectId" | "visibility" | "originKind" | "originUserId" | "trusted" | "revision" | "status" | "core" | "coreScopes" | "expiresAt" | "occurredAt" | "updatedAt" | "useCount">;
+
+export function coreMatchesScope(row: Pick<MemoryRecord, "core" | "coreScopes">, scope: MemoryCoreScope | undefined): boolean {
+  if (!row.core) return false;
+  if (!scope || !row.coreScopes?.length) return true;
+  return row.coreScopes.includes(scope);
+}
 
 /** Who is reading. `all` is the Agent owner or Service-launched consolidation. */
 export type MemoryViewer =
@@ -21,7 +27,9 @@ export type MemoryViewer =
     /** Provider chat of the conversation; `chat` entries are seen only there, except in the Shadow's own heartbeat (`shadowSelf`). */
     chatId?: string | null | undefined;
     /** True in the Shadow's own heartbeat turn (owner-scoped), so the Shadow sees its own trusted `chat` and `person` entries across chats without crossing into other Shadows. */
-    shadowSelf?: boolean | undefined};
+    shadowSelf?: boolean | undefined;
+    /** Current session/runner role used to filter scoped core memory injection; omitted matches all core entries. */
+    coreScope?: MemoryCoreScope | undefined};
 
 /** Who is writing. Callers derive this from an invocation or an authorized owner, never from request input. */
 export interface MemoryWriter {
@@ -51,6 +59,7 @@ interface MemoryFields {
   subjectId: string | null;
   visibility: MemoryVisibility;
   core: boolean;
+  coreScopes: MemoryCoreScope[] | null;
   expiresAt: number | null;
   occurredAt: number | null;
 }
@@ -149,7 +158,8 @@ export class AgentMemoryStore {
     const rows = this.db.select().from(agentMemories)
       .where(and(this.visible(viewer), or(eq(agentMemories.core, true), inArray(agentMemories.type, ["person", "chat", "persona"]))))
       .orderBy(desc(agentMemories.updatedAt), agentMemories.id).all();
-    return [...rows.filter(row => row.type === "persona").reverse(), ...rows.filter(row => row.core), ...rows.filter(row => row.type === "chat"),
+    const coreScope = viewer.all ? undefined : viewer.coreScope;
+    return [...rows.filter(row => row.type === "persona").reverse(), ...rows.filter(row => coreMatchesScope(row, coreScope)), ...rows.filter(row => row.type === "chat"),
       ...rows.filter(row => row.type === "person").slice(0, PERSON_STANDING_LIMIT)];
   }
 
@@ -273,7 +283,7 @@ export class AgentMemoryStore {
     const now = Date.now();
     const fields = this.validate(writer, {
       type: input.type, title: input.title, description: input.description, body: input.body,
-      subjectId: subjectFor(writer, input.type, input.subjectId), visibility: input.visibility ?? (input.type === "persona" || input.type === "chat" ? "shadow" : "agent"), core: input.core ?? false, expiresAt: input.expiresAt ?? null,
+      subjectId: subjectFor(writer, input.type, input.subjectId), visibility: input.visibility ?? (input.type === "persona" || input.type === "chat" ? "shadow" : "agent"), core: input.core ?? false, coreScopes: input.coreScopes ?? null, expiresAt: input.expiresAt ?? null,
       occurredAt: input.occurredAt ?? (input.type === "episode" ? now : null),
     }, writer.shadowId);
     requireTypeFacts(fields);
@@ -308,7 +318,7 @@ export class AgentMemoryStore {
    * caller says otherwise.
    */
   update(writer: MemoryWriter, viewer: MemoryViewer, id: string,
-    input: Optional<MemoryFields> & {expectedRevision: number; replace?: readonly MemoryReplace[] | undefined},
+    input: Optional<MemoryFields> & {expectedRevision: number; replace?: readonly MemoryReplace[] | undefined; originShadowId?: string | null | undefined},
     options: {participants?: readonly string[]} = {}): MemoryRecord {
     if (input.replace !== undefined && (input.body !== undefined || !input.replace.length || input.replace.some(step => !step.old))) {
       throw new AgentError("invalid_request", 400);
@@ -318,6 +328,10 @@ export class AgentMemoryStore {
       if (current.status !== "active") throw new AgentError("memory_not_active", 409);
       // Persona and episode entries are different kinds of thing; neither is made from, or turned into, an ordinary entry.
       if (input.type !== undefined && input.type !== current.type && [input.type, current.type].some(type => type === "persona" || type === "episode")) throw new AgentError("invalid_memory_type", 400);
+      if (input.originShadowId !== undefined && (!writer.owner || current.type === "persona" || current.type === "chat")) {
+        throw new AgentError("invalid_memory_visibility", 400);
+      }
+      const nextOriginShadowId = input.originShadowId !== undefined ? input.originShadowId : current.originShadowId;
       let body = input.body ?? current.body;
       if (input.replace) {
         for (const step of input.replace) {
@@ -327,7 +341,7 @@ export class AgentMemoryStore {
           body = body.slice(0, first) + step.new + body.slice(first + step.old.length);
         }
       }
-      return requireTypeFacts(this.validate(writer, {
+      const validated = requireTypeFacts(this.validate(writer, {
       type: input.type ?? current.type,
       title: input.title ?? current.title,
       description: input.description ?? current.description,
@@ -335,10 +349,12 @@ export class AgentMemoryStore {
       subjectId: subjectFor(writer, input.type ?? current.type, input.subjectId, current),
       visibility: input.visibility ?? (input.type === "chat" && current.type !== "chat" ? "shadow" : current.visibility),
       core: input.core ?? current.core,
+      coreScopes: input.coreScopes === undefined ? current.coreScopes : input.coreScopes,
       expiresAt: input.expiresAt === undefined ? current.expiresAt : input.expiresAt,
       occurredAt: input.occurredAt !== undefined ? input.occurredAt
         : current.type === "episode" && writer.kind === "reflection" ? Date.now() : current.occurredAt,
-    }, current.originShadowId)) as Partial<MemoryRecord>;
+    }, nextOriginShadowId));
+      return {...validated, ...(input.originShadowId !== undefined ? {originShadowId: nextOriginShadowId} : {})} as Partial<MemoryRecord>;
     }, false, false, current => current.type === "episode" && options.participants?.length
       ? {participants: [...new Set([...current.participants, ...options.participants])]} : {});
   }
@@ -484,7 +500,7 @@ export class AgentMemoryStore {
     return this.change({...writer, reason: writer.reason || `回退到第 ${revision} 版`}, {agentId: writer.agentId, all: true}, id, expectedRevision, current => ({
       ...this.validate(writer, {
         type: snapshot.type, title: snapshot.title, description: snapshot.description, body: snapshot.body,
-        subjectId: snapshot.subjectId, visibility: snapshot.visibility, core: snapshot.core, expiresAt, occurredAt: snapshot.occurredAt ?? null,
+        subjectId: snapshot.subjectId, visibility: snapshot.visibility, core: snapshot.core, coreScopes: snapshot.coreScopes ?? null, expiresAt, occurredAt: snapshot.occurredAt ?? null,
       }, current.originShadowId),
       status: snapshot.status, supersededBy: snapshot.supersededBy,
     }), true);
@@ -614,7 +630,15 @@ export class AgentMemoryStore {
       if (BEHAVIOR_TYPES.includes(input.type) || input.core) throw new AgentError("memory_write_forbidden", 403);
       if (input.type === "person" && input.subjectId !== writer.userId) throw new AgentError("memory_write_forbidden", 403);
     }
-    return {type: input.type, title, description, body, subjectId: input.subjectId || null, visibility: input.visibility, core: input.core, expiresAt: input.expiresAt, occurredAt: input.occurredAt};
+    let coreScopes: MemoryCoreScope[] | null = null;
+    if (input.core && input.coreScopes !== null) {
+      if (!Array.isArray(input.coreScopes) || input.coreScopes.length === 0 || input.coreScopes.some(scope => !MEMORY_CORE_SCOPES.includes(scope))) {
+        throw new AgentError("invalid_memory_core_scopes", 400);
+      }
+      const normalized = MEMORY_CORE_SCOPES.filter(scope => input.coreScopes!.includes(scope));
+      coreScopes = normalized.length === MEMORY_CORE_SCOPES.length ? null : normalized;
+    }
+    return {type: input.type, title, description, body, subjectId: input.subjectId || null, visibility: input.visibility, core: input.core, coreScopes, expiresAt: input.expiresAt, occurredAt: input.occurredAt};
   }
 }
 
@@ -709,15 +733,15 @@ function reasonOf(writer: MemoryWriter): string | undefined {
 
 function record(tx: Pick<DrizzleDB, "insert">, row: MemoryRecord, kind: MemoryChangeKind, userId: string | null, shadowId: string | null, now: number,
   source?: MemorySource, reason?: string): void {
-  const {type, title, description, body, subjectId, visibility, status, supersededBy, trusted, core, expiresAt, occurredAt} = row;
+  const {type, title, description, body, subjectId, visibility, status, supersededBy, trusted, core, coreScopes, expiresAt, occurredAt} = row;
   tx.insert(agentMemoryRevisions).values({
     memoryId: row.id, revision: row.revision,
-    snapshot: {type, title, description, body, subjectId, visibility, status, supersededBy, trusted, core, expiresAt, occurredAt, ...(source ? {source} : {}), ...(reason ? {reason} : {})},
+    snapshot: {type, title, description, body, subjectId, visibility, status, supersededBy, trusted, core, coreScopes, expiresAt, occurredAt, ...(source ? {source} : {}), ...(reason ? {reason} : {})},
     changeKind: kind, changedByUserId: userId, changedByShadowId: shadowId, createdAt: now,
   }).run();
 }
 
 export function memorySummary(row: MemoryRecord): MemorySummary {
-  const {id, type, title, description, subjectId, visibility, originKind, originUserId, trusted, revision, status, core, expiresAt, occurredAt, updatedAt, useCount} = row;
-  return {id, type, title, description, subjectId, visibility, originKind, originUserId, trusted, revision, status, core, expiresAt, occurredAt, updatedAt, useCount};
+  const {id, type, title, description, subjectId, visibility, originKind, originUserId, trusted, revision, status, core, coreScopes, expiresAt, occurredAt, updatedAt, useCount} = row;
+  return {id, type, title, description, subjectId, visibility, originKind, originUserId, trusted, revision, status, core, coreScopes, expiresAt, occurredAt, updatedAt, useCount};
 }

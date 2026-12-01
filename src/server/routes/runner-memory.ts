@@ -2,7 +2,7 @@ import {Hono} from "hono";
 import {inArray} from "drizzle-orm";
 import {z} from "zod";
 import type {DrizzleDB} from "@/data";
-import {LINEAGE_CONTRIBUTION_KINDS, LINEAGE_MEMORY_TYPES, MEMORY_TYPES, users} from "@/data/schema";
+import {LINEAGE_CONTRIBUTION_KINDS, LINEAGE_MEMORY_TYPES, MEMORY_CORE_SCOPES, MEMORY_TYPES, users} from "@/data/schema";
 import {AgentError, AgentStore} from "@/agents/agent-store";
 import {memoryAccess} from "@/agents/agent-memory-access";
 import {memoryOriginOfTrigger} from "@/agents/agent-memory-maintenance";
@@ -20,6 +20,7 @@ const fields = {
   subjectId: z.string().min(1).max(128).nullable().optional(),
   visibility: z.enum(["agent", "shadow"]).optional(),
   core: z.boolean().optional(),
+  coreScopes: z.array(z.enum(MEMORY_CORE_SCOPES)).nullable().optional(),
   expiresAt: z.number().int().positive().nullable().optional(),
   occurredAt: z.number().int().positive().nullable().optional(),
 };
