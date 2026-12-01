@@ -53,9 +53,9 @@ Work Runner sessions execute directly.
     clarifications; use `--actor owner|user:<id>` on single-person group cards)
     or forward (`luna ask --to …`), then settle `<taskRequestId>` once confirmed.
     When forwarding a private approval to `owner` in DM (`luna ask --to owner`),
-    stay silent in the group (`LUNA_NOTHING_TO_SEND`) both when sending and when
-    `request_update` returns: settle `<taskRequestId>` directly and do **not**
-    post the private approval or outcome in the group.
+    stay silent in the group both when sending and when `request_update`
+    returns: settle `<taskRequestId>` directly and do **not** post the private
+    approval or outcome in the group.
   - Unless already authorized by the owner or `<soul>`/`<memory>` rules,
     irreversible shared-system changes, external-write/merge/release permissions,
     unverified work acceptance, and sensitive escalations go privately to `owner`
@@ -71,7 +71,8 @@ Work Runner sessions execute directly.
 - In group chats (including `request_update`, `peer_message`, and `task_result`
   turns): if execution details are still being confirmed with `owner` in DM, or
   the outcome is status-quo/keep-waiting with no new action for the group, stay
-  silent (`LUNA_NOTHING_TO_SEND`). When syncing to the group, speak directly as
+  silent (omit `luna say`; use `LUNA_NOTHING_TO_SEND` only on
+  `reply_current_session` turns). When syncing to the group, speak directly as
   a teammate stating the next step — never announce or relay the owner's private
   decision or internal guardrails in group chats (never write `"<owner>确认：…"`,
   `"<owner>定了…"`, `"owner 已定…"`, `"需要<owner>定"`, `"等<owner>定"`, or

@@ -463,6 +463,172 @@ test("MainRunner skips service-final-answer on schedule_fired turns so terminal 
   expect(leaked).toHaveLength(0);
 });
 
+test("request_opened, request_message, and request_update turns ignore terminal output and never leak wrap-up prose", async () => {
+  const f = setupGroupInvocation();
+  const cases = [
+    {
+      originKind: "request_opened" as const,
+      id: "req-opened-cmd-1",
+      originId: "request-opened:req_1",
+      payload: {
+        content: "请以 owner 单人卡片发到群里确认",
+        requestOpened: {
+          requestId: "req_1",
+          mode: "delegate",
+          goal: "请以 owner 单人卡片发到群里确认",
+          source: "task:task_1",
+          originSessionId: f.session.id,
+          originTaskId: "task_1",
+          targetAddress: "main",
+        },
+      },
+    },
+    {
+      originKind: "request_message" as const,
+      id: "req-message-cmd-1",
+      originId: "request-message:req_1:1",
+      payload: {
+        content: "补充说明",
+        requestMessage: {
+          requestId: "req_1",
+          text: "补充说明",
+          source: "task:task_1",
+        },
+      },
+    },
+    {
+      originKind: "request_update" as const,
+      id: "req-update-cmd-1",
+      originId: "request-result:req_2",
+      payload: {
+        content: "owner 已选择再等等看",
+        requestUpdate: {
+          requestId: "req_2",
+          mode: "card",
+          status: "done",
+          goal: "是否触发流水线",
+          selectedOption: "再等等看",
+        },
+      },
+    },
+  ];
+
+  for (const c of cases) {
+    f.db
+      .insert(schema.sessionCommands)
+      .values({
+        id: c.id,
+        kind: "session.invoke",
+        sessionId: f.session.id,
+        sourceSessionId: f.session.id,
+        actorUserId: "colleague",
+        originId: c.originId,
+        dedupeKey: `dedupe-${c.id}`,
+        payload: c.payload,
+        status: "running",
+        correlationId: c.id,
+        hops: 2,
+        availableAt: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      .run();
+
+    const triggerInput = {
+      type: "session_trigger" as const,
+      triggerId: c.id,
+      instruction: c.payload.content,
+      correlationId: c.id,
+      hops: 2,
+      sourceSessionId: f.session.id,
+      requesterUserId: "colleague",
+      artifactRefs: [],
+      context: { sessionId: f.session.id, candidateOpenTasks: [] },
+    };
+    expect(isMainSelfRoutineInput(f.db, triggerInput)).toBe(false);
+    expect(shouldIgnoreMainTerminalOutput(f.db, triggerInput)).toBe(true);
+    const caps = buildMainCapabilities(f.db, triggerInput, {
+      agentId: f.session.agent_id,
+      shadowId: f.session.shadow_id,
+    });
+    expect(caps.turn.originKind).toBe(c.originKind);
+    expect(caps.turn.terminalOutputMode).toBe("ignored");
+    expect(caps.turn.allowSilent).toBe(true);
+    expect(caps.addressScope.allowCurrent).toBe(true);
+    const compact = compactTurnCapabilities(caps);
+    expect(compact.turn).toEqual({
+      originKind: c.originKind,
+      allowSilent: true,
+      terminalOutputMode: "ignored",
+    });
+    expect(compact.commands).toBeUndefined();
+  }
+
+  const runnerContextStore = new RunnerContextStore(f.db);
+  const runnerContext = runnerContextStore.resolveForSession(
+    f.session.id,
+    "mock",
+  );
+  const mainRunner = new MainRunner({
+    runner: {
+      type: "mock",
+      async *stream(_userMessage, options) {
+        const sid = options?.runnerSessionId ?? "prov_req_opened_1";
+        yield {
+          id: sid,
+          session_id: sid,
+          role: "system",
+          subtype: "init",
+          content: [],
+        } as never;
+        yield {
+          id: "asst_req_opened_1",
+          session_id: sid,
+          role: "assistant",
+          final: true,
+          content: [
+            {
+              type: "text",
+              text: "已向王华杰发出单人卡片，确认“重试/触发流水线”还是“再等等看”。",
+            },
+          ],
+        } as never;
+      },
+    },
+    runnerContextStore,
+    attemptStore: new SessionRunnerAttemptStore(f.db),
+    serviceAuthDb: f.db,
+    accessTokenSigningSecret: "test-signing-secret-32-bytes-minimum",
+  });
+
+  const completion = await mainRunner.run({
+    runnerContext,
+    input: {
+      type: "session_trigger",
+      triggerId: "req-opened-cmd-1",
+      instruction: "请以 owner 单人卡片发到群里确认",
+      correlationId: "req-opened-cmd-1",
+      hops: 2,
+      sourceSessionId: f.session.id,
+      requesterUserId: "colleague",
+      artifactRefs: [],
+      context: { sessionId: f.session.id, candidateOpenTasks: [] },
+    },
+  });
+  expect(completion.status).toBe("completed");
+  const leaked = f.db
+    .select()
+    .from(schema.sessionCommands)
+    .all()
+    .filter(
+      cmd =>
+        cmd.kind === "message.send" &&
+        cmd.originId === "req-opened-cmd-1" &&
+        cmd.dedupeKey.endsWith(":service-final-answer"),
+    );
+  expect(leaked).toHaveLength(0);
+});
+
 test("Protocol v2 rejects x-luna-protocol-version < 2 with HTTP 426 and serves /api/runner/whoami", async () => {
   const f = setupGroupInvocation();
   const v1Res = await f.app.request("/api/runner/whoami", {

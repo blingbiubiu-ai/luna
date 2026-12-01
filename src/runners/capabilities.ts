@@ -212,6 +212,17 @@ export function isMainSelfRoutineInput(
   return classified.originKind === "self_routine";
 }
 
+function isIgnoredTerminalOriginKind(originKind: TurnOriginKind): boolean {
+  return (
+    originKind === "self_routine" ||
+    originKind === "schedule_fired" ||
+    originKind === "peer_message" ||
+    originKind === "request_opened" ||
+    originKind === "request_message" ||
+    originKind === "request_update"
+  );
+}
+
 export function shouldIgnoreMainTerminalOutput(
   db: DrizzleDB | undefined,
   input: MainRunnerInput,
@@ -224,11 +235,7 @@ export function shouldIgnoreMainTerminalOutput(
     input.sourceSessionId,
     input.context.sessionId,
   );
-  return (
-    classified.originKind === "self_routine" ||
-    classified.originKind === "schedule_fired" ||
-    classified.originKind === "peer_message"
-  );
+  return isIgnoredTerminalOriginKind(classified.originKind);
 }
 
 export function resolveMainAllowSilent(
@@ -280,11 +287,9 @@ export function buildMainCapabilities(
   }
 
   const isRoutine = originKind === "self_routine";
-  const isScheduleFired = originKind === "schedule_fired";
-  const isPeerMessage = originKind === "peer_message";
   const inHeartbeatSession = db ? isHeartbeatSession(db, sessionId) : false;
   const ignoreTerminal =
-    isRoutine || isScheduleFired || isPeerMessage || inHeartbeatSession;
+    isIgnoredTerminalOriginKind(originKind) || inHeartbeatSession;
   const allowSilent = ignoreTerminal ? true : resolveMainAllowSilent(db, input);
   const terminalOutputMode: TerminalOutputMode = ignoreTerminal
     ? "ignored"
@@ -396,8 +401,7 @@ export function compactTurnCapabilities(
     routineKind === "heartbeat" ||
     (manifest.identity.runnerKind === "main" &&
       manifest.turn.terminalOutputMode === "ignored" &&
-      manifest.turn.originKind !== "schedule_fired" &&
-      manifest.turn.originKind !== "peer_message" &&
+      !manifest.addressScope.allowCurrent &&
       !isMemoryRoutine);
   const gov = manifest.outboundGovernance;
   const includeOutboundGovernance =
