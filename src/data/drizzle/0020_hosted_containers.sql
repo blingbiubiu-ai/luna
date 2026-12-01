@@ -6,6 +6,7 @@ CREATE TABLE hosted_specs (
  cpus REAL NOT NULL CHECK(cpus>0 AND cpus<=256),
  memory_mib INTEGER NOT NULL CHECK(memory_mib>=256),
  disk_gib INTEGER NOT NULL CHECK(disk_gib>=1),
+ system_disk_gib INTEGER NOT NULL DEFAULT 10 CHECK(system_disk_gib>=1),
  status TEXT NOT NULL CHECK(status IN ('active','disabled')),
  created_by_account_id TEXT NOT NULL REFERENCES accounts(id),
  created_at INTEGER NOT NULL,

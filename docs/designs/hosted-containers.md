@@ -15,7 +15,7 @@ Platform host
 
 ## Model
 
-| Table (migrations `0020_hosted_containers`, `0026_hosted_spec_system_disk`) | Meaning |
+| Table (migration `0020_hosted_containers`) | Meaning |
 | --- | --- |
 | `hosted_specs` | Preset sizes: name, CPUs, memory (MiB), system disk (GiB, default 10), data disk (GiB), active/disabled. Sizes are immutable while any open instance uses the spec |
 | `hosted_workers` | A registered platform Worker: allocatable CPUs, memory, disk, and whether it accepts new instances |
