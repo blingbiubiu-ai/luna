@@ -32,6 +32,7 @@ export interface AgentProfileInput {
   readonly executionDriver?: string;
   readonly resumeOnModelChange?: boolean;
   readonly env?: Readonly<Record<string, string>>;
+  readonly configFiles?: Readonly<Record<string, string>>;
   readonly secrets?: Readonly<Record<string, SecretUpdate>>;
   readonly customSensitiveKeys?: readonly string[];
   readonly customNonSensitiveKeys?: readonly string[];
@@ -44,6 +45,7 @@ export interface ValidatedAgentProfileInput {
   readonly executionDriver: ExecutionDriver;
   readonly resumeOnModelChange: boolean;
   readonly env: Record<string, string>;
+  readonly configFiles: Record<string, string>;
   readonly secrets: Record<string, SecretUpdate>;
   readonly customSensitiveKeys: string[];
 }

@@ -37,6 +37,7 @@ export const agentProfileRevisions = sqliteTable(
       mode: "boolean",
     }).notNull().default(true),
     env_json: text("env_json").notNull().default("{}"),
+    config_files_json: text("config_files_json"),
     model_provider_json: text("model_provider_json"),
     config_fingerprint: text("config_fingerprint").notNull(),
     validation_state: text("validation_state").notNull().default("draft"),

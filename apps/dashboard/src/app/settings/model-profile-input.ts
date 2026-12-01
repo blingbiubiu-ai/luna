@@ -5,7 +5,7 @@ export function initialProfileExecutionDriver(revision?: { executionDriver?: Das
 }
 export interface ProfileDraft {
   agentType: DashboardAgentType; model: string; executionDriver: DashboardExecutionDriver; resume: boolean; workerMode: boolean;
-  source: DashboardModelProviderReference | null; envText: string; replacements: Record<string, string>; newSecrets: { key: string; value: string }[]; configuredKeys: string[]; descriptor?: DashboardAgentTypeDescriptor;
+  source: DashboardModelProviderReference | null; envText: string; configFiles?: { path: string; content: string }[]; replacements: Record<string, string>; newSecrets: { key: string; value: string }[]; configuredKeys: string[]; descriptor?: DashboardAgentTypeDescriptor;
 }
 export function parsePairs(text: string): Record<string, string> {
   return Object.fromEntries(text.split("\n").map(line => line.trim()).filter(Boolean).map(line => { const separator = line.indexOf("="); if (separator < 1) throw new Error("Enter one KEY=value pair per line."); return [line.slice(0, separator).trim(), line.slice(separator + 1)]; }));
@@ -24,6 +24,16 @@ export function buildProfileRevision(draft: ProfileDraft): Omit<CreateAgentProfi
   if (Object.values(values).some(value => !value.trim())) throw new Error("Enter a value for each new or replacement secret, or cancel that change.");
   const secrets: CreateAgentProfileInput["secrets"] = Object.fromEntries(Object.entries(values).filter(([key]) => !draft.workerMode || key !== "OPENAI_API_KEY").map(([key, value]) => [key, { set: value }]));
   if (draft.workerMode && draft.configuredKeys.includes("OPENAI_API_KEY")) secrets.OPENAI_API_KEY = { clear: true };
-  return { modelProvider: draft.workerMode ? draft.source : null, model: draft.model, executionDriver: draft.executionDriver, resumeOnModelChange: draft.resume, env, secrets,
+  const configFiles: Record<string, string> = {};
+  for (const file of draft.configFiles ?? []) {
+    const filePath = file.path.trim();
+    if (!filePath) throw new Error("请填写测试配置文件路径（相对 $HOME），或移除空行。");
+    if (Object.hasOwn(configFiles, filePath)) throw new Error(`重复的测试配置文件路径：${filePath}`);
+    if (filePath.endsWith(".json")) {
+      try { JSON.parse(file.content); } catch { throw new Error(`配置文件 ${filePath} 不是合法的 JSON。`); }
+    }
+    configFiles[filePath] = file.content;
+  }
+  return { modelProvider: draft.workerMode ? draft.source : null, model: draft.model, executionDriver: draft.executionDriver, resumeOnModelChange: draft.resume, env, configFiles, secrets,
     customSensitiveKeys: Object.keys(values).filter(key => !draft.descriptor?.envFields.some(field => field.key === key)), customNonSensitiveKeys: Object.keys(env).filter(key => !draft.descriptor?.envFields.some(field => field.key === key)) };
 }

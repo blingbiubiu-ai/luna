@@ -40,6 +40,7 @@ export interface AgentProfileRevisionView {
   readonly executionDriver: ExecutionDriver;
   readonly resumeOnModelChange: boolean;
   readonly env: Record<string, string>;
+  readonly configFiles: Record<string, string>;
   readonly secrets: Record<string, SecretSummary>;
   readonly configFingerprint: string;
   readonly validationState: string;
@@ -65,6 +66,7 @@ interface CreateProfileInput extends AgentProfileInput {
 }
 
 interface CreateRevisionInput extends Omit<AgentProfileInput, "agentType"> {
+  readonly name?: string;
   readonly actorId?: string;
 }
 
@@ -131,6 +133,21 @@ export class AgentProfileStore {
     if (profile === undefined) throw new Error(`Agent profile not found: ${profileId}`);
     const latest = this.latestRevisionRow(profileId);
     if (latest === undefined) throw new Error(`Agent profile has no revision: ${profileId}`);
+    let nextName = profile.name;
+    if (input.name !== undefined) {
+      nextName = input.name.trim();
+      if (nextName.length === 0) throw new Error("Agent profile name is required");
+      if (nextName !== profile.name) {
+        const conflict = this.db.select({ id: agentProfiles.id }).from(agentProfiles)
+          .where(and(
+            eq(agentProfiles.account_id, this.accountId),
+            eq(agentProfiles.agent_type, profile.agent_type),
+            eq(agentProfiles.name, nextName),
+            ne(agentProfiles.id, profileId),
+          )).get();
+        if (conflict) throw new AgentError("agent_profile_name_taken", 409);
+      }
+    }
     const source = input.modelProvider === undefined && latest.model_provider_json ? ModelProviderReference.parse(JSON.parse(latest.model_provider_json)) : input.modelProvider;
     const validated = validateAgentProfileInput({ ...input, ...(source === undefined ? {} : { modelProvider: source }), agentType: profile.agent_type });
     const revision = this.db.transaction((tx) => {
@@ -142,7 +159,7 @@ export class AgentProfileStore {
         latest.revision_number + 1,
         latest,
       );
-      tx.update(agentProfiles).set({ updated_at: Date.now() })
+      tx.update(agentProfiles).set({ ...(nextName !== profile.name ? { name: nextName } : {}), updated_at: Date.now() })
         .where(eq(agentProfiles.id, profileId)).run();
       return created;
     });
@@ -218,6 +235,7 @@ export class AgentProfileStore {
       executionDriver: isExecutionDriver(revision.execution_driver) ? revision.execution_driver : "stdio",
       resumeOnModelChange: revision.resume_on_model_change,
       env: parseObject(revision.env_json),
+      configFiles: revision.config_files_json ? parseObject(revision.config_files_json) : {},
       secrets: Object.fromEntries(
         secrets.map((secret) => [secret.env_key, { configured: true as const, updatedAt: secret.updated_at }]),
       ),
@@ -281,6 +299,7 @@ export class AgentProfileStore {
       execution_driver: input.executionDriver,
       resume_on_model_change: input.resumeOnModelChange,
       env_json: JSON.stringify(sortRecord(input.env)),
+      config_files_json: Object.keys(input.configFiles).length > 0 ? JSON.stringify(sortRecord(input.configFiles)) : null,
       model_provider_json: input.modelProvider ? JSON.stringify(input.modelProvider) : null,
       config_fingerprint: fingerprint,
       validation_state: "draft",

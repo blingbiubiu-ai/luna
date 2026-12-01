@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   agentTypeDescriptors,
+  buildConnectionTestDockerArgs,
+  materializeConnectionTestHome,
   validateAgentProfileInput,
 } from "../../src/agent-config";
 
@@ -47,6 +52,7 @@ describe("agent profile validation", () => {
       executionDriver: "stdio",
       resumeOnModelChange: true,
       env: { ANTHROPIC_BASE_URL: "https://example.test" },
+      configFiles: {},
       secrets: { ANTHROPIC_API_KEY: { set: "secret" } },
       customSensitiveKeys: [],
     });
@@ -122,5 +128,56 @@ describe("agent profile validation", () => {
         customSensitiveKeys: ["CODEX_VENDOR_TOKEN"],
       }).customSensitiveKeys,
     ).toEqual(["CODEX_VENDOR_TOKEN"]);
+  });
+
+  test("validates optional test configFiles and materializes them under an ephemeral HOME mount", () => {
+    const validated = validateAgentProfileInput({
+      agentType: "claude",
+      model: "claude-sonnet-4-6",
+      configFiles: {
+        ".claude.json": '{"hasCompletedOnboarding":true}',
+        ".claude/settings.json": '{"env":{"FOO":"bar"}}',
+      },
+    });
+    expect(validated.configFiles).toEqual({
+      ".claude.json": '{"hasCompletedOnboarding":true}',
+      ".claude/settings.json": '{"env":{"FOO":"bar"}}',
+    });
+
+    expect(() =>
+      validateAgentProfileInput({
+        agentType: "claude",
+        model: "claude-sonnet-4-6",
+        configFiles: { "../escape.json": "{}" },
+      }),
+    ).toThrow("Invalid config file path");
+
+    expect(() =>
+      validateAgentProfileInput({
+        agentType: "claude",
+        model: "claude-sonnet-4-6",
+        configFiles: { ".claude.json": "{invalid json" },
+      }),
+    ).toThrow("not valid JSON");
+
+    const base = mkdtempSync(join(tmpdir(), "luna-test-home-"));
+    try {
+      const homeDir = materializeConnectionTestHome(validated.configFiles, base);
+      expect(readFileSync(join(homeDir, ".claude.json"), "utf8")).toBe('{"hasCompletedOnboarding":true}');
+      expect(readFileSync(join(homeDir, ".claude/settings.json"), "utf8")).toBe('{"env":{"FOO":"bar"}}');
+      const args = buildConnectionTestDockerArgs("test-1", {
+        image: "luna-runner:latest",
+        runnerType: "claude",
+        model: "claude-sonnet-4-6",
+        prompt: "hi",
+        env: {},
+        configFiles: validated.configFiles,
+        timeoutMs: 60_000,
+      }, undefined, homeDir);
+      expect(args).toContain(`type=bind,src=${homeDir},dst=/luna-runner/agent-profile-test`);
+      expect(args).not.toContain("--tmpfs");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

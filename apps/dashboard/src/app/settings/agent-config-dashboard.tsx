@@ -53,7 +53,7 @@ interface Props {
   loading?: boolean;
   error?: unknown;
   onCreate(input: CreateAgentProfileInput): Promise<unknown>;
-  onCreateRevision?(profileId: string, input: Omit<CreateAgentProfileInput, "name" | "agentType">): Promise<unknown>;
+  onCreateRevision?(profileId: string, input: Omit<CreateAgentProfileInput, "name" | "agentType"> & { name?: string }): Promise<unknown>;
   onTest(revisionId: string): Promise<unknown>;
   onActivate(revisionId: string): Promise<unknown>;
   onDelete(profileId: string): Promise<unknown>;
@@ -536,7 +536,7 @@ function ProfileEditor({
   types: readonly DashboardAgentTypeDescriptor[];
   hint?: ModelSelectionHint;
   onCreate(input: CreateAgentProfileInput): Promise<unknown>;
-  onCreateRevision?(id: string, input: Omit<CreateAgentProfileInput, "name" | "agentType">): Promise<unknown>;
+  onCreateRevision?(id: string, input: Omit<CreateAgentProfileInput, "name" | "agentType"> & { name?: string }): Promise<unknown>;
   onCancel(): void;
   onSaved?(target: { profileId: string; revisionId: string } | null): void;
   onSavingChange(value: boolean): void;
@@ -557,6 +557,14 @@ function ProfileEditor({
   const [source, setSource] = useState<DashboardModelProviderReference | null>(editing?.latestRevision.modelProvider ?? null);
   const [step, setStep] = useState<1 | 2>(editing && !workerMode ? 2 : 1);
   const [envText, setEnvText] = useState(formatPairs(initialEnv));
+  const nextConfigFileId = useRef(0);
+  const [configFiles, setConfigFiles] = useState<{ id: number; path: string; content: string }[]>(() =>
+    Object.entries(editing?.latestRevision.configFiles ?? {}).map(([path, content]) => ({
+      id: nextConfigFileId.current++,
+      path,
+      content,
+    })),
+  );
   const [replacements, setReplacements] = useState<Record<string, string>>({});
   const [newSecrets, setNewSecrets] = useState<{ id: number; key: string; value: string }[]>([]);
   const nextSecretId = useRef(0);
@@ -606,13 +614,14 @@ function ProfileEditor({
         workerMode: isProviderFlow,
         source,
         envText,
+        configFiles,
         replacements,
         newSecrets,
         configuredKeys,
         descriptor,
       });
       const result = editing && onCreateRevision
-        ? await onCreateRevision(editing.id, revision)
+        ? await onCreateRevision(editing.id, { ...revision, name: name.trim() })
         : await onCreate({ name, agentType, ...revision });
       const savedTarget = extractSavedRevisionTarget(result, editing?.id);
       onCancel();
@@ -762,9 +771,6 @@ function ProfileEditor({
               <Input
                 aria-label={t("Profile name")}
                 required
-                readOnly={!!editing}
-                tabIndex={editing ? -1 : undefined}
-                className={cn(editing && "bg-muted/40 text-muted-foreground")}
                 value={name}
                 onChange={e => setName(e.target.value)}
               />
@@ -914,6 +920,96 @@ function ProfileEditor({
                     </section>
                   </>
                 )}
+
+                <section aria-label="测试配置文件" className="space-y-2.5 border-t border-border/60 pt-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-medium text-foreground">测试配置文件（可选）</h4>
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">
+                        仅在点击「测试连接」时挂载到测试容器的 <code className="font-mono">$HOME</code> 下。
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(agentType === "claude"
+                        ? [
+                            { path: ".claude.json", sample: '{\n  "hasCompletedOnboarding": true\n}' },
+                            { path: ".claude/settings.json", sample: "{\n  \n}" },
+                          ]
+                        : [{ path: ".codex/config.toml", sample: "" }]
+                      ).map(preset => (
+                        <Button
+                          key={preset.path}
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={configFiles.some(file => file.path.trim() === preset.path)}
+                          onClick={() =>
+                            setConfigFiles(previous => [
+                              ...previous,
+                              { id: nextConfigFileId.current++, path: preset.path, content: preset.sample },
+                            ])
+                          }
+                        >
+                          <Plus className="size-3" />
+                          {preset.path}
+                        </Button>
+                      ))}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() =>
+                          setConfigFiles(previous => [
+                            ...previous,
+                            { id: nextConfigFileId.current++, path: "", content: "" },
+                          ])
+                        }
+                      >
+                        <Plus className="size-3" />
+                        自定义文件
+                      </Button>
+                    </div>
+                  </div>
+                  {configFiles.map(file => (
+                    <div key={file.id} className="space-y-2 rounded-lg border bg-background p-2.5">
+                      <div className="flex items-center gap-2">
+                        <span className="shrink-0 font-mono text-[11px] text-muted-foreground">$HOME/</span>
+                        <Input
+                          aria-label="测试配置文件路径"
+                          className="h-7 bg-background font-mono text-xs"
+                          required
+                          value={file.path}
+                          onChange={e =>
+                            setConfigFiles(previous =>
+                              previous.map(row => (row.id === file.id ? { ...row, path: e.target.value } : row)),
+                            )
+                          }
+                          placeholder=".claude.json"
+                        />
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label="移除测试配置文件"
+                          onClick={() => setConfigFiles(previous => previous.filter(row => row.id !== file.id))}
+                        >
+                          <X className="size-3" />
+                        </Button>
+                      </div>
+                      <textarea
+                        aria-label={`测试配置文件内容 ${file.path || file.id}`}
+                        className="min-h-24 w-full rounded-md border bg-muted/20 p-2 font-mono text-xs leading-5"
+                        value={file.content}
+                        onChange={e =>
+                          setConfigFiles(previous =>
+                            previous.map(row => (row.id === file.id ? { ...row, content: e.target.value } : row)),
+                          )
+                        }
+                        placeholder="文件内容（.json 文件会自动校验 JSON 格式）"
+                      />
+                    </div>
+                  ))}
+                </section>
               </div>
             </details>
 

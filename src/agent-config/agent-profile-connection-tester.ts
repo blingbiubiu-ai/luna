@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { AgentExecutionSnapshot } from "./active-agent-config-service";
@@ -18,6 +18,7 @@ export interface AgentConnectionTestRequest {
   readonly executionDriver?: ExecutionDriver;
   readonly prompt: string;
   readonly env: Readonly<Record<string, string>>;
+  readonly configFiles?: Readonly<Record<string, string>>;
   readonly timeoutMs: 60_000;
 }
 
@@ -48,6 +49,7 @@ export class AgentProfileConnectionTester {
       ...(snapshot.executionDriver === "pty" ? { executionDriver: "pty" } : {}),
       prompt: `Reply with exactly ${EXPECTED_REPLY} and nothing else.`,
       env: snapshot.env,
+      ...(snapshot.configFiles && Object.keys(snapshot.configFiles).length > 0 ? { configFiles: snapshot.configFiles } : {}),
       timeoutMs: 60_000,
     });
     if (result.success && result.output.includes(EXPECTED_REPLY)) {
@@ -73,32 +75,39 @@ class DockerConnectionTestExecutor implements AgentConnectionTestExecutor {
       resolveDockerConnectionTestImage(request.image),
       resolveConnectionTestRuntimeDir(),
     ]);
-    const proc = Bun.spawn(buildConnectionTestDockerArgs(name, { ...request, image }, runtimeDistDir), {
-      stdin: new TextEncoder().encode(JSON.stringify({
-        prompt: request.prompt,
-        runnerType: request.runnerType,
-        ...(request.executionDriver && request.executionDriver !== "stdio" ? { executionDriver: request.executionDriver } : {}),
-        model: request.model,
-        env: request.env,
-      })),
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    let timedOut = false;
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      proc.kill();
-    }, request.timeoutMs);
-    const [exitCode, stdout, stderr] = await Promise.all([
-      proc.exited,
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ]).finally(() => clearTimeout(timeout));
-    const output = `${stdout}\n${stderr}`.trim().slice(-4000);
-    return {
-      success: !timedOut && exitCode === 0 && output.includes(EXPECTED_REPLY),
-      output: timedOut ? "Agent connection test timed out" : output,
-    };
+    const homeDir = request.configFiles && Object.keys(request.configFiles).length > 0
+      ? materializeConnectionTestHome(request.configFiles)
+      : undefined;
+    try {
+      const proc = Bun.spawn(buildConnectionTestDockerArgs(name, { ...request, image }, runtimeDistDir, homeDir), {
+        stdin: new TextEncoder().encode(JSON.stringify({
+          prompt: request.prompt,
+          runnerType: request.runnerType,
+          ...(request.executionDriver && request.executionDriver !== "stdio" ? { executionDriver: request.executionDriver } : {}),
+          model: request.model,
+          env: request.env,
+        })),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      let timedOut = false;
+      const timeout = setTimeout(() => {
+        timedOut = true;
+        proc.kill();
+      }, request.timeoutMs);
+      const [exitCode, stdout, stderr] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ]).finally(() => clearTimeout(timeout));
+      const output = `${stdout}\n${stderr}`.trim().slice(-4000);
+      return {
+        success: !timedOut && exitCode === 0 && output.includes(EXPECTED_REPLY),
+        output: timedOut ? "Agent connection test timed out" : output,
+      };
+    } finally {
+      if (homeDir) rmSync(homeDir, { recursive: true, force: true });
+    }
   }
 }
 
@@ -106,10 +115,14 @@ export function buildConnectionTestDockerArgs(
   name: string,
   request: AgentConnectionTestRequest,
   runtimeDistDir: string | undefined = undefined,
+  homeDir: string | undefined = undefined,
 ): string[] {
   const mountArgs = runtimeDistDir
     ? ["--mount", `type=bind,src=${runtimeDistDir},dst=${CONNECTION_TEST_RUNTIME_MOUNT},readonly`]
     : [];
+  const homeMountArgs = homeDir
+    ? ["--mount", `type=bind,src=${homeDir},dst=${CONNECTION_TEST_RUNNER_ROOT}`]
+    : ["--tmpfs", `${CONNECTION_TEST_RUNNER_ROOT}:rw,size=256m,uid=1000,gid=1000`];
   const entryScript = runtimeDistDir
     ? `${CONNECTION_TEST_RUNTIME_MOUNT}/job-main.js`
     : "/app/agent-runner/dist/job-main.js";
@@ -130,8 +143,7 @@ export function buildConnectionTestDockerArgs(
       "1",
       "--pids-limit",
       "128",
-      "--tmpfs",
-      `${CONNECTION_TEST_RUNNER_ROOT}:rw,size=256m,uid=1000,gid=1000`,
+      ...homeMountArgs,
       ...mountArgs,
       "-e",
       `HOME=${CONNECTION_TEST_RUNNER_ROOT}`,
@@ -144,6 +156,28 @@ export function buildConnectionTestDockerArgs(
       request.image,
       entryScript,
     ];
+}
+
+/** Creates an ephemeral per-test HOME directory populated with the profile's optional config files. */
+export function materializeConnectionTestHome(configFiles: Readonly<Record<string, string>>, baseDir?: string): string {
+  const lunaHome = process.env.LUNA_HOME ?? join(process.env.HOME ?? homedir(), ".luna");
+  const root = baseDir ?? join(lunaHome, "runtime", "connection-test-homes");
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const dir = join(root, crypto.randomUUID());
+  mkdirSync(dir, { recursive: true, mode: 0o777 });
+  chmodSync(dir, 0o777);
+  for (const [relPath, content] of Object.entries(configFiles)) {
+    const target = resolve(dir, relPath);
+    if (!target.startsWith(`${resolve(dir)}/`)) {
+      throw new Error(`Invalid config file path: ${relPath}`);
+    }
+    const parent = dirname(target);
+    mkdirSync(parent, { recursive: true, mode: 0o777 });
+    chmodSync(parent, 0o777);
+    writeFileSync(target, content, { mode: 0o666 });
+    chmodSync(target, 0o666);
+  }
+  return realpathSync(dir);
 }
 
 /**

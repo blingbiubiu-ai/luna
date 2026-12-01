@@ -85,6 +85,8 @@ export function validateAgentProfileInput(
     env.OPENAI_BASE_URL = baseUrl.href;
   }
 
+  const configFiles = validateConfigFiles(input.configFiles);
+
   return {
     ...(modelProvider ? { modelProvider } : {}),
     agentType: input.agentType,
@@ -93,9 +95,48 @@ export function validateAgentProfileInput(
     resumeOnModelChange:
       input.resumeOnModelChange ?? descriptor.defaultResumeOnModelChange,
     env,
+    configFiles,
     secrets,
     customSensitiveKeys: [...customSensitive].toSorted(),
   };
+}
+
+const MAX_CONFIG_FILES = 10;
+const MAX_CONFIG_FILE_BYTES = 64 * 1024;
+const CONFIG_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/;
+
+function validateConfigFiles(raw: Readonly<Record<string, string>> | undefined): Record<string, string> {
+  if (!raw) return {};
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_CONFIG_FILES) {
+    throw new Error(`At most ${MAX_CONFIG_FILES} config files are allowed`);
+  }
+  const normalized: Record<string, string> = {};
+  for (const [rawPath, content] of entries) {
+    const filePath = rawPath.trim();
+    if (!filePath || filePath.length > 256 || filePath.startsWith("/") || filePath.includes("\\") || filePath.includes("\0")) {
+      throw new Error(`Invalid config file path: ${rawPath}`);
+    }
+    const segments = filePath.split("/");
+    if (segments.some(seg => !seg || seg === "." || seg === ".." || !CONFIG_SEGMENT_PATTERN.test(seg))) {
+      throw new Error(`Invalid config file path: ${rawPath}`);
+    }
+    if (typeof content !== "string") {
+      throw new Error(`Config file content must be a string: ${filePath}`);
+    }
+    if (Buffer.byteLength(content, "utf8") > MAX_CONFIG_FILE_BYTES) {
+      throw new Error(`Config file exceeds 64 KiB limit: ${filePath}`);
+    }
+    if (filePath.endsWith(".json")) {
+      try {
+        JSON.parse(content);
+      } catch {
+        throw new Error(`Config file is not valid JSON: ${filePath}`);
+      }
+    }
+    normalized[filePath] = content;
+  }
+  return normalized;
 }
 
 function assertKeyAllowed(

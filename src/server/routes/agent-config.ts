@@ -157,6 +157,7 @@ function publicSnapshot(snapshot: ReturnType<ActiveAgentConfigService["resolveEx
 
 function domainError(c: Parameters<Parameters<Hono["onError"]>[0]>[1], error: unknown) {
   if(error instanceof AgentError && error.code==="agent_profile_in_use")return c.json({status:"error",code:error.code,message:"该模型配置正在被分身使用，请先在分身设置中改为跟随激活配置或选择其他模型。"},409);
+  if(error instanceof AgentError && error.code==="agent_profile_name_taken")return c.json({status:"error",code:error.code,message:"同类型下已存在同名模型配置，请更换配置名称。"},409);
   if (error instanceof AgentError) return c.json({status:"error",code:error.code},error.status);
   if (error instanceof ExecutionError) return c.json({status:"error",code:error.code},error.status as 400);
   const message = error instanceof Error ? error.message : String(error);

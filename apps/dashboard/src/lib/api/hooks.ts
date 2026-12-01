@@ -1875,6 +1875,7 @@ export interface DashboardAgentProfileRevision {
   executionDriver?: DashboardExecutionDriver;
   resumeOnModelChange: boolean;
   env: Record<string, string>;
+  configFiles?: Record<string, string>;
   secrets: Record<string, { configured: true; updatedAt: number }>;
   configFingerprint: string;
   validationState: string;
@@ -1919,6 +1920,7 @@ export interface CreateAgentProfileInput {
   executionDriver?: DashboardExecutionDriver;
   resumeOnModelChange: boolean;
   env: Record<string, string>;
+  configFiles?: Record<string, string>;
   secrets: Record<string, { set: string } | { clear: true }>;
   customSensitiveKeys?: string[];
   customNonSensitiveKeys?: string[];
@@ -1975,7 +1977,7 @@ export function useCreateAgentProfile(agentId: string) {
 export function useCreateAgentProfileRevision(agentId: string) {
   return useAgentConfigMutation(agentId, (input: {
     profileId: string;
-    revision: Omit<CreateAgentProfileInput, "name" | "agentType">;
+    revision: Omit<CreateAgentProfileInput, "name" | "agentType"> & { name?: string };
   }) => apiFetch(
     agentConfigPath(agentId, `profiles/${encodeURIComponent(input.profileId)}/revisions`),
     { method: "POST", body: JSON.stringify(input.revision) },

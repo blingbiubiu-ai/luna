@@ -40,6 +40,7 @@ export interface AgentExecutionSnapshot {
   readonly executionDriver: ExecutionDriver;
   readonly resumeOnModelChange: boolean;
   readonly env: Readonly<Record<string, string>>;
+  readonly configFiles?: Readonly<Record<string, string>>;
   readonly providerFingerprint: string;
   readonly modelFingerprint: string;
   readonly configFingerprint: string;
@@ -214,8 +215,10 @@ export class ActiveAgentConfigService {
       secretRows.map((secret) => [secret.env_key, secret.credential_identity]),
     );
     const modelProvider = revision.model_provider_json ? ModelProviderReference.parse(JSON.parse(revision.model_provider_json)) : undefined;
+    const configFiles = revision.config_files_json ? JSON.parse(revision.config_files_json) as Record<string, string> : undefined;
     return {
       ...(modelProvider ? { modelProvider } : {}),
+      ...(configFiles && Object.keys(configFiles).length > 0 ? { configFiles: Object.freeze({ ...configFiles }) } : {}),
       profileId: profile.id,
       revisionId: revision.id,
       agentType,
