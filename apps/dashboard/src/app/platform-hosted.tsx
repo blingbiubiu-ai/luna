@@ -243,7 +243,10 @@ export function PlatformHostedPage() {
   const specs = specsQuery.data?.specs ?? [];
   const activeSpecs = useMemo(() => specs.filter(spec => spec.status === "active"), [specs]);
   const workers = workersQuery.data?.workers ?? [];
-  const candidates = workersQuery.data?.candidates ?? [];
+  const candidates = useMemo(
+    () => (workersQuery.data?.candidates ?? []).filter(c => c.source === "platform" || Boolean(c.hosted)),
+    [workersQuery.data?.candidates],
+  );
   const workerMap = useMemo(() => new Map(workers.map(w => [w.workerId, w])), [workers]);
 
   const allInstances = instancesQuery.data?.instances ?? [];

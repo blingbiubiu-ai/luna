@@ -3,7 +3,7 @@ import {Database} from "bun:sqlite";
 import {mkdtempSync,readFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {HostedDisk,mountFor,parseQuotaUsage,projectQuotaReason} from "../../apps/worker/src/hosted-disk";
+import {HostedDisk,mountFor,parseQuotaReport,parseQuotaUsage,projectQuotaReason} from "../../apps/worker/src/hosted-disk";
 import {FS_IOC_FSSETXATTR,hostedSeccompProfile,type SeccompRule} from "../../apps/worker/src/hosted-seccomp";
 
 // Unit tests only: commands are captured, never run. Real quota behaviour is verified on a Linux XFS host.
@@ -25,12 +25,16 @@ test("the longest matching mount decides whether project quotas apply",()=>{
 test("quota usage is read from xfs_quota's used-blocks column in KiB",()=>{
  expect(parseQuotaUsage("/dev/sdb   2048   0   20971520   00 [--------] /data\n")).toBe(2048*1024);
  expect(parseQuotaUsage("")).toBeUndefined();
+ const report=parseQuotaReport("#0 100 0 0 00 [--------]\n#100000 2048 0 20971520 00 [--------]\n#100001 4096 0 104857600 00 [--------]\n");
+ expect(report.get(100000)).toBe(2048*1024);
+ expect(report.get(100001)).toBe(4096*1024);
 });
 
 test("quota commands run in a privileged helper and pass paths as arguments, never inside the script",async()=>{
  const calls:string[][]=[];const db=new Database(":memory:");
- const disk=new HostedDisk(db as never,async args=>{calls.push(args);return "/dev/sdb 1024 0 20 00 [--] /data";},{dataRoot:"/data/w",imageDigest:"sha256:img",network:"luna-execution"});
+ const disk=new HostedDisk(db as never,async args=>{calls.push(args);return "#100000 1024 0 20 00 [--]\n#100001 2048 0 20 00 [--]\n";},{dataRoot:"/data/w",imageDigest:"sha256:img",network:"luna-execution"});
  const scope={agentId:"a",shadowId:"s"};
+ const scope2={agentId:"a",shadowId:"t"};
  await disk.apply(scope,"/data/w/home",20);
  expect(calls).toHaveLength(0);// not ready: nothing runs
  disk.readiness={dataDiskQuota:true,systemDiskLimit:true,networkIsolation:true,reasons:[]};
@@ -40,8 +44,12 @@ test("quota commands run in a privileged helper and pass paths as arguments, nev
  expect(args.slice(0,9)).toEqual(["run","--rm","--privileged","--pid=host","--network","none","--user","0:0","--entrypoint"]);
  expect(args.at(-4)).toBe("luna-quota");expect(args.slice(-3)).toEqual([evil,"100000","20"]);
  expect(args.find(a=>a.startsWith("set -e"))).not.toContain(evil);
- expect(disk.projectId(scope)).toBe(100000);expect(disk.projectId({agentId:"a",shadowId:"t"})).toBe(100001);
+ expect(disk.projectId(scope)).toBe(100000);expect(disk.projectId(scope2)).toBe(100001);
+ // Concurrent and repeated usage reads share a single batched xfs_quota report helper call.
+ const [u1,u2]=await Promise.all([disk.usage(scope,"/data/w/home"),disk.usage(scope2,"/data/w/home2")]);
+ expect(u1).toBe(1024*1024);expect(u2).toBe(2048*1024);
  expect(await disk.usage(scope,"/data/w/home")).toBe(1024*1024);
+ expect(calls).toHaveLength(2);// 1 apply + 1 batched report
  await disk.remove(scope,"/nonexistent");expect(disk.projectId(scope)).toBe(100002);
  await expect(disk.apply(scope,"/x",0)).rejects.toThrow("invalid_disk_limit");
 });

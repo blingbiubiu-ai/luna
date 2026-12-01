@@ -11,6 +11,7 @@ export interface HostedReadiness { dataDiskQuota: boolean; systemDiskLimit: bool
 /** First project ID handed out; lower IDs are left to the host administrator. */
 const FIRST_PROJECT_ID = 100_000;
 const NETWORK_ICC = "com.docker.network.bridge.enable_icc";
+const USAGE_CACHE_TTL_MS = 60_000;
 
 interface MountEntry { mountPoint: string; fsType: string; options: string[] }
 
@@ -46,6 +47,8 @@ export function projectQuotaReason(path: string, mount: MountEntry | undefined):
  */
 export class HostedDisk {
   readiness: HostedReadiness = { dataDiskQuota: false, systemDiskLimit: false, networkIsolation: false, reasons: ["not checked"] };
+  private usageCache: { expiresAt: number; byProjectId: Map<number, number> } | undefined;
+  private usageInFlight: Promise<Map<number, number>> | undefined;
   constructor(private readonly db: SqlDatabase, private readonly docker: DockerRunner,
     private readonly config: { dataRoot: string; imageDigest: string; network: string }) {
     db.exec(`CREATE TABLE IF NOT EXISTS worker_quota_projects (shadow_id TEXT PRIMARY KEY, project_id INTEGER NOT NULL UNIQUE)`);
@@ -120,13 +123,36 @@ export class HostedDisk {
       [home, String(this.projectId(scope)), String(gib)]);
   }
 
-  /** Bytes the Shadow HOME uses under its project quota, or undefined when not measured. */
+  /** Bytes the Shadow HOME uses under its project quota, served from a batched 60s cache. */
   async usage(scope: ResourceScope, home: string): Promise<number | undefined> {
     if (!this.readiness.dataDiskQuota) return undefined;
     const row = this.db.prepare("SELECT project_id FROM worker_quota_projects WHERE shadow_id=?").get(scope.shadowId) as { project_id: number } | undefined;
     if (!row) return undefined;
-    const output = await this.quota(`mnt=$(df --output=target "$1" | tail -n 1); xfs_quota -x -c "quota -p -N -b $2" "$mnt"`, [home, String(row.project_id)]);
-    return parseQuotaUsage(output);
+    const byProjectId = await this.batchUsage(home);
+    return byProjectId.get(row.project_id);
+  }
+
+  /** Fetch all project quota usages on the filesystem in a single helper call and cache for 60s. */
+  private async batchUsage(home: string): Promise<Map<number, number>> {
+    const now = Date.now();
+    if (this.usageCache && now < this.usageCache.expiresAt) {
+      return this.usageCache.byProjectId;
+    }
+    if (!this.usageInFlight) {
+      this.usageInFlight = this.quota(
+        `mnt=$(df --output=target "$1" | tail -n 1); xfs_quota -x -c "report -p -N -b" "$mnt"`,
+        [home],
+      )
+        .then(output => {
+          const byProjectId = parseQuotaReport(output);
+          this.usageCache = { expiresAt: Date.now() + USAGE_CACHE_TTL_MS, byProjectId };
+          return byProjectId;
+        })
+        .finally(() => {
+          this.usageInFlight = undefined;
+        });
+    }
+    return this.usageInFlight;
   }
 
   /** Lift the limit and clear the project tag before the HOME is deleted. */
@@ -138,6 +164,7 @@ export class HostedDisk {
         [home, String(row.project_id)]);
     }
     this.db.prepare("DELETE FROM worker_quota_projects WHERE shadow_id=?").run(scope.shadowId);
+    this.usageCache = undefined;
   }
 
   private quota(script: string, args: string[]): Promise<string> {
@@ -155,4 +182,14 @@ export function parseQuotaUsage(output: string): number | undefined {
   const line = output.split("\n").map(item => item.trim()).find(Boolean);
   const used = line?.split(/\s+/)[1];
   return used && /^\d+$/.test(used) ? Number(used) * 1024 : undefined;
+}
+
+/** `xfs_quota -x -c "report -p -N -b"` prints `#<projectId> <used KiB> <soft> <hard> ...` per project. */
+export function parseQuotaReport(output: string): Map<number, number> {
+  const result = new Map<number, number>();
+  for (const raw of output.split("\n")) {
+    const match = /^#?(\d+)\s+(\d+)\b/.exec(raw.trim());
+    if (match) result.set(Number(match[1]), Number(match[2]) * 1024);
+  }
+  return result;
 }
