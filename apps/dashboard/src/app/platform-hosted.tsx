@@ -77,7 +77,6 @@ interface HostedWorker {
   cpus: number;
   memoryMib: number;
   diskGib: number;
-  systemDiskGib: number;
   accepting: boolean;
   allocated: { cpus: number; memoryMib: number; diskGib: number };
   instances: number;
@@ -146,8 +145,8 @@ function workerFitsSpec(
 ): boolean {
   const usedCpus = worker.allocated.cpus - (excludeSpec?.cpus ?? 0);
   const usedMem = worker.allocated.memoryMib - (excludeSpec?.memoryMib ?? 0);
-  const usedDisk = worker.allocated.diskGib - (excludeSpec ? excludeSpec.diskGib + (excludeSpec.systemDiskGib ?? worker.systemDiskGib) : 0);
-  const neededDisk = spec.diskGib + (spec.systemDiskGib ?? worker.systemDiskGib);
+  const usedDisk = worker.allocated.diskGib - (excludeSpec ? excludeSpec.diskGib + (excludeSpec.systemDiskGib ?? 10) : 0);
+  const neededDisk = spec.diskGib + (spec.systemDiskGib ?? 10);
   return (
     usedCpus + spec.cpus <= worker.cpus + 1e-9
     && usedMem + spec.memoryMib <= worker.memoryMib

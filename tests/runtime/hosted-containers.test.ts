@@ -25,7 +25,7 @@ beforeEach(()=>{
 });
 afterEach(()=>{connection.close();rmSync(home,{recursive:true,force:true});});
 const small={name:"S",cpus:2,memoryMib:4096,diskGib:20,systemDiskGib:20};
-function pool(cpus=4,memoryMib=8192,diskGib=80,workerId="pool-1"){return store.registerWorker("admin",workerId,{cpus,memoryMib,diskGib,systemDiskGib:20});}
+function pool(cpus=4,memoryMib=8192,diskGib=80,workerId="pool-1"){return store.registerWorker("admin",workerId,{cpus,memoryMib,diskGib});}
 
 test("approval reserves capacity, counting data plus system disk, and refuses an approval that would overcommit",()=>{
  const spec=store.createSpec("admin",small);pool(4,8192,80);
@@ -160,7 +160,7 @@ test("hosted binding codes, platform pool visibility across admins, upgrade rout
  const workersBefore=await (await app("admin-2").request("/hosted/workers")).json() as any;
  expect(workersBefore.candidates).toEqual([expect.objectContaining({workerId:"hosted-node-1",source:"platform",connected:true})]);
  const regRes=await app("admin-2").request("/hosted/workers/hosted-node-1",{
-  method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({cpus:8,memoryMib:16384,diskGib:200,systemDiskGib:20}),
+  method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({cpus:8,memoryMib:16384,diskGib:200}),
  });
  expect(regRes.status).toBe(201);
 

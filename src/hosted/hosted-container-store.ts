@@ -21,7 +21,6 @@ export const HostedWorkerInput=z.object({
  cpus:z.number().positive().max(4096),
  memoryMib:z.number().int().positive(),
  diskGib:z.number().int().positive(),
- systemDiskGib:z.number().int().min(1).max(4096).default(20),
 }).strict();
 
 export type HostedSpec=typeof hostedSpecs.$inferSelect;

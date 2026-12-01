@@ -22,7 +22,6 @@ export const hostedWorkers=sqliteTable("hosted_workers",{
  cpus:real("cpus").notNull(),
  memoryMib:integer("memory_mib").notNull(),
  diskGib:integer("disk_gib").notNull(),
- systemDiskGib:integer("system_disk_gib").notNull().default(10),
  accepting:integer("accepting",{mode:"boolean"}).notNull().default(true),
  updatedByAccountId:text("updated_by_account_id").notNull().references(()=>accounts.id),
  updatedAt:integer("updated_at").notNull(),

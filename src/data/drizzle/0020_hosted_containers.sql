@@ -18,7 +18,6 @@ CREATE TABLE hosted_workers (
  cpus REAL NOT NULL CHECK(cpus>0),
  memory_mib INTEGER NOT NULL CHECK(memory_mib>0),
  disk_gib INTEGER NOT NULL CHECK(disk_gib>0),
- system_disk_gib INTEGER NOT NULL DEFAULT 20 CHECK(system_disk_gib>=1),
  accepting INTEGER NOT NULL DEFAULT 1 CHECK(accepting IN (0,1)),
  updated_by_account_id TEXT NOT NULL REFERENCES accounts(id),
  updated_at INTEGER NOT NULL
