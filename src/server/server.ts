@@ -752,12 +752,12 @@ function renderLoginPage(input: {
       }
       .brand svg {
         flex: none;
-        padding: 4px;
         width: 28px;
         height: 28px;
-        border-radius: 6px;
-        color: #334155;
-        background: linear-gradient(135deg, #fef3c7, #d1fae5, #7dd3fc);
+        border-radius: 8px;
+        background: linear-gradient(135deg, #ffffff, #eceee8);
+        border: 1px solid #d6d8cf;
+        box-shadow: 0 1px 2px rgb(0 0 0 / .04);
       }
       .language { position: relative; flex: none; z-index: 1; font-size: 13px; }
       .language summary {
@@ -1054,8 +1054,10 @@ function renderLoginPage(input: {
       <div class="login-panel">
         <header class="login-header">
           <div class="brand">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M20.9 13.4A9 9 0 0 1 10.6 3.1 9 9 0 1 0 20.9 13.4Z" />
+            <svg viewBox="0 0 40 40" fill="none" aria-hidden="true">
+              <rect x="12.5" y="10" width="5.5" height="20" rx="2.75" fill="#2c2d27" />
+              <path d="M19.8 24.5H25.2C26.75 24.5 28 25.75 28 27.25C28 28.77 26.75 30 25.2 30H19.8C18.25 30 17 28.77 17 27.25C17 25.75 18.25 24.5 19.8 24.5Z" fill="#7f987a" />
+              <circle cx="25.2" cy="13.2" r="2.75" fill="#a3b69e" />
             </svg>
             <span data-i18n="Luna Management Console">Luna Management Console</span>
           </div>

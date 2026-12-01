@@ -2,6 +2,7 @@ import Avatar from "boring-avatars";
 import { BlocksIcon, BotIcon, LogOutIcon, ServerIcon, ShieldCheckIcon, SparklesIcon } from "lucide-react";
 import type { ComponentType } from "react";
 
+import { LunaBrandIcon } from "@/components/luna-brand-icon";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -95,20 +96,7 @@ function RailBrand() {
   return (
     <a href="/" onClick={event => navigateInApp(event, "/")} className="flex flex-col items-center gap-1 py-1 text-[11px] font-semibold tracking-tight text-foreground"
       title={t("Agent management console")}>
-      <span
-        className="flex size-8 items-center justify-center rounded-[9px] bg-linear-to-br from-white to-[#eceee8] shadow-xs ring-1 ring-[#d6d8cf] dark:from-[#262922] dark:to-[#1b1d18] dark:ring-[#353a30]"
-        data-testid="luna-brand-icon"
-        aria-hidden="true"
-      >
-        <svg viewBox="0 0 40 40" className="size-8" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <rect x="12.5" y="10" width="5.5" height="20" rx="2.75" className="fill-[#2c2d27] dark:fill-[#eceee6]" />
-          <path
-            d="M19.8 24.5H25.2C26.75 24.5 28 25.75 28 27.25C28 28.77 26.75 30 25.2 30H19.8C18.25 30 17 28.77 17 27.25C17 25.75 18.25 24.5 19.8 24.5Z"
-            className="fill-[#7f987a] dark:fill-[#8da788]"
-          />
-          <circle cx="25.2" cy="13.2" r="2.75" className="fill-[#a3b69e] dark:fill-[#b1c5ac]" />
-        </svg>
-      </span>
+      <LunaBrandIcon testId="luna-brand-icon" />
       Luna
     </a>
   );

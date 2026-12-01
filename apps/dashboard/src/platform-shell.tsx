@@ -1,10 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { PlusIcon, RefreshCw } from "lucide-react";
+import { PlusIcon } from "lucide-react";
 
 import { CreateAgentDialog } from "@/components/create-agent-dialog";
-import { LanguageToggle } from "@/components/language-toggle";
-import { ThemeToggle } from "@/components/theme-toggle";
+import { HeaderActions } from "@/components/header-actions";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
@@ -89,17 +87,10 @@ function PlatformConsole({ path }: { readonly path: string }) {
 }
 
 function ShellHeader({ title }: { readonly title: string }) {
-  const queryClient = useQueryClient();
   return (
     <header className="luna-header flex shrink-0 items-center gap-2">
       <span className="truncate font-semibold">{title}</span>
-      <div className="luna-header-actions ml-auto">
-        <Button variant="ghost" size="icon" aria-label="刷新页面" onClick={() => void queryClient.invalidateQueries()}>
-          <RefreshCw className="size-4" />
-        </Button>
-        <LanguageToggle />
-        <ThemeToggle />
-      </div>
+      <HeaderActions className="ml-auto" />
     </header>
   );
 }
