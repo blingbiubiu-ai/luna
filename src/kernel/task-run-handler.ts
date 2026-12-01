@@ -153,8 +153,17 @@ export async function executeTaskRun(
   }
   const agentConfig=input.runnerType === "mock" ? undefined : getKernel().resolveAgentExecutionSnapshot(
     new TaskScopeResolver(input.db).task(input.taskId),activeInvocation?.id,{ taskId: input.taskId });
-  if(agentConfig) input={...input,runnerType:agentConfig.agentType,
-    runnerContext:new RunnerContextStore(input.db).resolveForTask(input.taskId,agentConfig.agentType)};
+  if (agentConfig) {
+    const resolvedContext = new RunnerContextStore(input.db).resolveForTask(input.taskId, agentConfig.agentType);
+    if (!activeInvocation && resolvedContext.id !== input.runnerContext.id) {
+      input.db
+        .update(taskRuns)
+        .set({ runner_type: agentConfig.agentType, runner_context_id: resolvedContext.id })
+        .where(and(eq(taskRuns.id, input.taskRunId), eq(taskRuns.status, "running")))
+        .run();
+    }
+    input = { ...input, runnerType: agentConfig.agentType, runnerContext: resolvedContext };
+  }
   if (activeInvocation?.activeJobId) {
     const run = input.db.select().from(taskRuns).where(eq(taskRuns.id, input.taskRunId)).get();
     if (!run?.materialized_prompt) throw new Error("Recoverable Task Run is missing its persisted prompt");

@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { ActiveAgentConfigService, AgentProfileStore, AgentSecretCipher } from "@/agent-config";
 import { AgentTaskRoleStore } from "@/agents/agent-task-role-store";
@@ -11,9 +12,14 @@ import { DataConnection } from "@/data";
 import * as schema from "@/data/schema";
 import { buildTaskRunPrompt } from "@/kernel/task-run-handler";
 import { renderMainRunnerPrompt } from "@/main-runner/main-runner";
+import { encodeInvocation } from "@/runners/invocation-codec";
+import { InvocationService } from "@/runners/invocation-service";
+import { InvocationStore } from "@/runners/invocation-store";
 import { operationSchemas } from "@/runners/operation-contract";
+import { RunnerContextStore } from "@/runners/runner-context-store";
 import { createPlatformAgentRoutes } from "@/server/routes/platform-agents";
 import { config, setLunaHome } from "@/shared";
+import { TaskRunSupervisor } from "@/tasks/task-run-supervisor";
 import { fixtureScope } from "../helpers/platform-fixtures";
 
 let home: string;
@@ -322,4 +328,126 @@ test("Main prompt injects <task_roles> only when enabled roles exist and task pr
       role: null,
     }).role,
   ).toBeNull();
+});
+
+test("Kernel TaskRunSupervisor resolves task role agentType and keeps task_runs aligned with invocation scope", async () => {
+  const roles = new AgentTaskRoleStore(db.db);
+  const role = roles.create("alice", alice.agentId, {
+    slug: "fast",
+    name: "农民",
+    description: "Fast Claude worker",
+    revisionId: second.latestRevision.id,
+  });
+  const now = Date.now();
+  const isoNow = new Date(now).toISOString();
+  db.db
+    .insert(schema.users)
+    .values({
+      id: "user_alice",
+      agentId: alice.agentId,
+      kind: "human",
+      displayName: "Alice",
+      status: "active",
+      createdAt: isoNow,
+      updatedAt: isoNow,
+    })
+    .run();
+  db.db
+    .insert(schema.tasks)
+    .values({
+      id: "task_role_cross_agent_type",
+      agent_id: alice.agentId,
+      shadow_id: alice.shadowId,
+      type: "question",
+      task_role_id: role.id,
+      task_role_slug: role.slug,
+      title: "查询广州天气",
+      summary: "查询广州当前天气",
+      status: "new",
+      creator_user_id: "user_alice",
+      created_at: now,
+      updated_at: now,
+      last_activity_at: now,
+    })
+    .run();
+
+  const { kernel } = await import("@/kernel/kernel");
+  const k = kernel as any;
+  const origDb = k._database;
+  const origActive = k._activeAgentConfig;
+  const origSupervisor = k._taskRunSupervisor;
+  try {
+    k._database = db;
+    k._activeAgentConfig = active;
+    k._initTaskRunSupervisor();
+    const resolveRunnerType: (taskId: string, taskRunId?: string) => string =
+      k._taskRunSupervisor._options.resolveRunnerType;
+
+    // Task role (claude) overrides agent default (codex)
+    expect(resolveRunnerType("task_role_cross_agent_type")).toBe("claude");
+
+    // Start a run via TaskRunSupervisor using Kernel's resolveRunnerType and verify
+    // task_runs.runner_context_id matches the claude invocation context in requireScope.
+    let scopeValidated = false;
+    const supervisor = new TaskRunSupervisor({
+      db: db.db,
+      runnerType: "unconfigured",
+      resolveRunnerType,
+      executeRun: async (input) => {
+        expect(input.runnerType).toBe("claude");
+        const runRow = db.db
+          .select()
+          .from(schema.taskRuns)
+          .where(eq(schema.taskRuns.id, input.taskRunId))
+          .get();
+        expect(runRow?.runner_type).toBe("claude");
+        expect(runRow?.runner_context_id).toBe(input.runnerContext.id);
+
+        const claudeContext = new RunnerContextStore(db.db).resolveForTask(input.taskId, "claude");
+        expect(runRow?.runner_context_id).toBe(claudeContext.id);
+
+        const invocationId = randomUUID();
+        new InvocationStore(db.db).register({
+          id: invocationId,
+          runnerKind: "task",
+          actorUserId: "user_alice",
+          runnerContextId: claudeContext.id,
+          sessionId: null,
+          taskId: input.taskId,
+          taskRunId: input.taskRunId,
+          originId: input.taskRunId,
+          inputSnapshot: encodeInvocation("task", {
+            taskId: input.taskId,
+            taskRunId: input.taskRunId,
+            runnerContextId: claudeContext.id,
+          }),
+          contextPackIds: [],
+        });
+        expect(() => new InvocationService(db.db).requireScope(invocationId)).not.toThrow();
+        scopeValidated = true;
+        return { kind: "waiting", pauseReason: "done_checking" };
+      },
+    });
+
+    supervisor.startInitialRun({
+      taskId: "task_role_cross_agent_type",
+      inputSnapshot: { operation: "task.create" },
+    });
+    await supervisor.waitForIdle();
+    expect(scopeValidated).toBe(true);
+
+    // Priority fallback: disabling role falls back to shadow fixed model, then agent default
+    roles.update("alice", alice.agentId, role.id, { enabled: false });
+    expect(resolveRunnerType("task_role_cross_agent_type")).toBe("codex");
+
+    new ShadowModelSelectionStore(db.db).save("alice", alice, {
+      mode: "fixed",
+      revisionId: second.latestRevision.id,
+    });
+    expect(resolveRunnerType("task_role_cross_agent_type")).toBe("claude");
+  } finally {
+    k._database = origDb;
+    k._activeAgentConfig = origActive;
+    k._taskRunSupervisor = origSupervisor;
+  }
 });
