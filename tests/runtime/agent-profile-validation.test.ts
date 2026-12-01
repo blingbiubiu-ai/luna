@@ -174,8 +174,9 @@ describe("agent profile validation", () => {
         configFiles: validated.configFiles,
         timeoutMs: 60_000,
       }, undefined, homeDir);
-      expect(args).toContain(`type=bind,src=${homeDir},dst=/luna-runner/agent-profile-test`);
-      expect(args).not.toContain("--tmpfs");
+      expect(args).toContain(`type=bind,src=${homeDir},dst=/opt/luna-test-seed,readonly`);
+      expect(args).toContain("--tmpfs");
+      expect(args).toContain("sh");
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

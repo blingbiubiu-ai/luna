@@ -8,6 +8,7 @@ import type { ExecutionDriver } from "./types";
 const EXPECTED_REPLY = "LUNA_AGENT_PROFILE_OK";
 const CONNECTION_TEST_RUNNER_ROOT = "/luna-runner/agent-profile-test";
 const CONNECTION_TEST_RUNTIME_MOUNT = "/opt/luna-runtime/current";
+const CONNECTION_TEST_SEED_MOUNT = "/opt/luna-test-seed";
 const DEFAULT_CONNECTION_TEST_IMAGE = "luna-runner:latest";
 const FALLBACK_CONNECTION_TEST_IMAGES = ["luna-runner-developer:latest", "luna-runner-android:latest"] as const;
 
@@ -75,11 +76,11 @@ class DockerConnectionTestExecutor implements AgentConnectionTestExecutor {
       resolveDockerConnectionTestImage(request.image),
       resolveConnectionTestRuntimeDir(),
     ]);
-    const homeDir = request.configFiles && Object.keys(request.configFiles).length > 0
+    const seedDir = request.configFiles && Object.keys(request.configFiles).length > 0
       ? materializeConnectionTestHome(request.configFiles)
       : undefined;
     try {
-      const proc = Bun.spawn(buildConnectionTestDockerArgs(name, { ...request, image }, runtimeDistDir, homeDir), {
+      const proc = Bun.spawn(buildConnectionTestDockerArgs(name, { ...request, image }, runtimeDistDir, seedDir), {
         stdin: new TextEncoder().encode(JSON.stringify({
           prompt: request.prompt,
           runnerType: request.runnerType,
@@ -106,7 +107,9 @@ class DockerConnectionTestExecutor implements AgentConnectionTestExecutor {
         output: timedOut ? "Agent connection test timed out" : output,
       };
     } finally {
-      if (homeDir) rmSync(homeDir, { recursive: true, force: true });
+      if (seedDir) {
+        try { rmSync(seedDir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+      }
     }
   }
 }
@@ -115,17 +118,20 @@ export function buildConnectionTestDockerArgs(
   name: string,
   request: AgentConnectionTestRequest,
   runtimeDistDir: string | undefined = undefined,
-  homeDir: string | undefined = undefined,
+  seedDir: string | undefined = undefined,
 ): string[] {
   const mountArgs = runtimeDistDir
     ? ["--mount", `type=bind,src=${runtimeDistDir},dst=${CONNECTION_TEST_RUNTIME_MOUNT},readonly`]
     : [];
-  const homeMountArgs = homeDir
-    ? ["--mount", `type=bind,src=${homeDir},dst=${CONNECTION_TEST_RUNNER_ROOT}`]
-    : ["--tmpfs", `${CONNECTION_TEST_RUNNER_ROOT}:rw,size=256m,uid=1000,gid=1000`];
+  const seedMountArgs = seedDir
+    ? ["--mount", `type=bind,src=${seedDir},dst=${CONNECTION_TEST_SEED_MOUNT},readonly`]
+    : [];
   const entryScript = runtimeDistDir
     ? `${CONNECTION_TEST_RUNTIME_MOUNT}/job-main.js`
     : "/app/agent-runner/dist/job-main.js";
+  const entrypointArgs = seedDir
+    ? ["--entrypoint", "sh", request.image, "-c", `cp -r ${CONNECTION_TEST_SEED_MOUNT}/. "$HOME"/ && exec bun "$1"`, "--", entryScript]
+    : ["--entrypoint", "bun", request.image, entryScript];
   return [
       "docker",
       "run",
@@ -143,39 +149,38 @@ export function buildConnectionTestDockerArgs(
       "1",
       "--pids-limit",
       "128",
-      ...homeMountArgs,
+      "--tmpfs",
+      `${CONNECTION_TEST_RUNNER_ROOT}:rw,size=256m,uid=1000,gid=1000`,
       ...mountArgs,
+      ...seedMountArgs,
       "-e",
       `HOME=${CONNECTION_TEST_RUNNER_ROOT}`,
       "-e",
       `LUNA_RUNNER_HOME=${CONNECTION_TEST_RUNNER_ROOT}`,
       "-w",
       CONNECTION_TEST_RUNNER_ROOT,
-      "--entrypoint",
-      "bun",
-      request.image,
-      entryScript,
+      ...entrypointArgs,
     ];
 }
 
-/** Creates an ephemeral per-test HOME directory populated with the profile's optional config files. */
+/** Creates an ephemeral read-only seed directory populated with the profile's optional config files. */
 export function materializeConnectionTestHome(configFiles: Readonly<Record<string, string>>, baseDir?: string): string {
   const lunaHome = process.env.LUNA_HOME ?? join(process.env.HOME ?? homedir(), ".luna");
   const root = baseDir ?? join(lunaHome, "runtime", "connection-test-homes");
-  mkdirSync(root, { recursive: true, mode: 0o700 });
+  mkdirSync(root, { recursive: true, mode: 0o755 });
   const dir = join(root, crypto.randomUUID());
-  mkdirSync(dir, { recursive: true, mode: 0o777 });
-  chmodSync(dir, 0o777);
+  mkdirSync(dir, { recursive: true, mode: 0o755 });
+  chmodSync(dir, 0o755);
   for (const [relPath, content] of Object.entries(configFiles)) {
     const target = resolve(dir, relPath);
     if (!target.startsWith(`${resolve(dir)}/`)) {
       throw new Error(`Invalid config file path: ${relPath}`);
     }
     const parent = dirname(target);
-    mkdirSync(parent, { recursive: true, mode: 0o777 });
-    chmodSync(parent, 0o777);
-    writeFileSync(target, content, { mode: 0o666 });
-    chmodSync(target, 0o666);
+    mkdirSync(parent, { recursive: true, mode: 0o755 });
+    chmodSync(parent, 0o755);
+    writeFileSync(target, content, { mode: 0o644 });
+    chmodSync(target, 0o644);
   }
   return realpathSync(dir);
 }
