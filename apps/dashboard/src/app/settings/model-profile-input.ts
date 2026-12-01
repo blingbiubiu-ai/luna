@@ -5,7 +5,7 @@ export function initialProfileExecutionDriver(revision?: { executionDriver?: Das
 }
 export interface ProfileDraft {
   agentType: DashboardAgentType; model: string; executionDriver: DashboardExecutionDriver; resume: boolean; workerMode: boolean;
-  source: DashboardModelProviderReference | null; envText: string; configFiles?: { path: string; content: string }[]; replacements: Record<string, string>; newSecrets: { key: string; value: string }[]; configuredKeys: string[]; descriptor?: DashboardAgentTypeDescriptor;
+  source: DashboardModelProviderReference | null; envText: string; configFiles?: { path: string; content: string }[]; replacements: Record<string, string>; clearedSecrets?: string[]; newSecrets: { key: string; value: string }[]; configuredKeys: string[]; descriptor?: DashboardAgentTypeDescriptor;
 }
 export function parsePairs(text: string): Record<string, string> {
   return Object.fromEntries(text.split("\n").map(line => line.trim()).filter(Boolean).map(line => { const separator = line.indexOf("="); if (separator < 1) throw new Error("Enter one KEY=value pair per line."); return [line.slice(0, separator).trim(), line.slice(separator + 1)]; }));
@@ -23,6 +23,9 @@ export function buildProfileRevision(draft: ProfileDraft): Omit<CreateAgentProfi
   for (const secret of draft.newSecrets) { const key = secret.key.trim(); if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error("Each new secret needs a valid environment variable name."); if (draft.configuredKeys.includes(key) || Object.hasOwn(values, key)) throw new Error(`Secret ${key} already exists. Use Replace to update it.`); values[key] = secret.value; }
   if (Object.values(values).some(value => !value.trim())) throw new Error("Enter a value for each new or replacement secret, or cancel that change.");
   const secrets: CreateAgentProfileInput["secrets"] = Object.fromEntries(Object.entries(values).filter(([key]) => !draft.workerMode || key !== "OPENAI_API_KEY").map(([key, value]) => [key, { set: value }]));
+  for (const key of draft.clearedSecrets ?? []) {
+    if (!Object.hasOwn(secrets, key)) secrets[key] = { clear: true };
+  }
   if (draft.workerMode && draft.configuredKeys.includes("OPENAI_API_KEY")) secrets.OPENAI_API_KEY = { clear: true };
   const configFiles: Record<string, string> = {};
   for (const file of draft.configFiles ?? []) {

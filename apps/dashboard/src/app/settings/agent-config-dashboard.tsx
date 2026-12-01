@@ -566,13 +566,14 @@ function ProfileEditor({
     })),
   );
   const [replacements, setReplacements] = useState<Record<string, string>>({});
+  const [clearedSecrets, setClearedSecrets] = useState<string[]>([]);
   const [newSecrets, setNewSecrets] = useState<{ id: number; key: string; value: string }[]>([]);
   const nextSecretId = useRef(0);
   const configuredKeys = Object.keys(editing?.latestRevision.secrets ?? {});
   const descriptor = useMemo(() => types.find(item => item.type === agentType), [types, agentType]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const apiKey = agentType === "codex" ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY";
+  const apiKey = agentType === "codex" ? "OPENAI_API_KEY" : "ANTHROPIC_AUTH_TOKEN";
   const baseKey = agentType === "codex" ? "OPENAI_BASE_URL" : "ANTHROPIC_BASE_URL";
   const configured = configuredKeys.includes(apiKey);
   const replacing = Object.hasOwn(replacements, apiKey);
@@ -616,6 +617,7 @@ function ProfileEditor({
         envText,
         configFiles,
         replacements,
+        clearedSecrets,
         newSecrets,
         configuredKeys,
         descriptor,
@@ -707,17 +709,19 @@ function ProfileEditor({
               </label>
 
               <div className="space-y-1.5 text-xs">
-                <span className="block font-medium text-foreground">API Key</span>
+                <span className="block font-medium text-foreground">
+                  {agentType === "codex" ? "API Key" : "Auth Token (ANTHROPIC_AUTH_TOKEN)"}
+                </span>
                 <div className="flex gap-2">
                   <Input
-                    aria-label="API Key"
+                    aria-label={agentType === "codex" ? "API Key" : "Auth Token"}
                     type="password"
                     autoComplete="new-password"
                     readOnly={configured && !replacing}
                     required={replacing || (!configured && !!descriptor?.envFields.find(field => field.key === apiKey)?.required)}
                     value={configured ? (replacing ? replacements[apiKey] : "••••••••") : (newBasic?.value ?? "")}
                     onChange={e => basicKey(e.target.value)}
-                    placeholder={configured ? "输入新的 API Key" : "sk-…"}
+                    placeholder={configured ? (agentType === "codex" ? "输入新的 API Key" : "输入新的 Auth Token") : "sk-…"}
                   />
                   {configured && (
                     <Button
@@ -851,34 +855,60 @@ function ProfileEditor({
                       </div>
                       {configuredKeys.filter(key => key !== apiKey).map(key => {
                         const isReplacing = Object.hasOwn(replacements, key);
+                        const isCleared = clearedSecrets.includes(key);
                         return (
                           <div key={key} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
-                            <Input className="h-8 bg-background font-mono text-xs" readOnly value={key} />
+                            <Input className={cn("h-8 bg-background font-mono text-xs", isCleared && "line-through opacity-50")} readOnly value={key} />
                             <Input
                               aria-label={`${t("New value for")} ${key}`}
-                              className="h-8 bg-background text-xs"
+                              className={cn("h-8 bg-background text-xs", isCleared && "opacity-50")}
                               type="password"
                               autoComplete="new-password"
-                              readOnly={!isReplacing}
-                              required={isReplacing}
-                              value={isReplacing ? replacements[key] : "••••••••"}
+                              readOnly={!isReplacing || isCleared}
+                              required={isReplacing && !isCleared}
+                              value={isCleared ? "" : isReplacing ? replacements[key] : "••••••••"}
+                              placeholder={isCleared ? "保存后删除" : undefined}
                               onChange={e => setReplacements(previous => ({ ...previous, [key]: e.target.value }))}
                             />
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              onClick={() =>
-                                setReplacements(previous => {
-                                  const next = { ...previous };
-                                  if (isReplacing) delete next[key];
-                                  else next[key] = "";
-                                  return next;
-                                })
-                              }
-                            >
-                              {isReplacing ? "取消" : "替换"}
-                            </Button>
+                            <div className="flex items-center gap-1">
+                              {!isCleared && (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  onClick={() =>
+                                    setReplacements(previous => {
+                                      const next = { ...previous };
+                                      if (isReplacing) delete next[key];
+                                      else next[key] = "";
+                                      return next;
+                                    })
+                                  }
+                                >
+                                  {isReplacing ? "取消" : "替换"}
+                                </Button>
+                              )}
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                className={isCleared ? undefined : "text-destructive hover:text-destructive"}
+                                onClick={() => {
+                                  setClearedSecrets(previous =>
+                                    isCleared ? previous.filter(item => item !== key) : [...previous, key],
+                                  );
+                                  if (!isCleared) {
+                                    setReplacements(previous => {
+                                      const next = { ...previous };
+                                      delete next[key];
+                                      return next;
+                                    });
+                                  }
+                                }}
+                              >
+                                {isCleared ? "撤销" : "删除"}
+                              </Button>
+                            </div>
                           </div>
                         );
                       })}
