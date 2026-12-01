@@ -1,29 +1,11 @@
 # ============================================================
 # Luna Shared Runner Base Image
-# Shared Executor, client, provider CLIs and general-purpose development tools.
+# Provider CLIs and general-purpose development tools.
+# Luna Executor and CLI are mounted read-only at /opt/luna-runtime at container start.
 # ============================================================
 
 ARG NODE_IMAGE=node:22-slim
 
-# ---------- Stage 1: Build agent-runner ----------
-FROM ${NODE_IMAGE} AS builder
-
-ARG BUN_VERSION=1.3.14
-RUN npm install -g bun@${BUN_VERSION}
-WORKDIR /build
-COPY apps/executor/package.json ./apps/executor/package.json
-COPY packages/runner-protocol/package.json ./packages/runner-protocol/package.json
-COPY packages/execution-store/package.json ./packages/execution-store/package.json
-COPY packages/execution-transport/package.json ./packages/execution-transport/package.json
-RUN printf '%s\n' '{"private":true,"workspaces":["packages/*","apps/executor"]}' > package.json \
-    && bun install --production
-COPY apps/executor/src ./apps/executor/src
-COPY packages/runner-protocol/src ./packages/runner-protocol/src
-COPY packages/execution-store/src ./packages/execution-store/src
-COPY packages/execution-transport/src ./packages/execution-transport/src
-RUN bun run --cwd apps/executor build
-
-# ---------- Stage 2: Mutable runner runtime ----------
 FROM ${NODE_IMAGE} AS runtime
 
 # Utilities used by the runner and agent CLIs.
@@ -49,7 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Agent CLIs
 ARG TARGETARCH
-ARG CLAUDE_CODE_VERSION=2.1.319
+ARG CLAUDE_CODE_VERSION=2.1.332
 ARG CODEX_VERSION=0.167.0
 # Claude's optional native dependency can fail without failing npm install.
 # Install exactly one native package explicitly and execute both CLIs as a gate.
@@ -123,15 +105,11 @@ RUN usermod -l runner -d /home/runner -m node 2>/dev/null || true \
 # Directory layout
 RUN mkdir -p /run/luna && chmod 0700 /run/luna
 
-RUN mkdir -p /tmp/agent-runner /app/luna-cli \
+RUN mkdir -p /tmp/agent-runner \
     && chown -R runner:runner /tmp/agent-runner
 
-# Copy luna CLI wrapper script
+# Copy luna CLI wrapper script (delegates to /opt/luna-runtime/current/luna-client.js mounted by Worker)
 COPY container/luna /usr/local/bin/luna
-COPY dist/luna-client.js /app/luna-cli/cli.js
-
-# Copy built agent-runner from builder
-COPY --from=builder /build/apps/executor/dist /app/agent-runner/dist
 
 COPY container/npm-global.sh /etc/profile.d/luna-npm-global.sh
 COPY container/luna-desktop /usr/local/bin/luna-desktop
@@ -149,4 +127,4 @@ RUN chmod +x /usr/local/bin/luna /usr/local/bin/luna-desktop /usr/local/bin/goog
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 
 USER runner
-ENTRYPOINT ["bun", "/app/agent-runner/dist/executor.js"]
+CMD ["/bin/bash"]

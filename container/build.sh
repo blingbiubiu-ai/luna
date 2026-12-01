@@ -44,9 +44,6 @@ if [ "$VARIANT" = developer ]; then
 
 fi
 
-# Bundle the exact checkout's client; remote Workers cannot mount Service host files.
-bun build "$SCRIPT_DIR/../apps/cli/src/main.ts" --target=bun --outfile="$SCRIPT_DIR/../dist/luna-client.js"
-
 echo "Building shared runner base: $RUNNER_BASE_IMAGE"
 docker build \
   --platform "$PLATFORM" \

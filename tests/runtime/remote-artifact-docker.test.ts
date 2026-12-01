@@ -27,7 +27,7 @@ const path = '/tmp/remote-artifact-' + input.nonce;
 fs.writeFileSync(path, Buffer.alloc(input.size, 97));
 const env = { ...process.env, ...input.env, LUNA_HOME: '/tmp/cli-home' };
 async function cli(args) {
- const child = Bun.spawn(['bun','/app/luna-cli/cli.js','artifacts',...args],{env,stdout:'pipe',stderr:'pipe'});
+ const child = Bun.spawn(['bun','/opt/luna-runtime/current/luna-client.js','artifacts',...args],{env,stdout:'pipe',stderr:'pipe'});
  const [code,output] = await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);
  return {code,output};
 }
@@ -78,7 +78,8 @@ test.skipIf(process.env.LUNA_DOCKER_INTEGRATION !== "1")("Runner CLI artifacts c
       const nonce = crypto.randomUUID(); const name = `luna-artifact-${nonce}`; names.push(name);
       const size = kind === "main" ? 6 * 1024 * 1024 : 4096;
       expect(existsSync(`/tmp/remote-artifact-${nonce}`)).toBe(false);
-      const child = Bun.spawn(["docker", "run", "--rm", "-i", "--name", name, "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777", "--add-host", "host.docker.internal:host-gateway", "--entrypoint", "bun", process.env.LUNA_RUNNER_TEST_IMAGE ?? "luna-runner:latest", "-e", script], { stdin: new TextEncoder().encode(JSON.stringify({ nonce, size, scopeType: kind === "task" ? "task" : "session", env: { LUNA_SERVICE_URL: `http://host.docker.internal:${service.port}`, LUNA_ACCESS_TOKEN: issued.token, ...(kind === "task" ? { LUNA_TASK_ID: "task" } : { LUNA_SESSION_ID: session }) } })), stdout: "pipe", stderr: "pipe" });
+      const cliDist = join(import.meta.dir, "..", "..", "apps", "cli", "dist");
+      const child = Bun.spawn(["docker", "run", "--rm", "-i", "--name", name, "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777", "--mount", `type=bind,src=${cliDist},dst=/opt/luna-runtime/current,readonly`, "--add-host", "host.docker.internal:host-gateway", "--entrypoint", "bun", process.env.LUNA_RUNNER_TEST_IMAGE ?? "luna-runner:latest", "-e", script], { stdin: new TextEncoder().encode(JSON.stringify({ nonce, size, scopeType: kind === "task" ? "task" : "session", env: { LUNA_SERVICE_URL: `http://host.docker.internal:${service.port}`, LUNA_ACCESS_TOKEN: issued.token, ...(kind === "task" ? { LUNA_TASK_ID: "task" } : { LUNA_SESSION_ID: session }) } })), stdout: "pipe", stderr: "pipe" });
       const timer = setTimeout(() => child.kill(), 60000);
       const [exit, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]).finally(() => clearTimeout(timer));
       expect(exit, error.replaceAll(issued.token, "[REDACTED]")).toBe(0);

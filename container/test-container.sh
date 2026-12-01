@@ -35,8 +35,15 @@ assert_matches() {
 }
 
 echo "=== Runner subprocess protocol ==="
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+EXECUTOR_DIST="$REPO_ROOT/apps/executor/dist"
+if [ ! -f "$EXECUTOR_DIST/job-main.js" ]; then
+  bun run --cwd "$REPO_ROOT/apps/executor" build
+fi
 run_job() {
-  timeout 15 docker run --rm -i -e LUNA_RUNNER_HOME=/tmp -e HOME=/tmp     --entrypoint bun "$IMAGE" /app/agent-runner/dist/job-main.js
+  timeout 15 docker run --rm -i -e LUNA_RUNNER_HOME=/tmp -e HOME=/tmp \
+    --mount "type=bind,src=$EXECUTOR_DIST,dst=/opt/luna-runtime/current,readonly" \
+    --entrypoint bun "$IMAGE" /opt/luna-runtime/current/job-main.js
 }
 OUTPUT=$(echo '{"prompt":"hello test","runnerType":"claude"}' | run_job 2>&1) || true
 assert_contains "LUNA_OUTPUT_START marker" "$OUTPUT" "---LUNA_OUTPUT_START---"

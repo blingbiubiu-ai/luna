@@ -216,15 +216,13 @@ Executor posts execution events to Runtime over HTTP. Service consumes the embed
 
 Executor and container-side Runner sources live in `apps/executor`. Build with
 `bun run --cwd apps/executor build`; shared framing and failure types belong to
-`@luna/runner-protocol`. The Dockerfile in `container/` installs a minimal
-workspace and bundles Executor without root Service sources. User-facing Luna
-CLI source lives in `apps/cli`; the Worker mounts its bundled client at
-`/opt/luna-runtime/current/luna-client.js` along with an executable shim at
-`/opt/luna-runtime/current/bin/luna` placed ahead of `/usr/local/bin` in Runner
-`PATH`, and `runExecutor` (`UID 0`) atomically reconciles `/usr/local/bin/luna`
-and `/etc/profile.d/luna-*.sh` on every container boot so base images carry only
-OS/third-party toolchains and never drift behind Worker code; the image keeps a
-fallback copy at `/app/luna-cli/cli.js` for older Workers.
+`@luna/runner-protocol`. User-facing Luna CLI source lives in `apps/cli`; the
+Worker mounts its bundled Executor and client read-only at
+`/opt/luna-runtime/current/` (with `/opt/luna-runtime/current/bin/luna` placed
+ahead of `/usr/local/bin` in Runner `PATH`), and `runExecutor` (`UID 0`)
+atomically reconciles `/usr/local/bin/luna` and `/etc/profile.d/luna-*.sh` on
+every container boot so base images carry only OS/third-party toolchains and
+never bundle or drift behind Luna application code.
 
 Worker renders instructions from the selected resource snapshot. Remote Service URLs are preserved; only loopback URLs are rewritten to the local Docker host gateway.
 
@@ -232,8 +230,10 @@ Worker renders instructions from the selected resource snapshot. Remote Service 
 
 Both `container/Dockerfile` (general-purpose `luna-runner:latest`) and
 `container/local/developer/Dockerfile.developer` (`luna-runner-developer:latest`) inherit
-`container/Dockerfile.base`. It owns Node, Bun, Chrome, provider CLIs, the Luna
-client, Executor, runner user and entrypoint. Developer adds JDK/native build
+`container/Dockerfile.base`. It owns Node, Bun, Chrome, provider CLIs, thin
+wrapper scripts (`/usr/local/bin/luna`, desktop/chrome helpers) and the runner
+user; Luna Executor and CLI bundles are mounted read-only at `/opt/luna-runtime`
+at container start. Developer adds JDK/native build
 packages, remote device CLI tools, and copies SDK/NDK/CMake and Gradle archives from the cached
 `Dockerfile.android-base` asset source. The shared runtime is maintained once;
 large Android downloads remain cached separately.

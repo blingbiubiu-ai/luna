@@ -39,9 +39,9 @@ the `current` link there, and every container mounts that root read-only at
 start, so an Executor and the Jobs it spawns stay on one version. After a Worker
 update, an idle container with an older Executor is stopped and started again at
 its next admission, keeping its system layer; a busy one keeps its Executor until
-then. The image still carries copies at `/app/agent-runner/dist` for Workers
-without the mount. `container/` holds image definitions, wrapper scripts and
-environment setup, not application source, so Luna code changes need no new image.
+then. The runner image does not bake `/app/agent-runner/dist` or `/app/luna-cli`;
+`container/` holds only OS/toolchain image definitions, thin wrapper scripts and
+environment setup, so Luna code changes never require a new image.
 Worker lives in `apps/worker` as `@luna/worker`, with its own CLI,
 manifest, typecheck and build. Service remains in `src/` and does not import
 Worker implementation code; Runtime communicates with it through the execution

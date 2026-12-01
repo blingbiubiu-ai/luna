@@ -5,7 +5,7 @@ export const RUNNER_SUDOERS = "etc/sudoers.d/luna-runner";
 
 const CONTAINER_LUNA_WRAPPER = [
   "#!/usr/bin/env bash",
-  "# The CLI shipped with the Worker (mounted read-only) is current; the baked copy serves older Workers.",
+  "# The CLI is mounted read-only from the Worker at /opt/luna-runtime/current.",
   '_luna_np="${NO_PROXY:-${no_proxy:-}}"',
   "for _h in 127.0.0.1 localhost ::1 host.docker.internal; do",
   '  case ",$_luna_np," in',
@@ -16,7 +16,8 @@ const CONTAINER_LUNA_WRAPPER = [
   'export NO_PROXY="$_luna_np" no_proxy="$_luna_np"',
   "unset _luna_np _h",
   'if [ -f /opt/luna-runtime/current/luna-client.js ]; then exec bun /opt/luna-runtime/current/luna-client.js "$@"; fi',
-  'exec bun /app/luna-cli/cli.js "$@"',
+  'echo "luna runtime is not mounted at /opt/luna-runtime/current/luna-client.js" >&2',
+  "exit 127",
   "",
 ].join("\n");
 

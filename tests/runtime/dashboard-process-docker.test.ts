@@ -101,7 +101,7 @@ const env = {...process.env,...input.env};
 if (env.LUNA_RUNNER_KIND === 'task') {
   if (env.OPENAI_API_KEY !== 'independent-fixture-key') throw Error('Task received the wrong Agent credential');
   fs.writeFileSync('sdd-task-context', process.cwd());
-  const report = Bun.spawn(['bun','/app/luna-cli/cli.js','task','report','--request-id','fixture-report','--text','Docker Shadow task report'], {env, stdout:'ignore', stderr:'ignore'});
+  const report = Bun.spawn(['luna','task','report','--request-id','fixture-report','--text','Docker Shadow task report'], {env, stdout:'ignore', stderr:'ignore'});
   if (await report.exited !== 0) throw Error('Fixture Task report failed');
   emit({status:'success',result:'LUNA_NOTHING_TO_SEND'});
   process.exit(0);
@@ -118,11 +118,11 @@ fs.writeFileSync(marker + '.pid', String(process.pid));
 while (!fs.existsSync(marker + '.release')) await Bun.sleep(50);
 if (input.prompt.includes('SDD_CREATE_TASK')) {
   const payload = {title:'SDD Shadow task', summary:'Verify Task shares the Shadow container', facts:['Docker fixture']};
-  const created = Bun.spawn(['bun','/app/luna-cli/cli.js','task','create','--json',JSON.stringify(payload),'--request-id',marker], {env, stdout:'ignore', stderr:'ignore'});
+  const created = Bun.spawn(['luna','task','create','--json',JSON.stringify(payload),'--request-id',marker], {env, stdout:'ignore', stderr:'ignore'});
   if (await created.exited !== 0) throw Error('Fixture Task creation failed');
 }
 for (let attempt = 0; attempt < 2; attempt++) {
-  const child = Bun.spawn(['bun','/app/luna-cli/cli.js','messages','send','--text',marker,'--request-id',marker,'--purpose','answer'], {
+  const child = Bun.spawn(['luna','messages','send','--text',marker,'--request-id',marker,'--purpose','answer'], {
     env: {...process.env,...input.env}, stdout:'pipe', stderr:'pipe',
   });
   const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);

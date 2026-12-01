@@ -124,7 +124,8 @@ async function runJobProcessInDocker(
   extraArgs: string[] = [],
   timeoutMs = 30_000,
 ): Promise<{ stdout: string; exitCode: number; outputs: ReturnType<StreamEventParser["feedLine"]>[number][] }> {
-  const proc = spawn("docker", ["run", "--rm", "-i", "-e", "LUNA_RUNNER_HOME=/tmp", "-e", "HOME=/tmp", ...extraArgs, "--entrypoint", "bun", LUNA_RUNNER_IMAGE, "/app/agent-runner/dist/job-main.js"], {
+  const executorDist = join(import.meta.dir, "..", "..", "apps", "executor", "dist");
+  const proc = spawn("docker", ["run", "--rm", "-i", "-e", "LUNA_RUNNER_HOME=/tmp", "-e", "HOME=/tmp", "--mount", `type=bind,src=${executorDist},dst=/opt/luna-runtime/current,readonly`, ...extraArgs, "--entrypoint", "bun", LUNA_RUNNER_IMAGE, "/opt/luna-runtime/current/job-main.js"], {
     stdio: ["pipe", "pipe", "pipe"],
   });
   proc.stdin.write(JSON.stringify(input));

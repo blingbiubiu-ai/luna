@@ -33,10 +33,13 @@ build-no-cache: ## Rebuild selected runtime without cache
 push: ## Push image to registry (set IMAGE_NAME/TAG)
 	docker push $(FULL_IMAGE)
 
-smoke: build ## Quick smoke test: send a prompt through the container
-	@echo "--- Smoke test: entrypoint → agent-runner → marker output ---"
+smoke: build ## Quick smoke test: mount host executor and verify marker output
+	@echo "--- Smoke test: mounted executor → marker output ---"
+	@test -f ../apps/executor/dist/job-main.js || bun run --cwd ../apps/executor build
 	@echo '{"prompt":"hello smoke test","runnerType":"claude"}' | \
-		docker run --rm -i $(FULL_IMAGE) 2>&1 | head -30
+		docker run --rm -i -e LUNA_RUNNER_HOME=/tmp -e HOME=/tmp \
+		  --mount type=bind,src=$$(cd ../apps/executor/dist && pwd),dst=/opt/luna-runtime/current,readonly \
+		  --entrypoint bun $(FULL_IMAGE) /opt/luna-runtime/current/job-main.js 2>&1 | head -30
 	@echo "--- Smoke test complete ---"
 
 test: build ## Full test: launch container, verify marker protocol, inject IPC
