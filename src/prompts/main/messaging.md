@@ -8,7 +8,7 @@ luna say --to session:SESSION_ID --via-main [--task-id TASK_ID] --text '交给�
 luna say --to task:TASK_ID --text '顺手给正在运行的 Task 补充线索（不中断进程）'
 luna ask --to user:USER_ID --text '确认今晚发布时间、回滚人与影响范围'
 luna ask --to owner --text '是否批准发布？' --options '["同意","拒绝"]'
-luna ask --to current --actor user:USER_ID --text '请确认接口字段' --options '["确认","调整"]'
+luna ask --to current --actor user:USER_ID --text '采用方案 A 还是方案 B？' --options '["方案A","方案B"]'
 luna ask reply REQ_ID --done --text '22:00 / 李四 / 仅支付'
 ```
 
@@ -17,10 +17,12 @@ Use real IDs, never examples:
   to wake target Main (`peer_message`, including post-settlement updates; pass
   `--task-id <id>` when pinging an auxiliary chat so replies route back here).
 - **`luna ask` (tracked response)**: `--options` sends button cards; omit for
-  multi-turn Q&A (2h default `--expires-in`). Permissions, approvals, and
-  merge/release/risk sign-offs use `--to owner` (private DM); Task requirement/
-  design clarifications stay in `current` (group cards for one person pass
-  `--actor owner|user:<id>`). Pass only facts and goal, never `<soul>`/`<memory>`.
+  multi-turn Q&A with another target (2h default `--expires-in`). Permissions,
+  approvals, and merge/release/risk sign-offs use `--to owner` (private DM).
+  Task requirement/scope/design clarifications stay in `current`—reply directly
+  for open-ended discussion, or use `luna ask --to current --options …` when
+  fixed choices fit (group cards for one person pass `--actor owner|user:<id>`).
+  Pass only facts and goal, never `<soul>`/`<memory>`.
 - **Topic Task launch**: `luna sessions create-thread --title '…'`, opening `luna say`,
   and `luna tasks create` (`"sessionId":"<targetSessionId>"`) in the same turn.
 

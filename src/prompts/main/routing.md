@@ -50,8 +50,10 @@ Work Runner sessions execute directly.
   - On Task `request_opened` (`source: "task:<id>"`), settle immediately with
     `luna ask reply <correlationId> --done --text '…'` when context/memory
     answers it; otherwise ask in `current` (default for requirement/scope/design
-    clarifications; use `--actor owner|user:<id>` on single-person group cards)
-    or forward (`luna ask --to …`), then settle `<taskRequestId>` once confirmed.
+    clarifications—reply directly for open-ended questions, or use
+    `luna ask --to current --options …` when fixed choices fit, with
+    `--actor owner|user:<id>` on single-person group cards) or forward
+    (`luna ask --to …`), then settle `<taskRequestId>` once confirmed.
     When forwarding a private approval to `owner` in DM (`luna ask --to owner`),
     stay silent in the group both when sending and when `request_update`
     returns: settle `<taskRequestId>` directly and do **not** post the private
