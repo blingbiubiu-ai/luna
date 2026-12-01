@@ -17,7 +17,7 @@ import { WorkerRoutingFields, type WorkerRoutingOption } from "@/components/work
 import { apiFetch } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
 
-export interface HostedSpec { id: string; name: string; cpus: number; memoryMib: number; diskGib: number; status: "active" | "disabled"; availableCount?: number }
+export interface HostedSpec { id: string; name: string; cpus: number; memoryMib: number; diskGib: number; systemDiskGib?: number; status: "active" | "disabled"; availableCount?: number }
 export interface HostedInstance {
   id: string; status: "pending" | "active" | "releasing" | "released" | "rejected"; specId: string; workerId: string | null;
   rootAllowed: boolean; spec: HostedSpec;
@@ -28,8 +28,9 @@ export function formatMemoryMib(memoryMib: number): string {
   return memoryMib % 1024 === 0 ? `${memoryMib / 1024}G` : `${memoryMib}M`;
 }
 
-export function specLabel(spec: Pick<HostedSpec, "name" | "cpus" | "memoryMib" | "diskGib">): string {
-  return `${spec.name} · ${spec.cpus} 核 / ${formatMemoryMib(spec.memoryMib)} 内存 / ${spec.diskGib}G 磁盘`;
+export function specLabel(spec: Pick<HostedSpec, "name" | "cpus" | "memoryMib" | "diskGib" | "systemDiskGib">): string {
+  const sys = spec.systemDiskGib ? `${spec.systemDiskGib}G 系统盘 + ` : "";
+  return `${spec.name} · ${spec.cpus} 核 / ${formatMemoryMib(spec.memoryMib)} 内存 / ${sys}${spec.diskGib}G 数据盘`;
 }
 
 export const hostedShadowKey = (agentId: string, shadowId: string) => ["luna", "hosted", agentId, shadowId] as const;
@@ -96,7 +97,7 @@ function HostedSpecRadioList({
                 )}
               </div>
               <div className="mt-0.5 text-xs text-muted-foreground">
-                {spec.cpus} 核 CPU · {formatMemoryMib(spec.memoryMib)} 内存 · {spec.diskGib}G 磁盘
+                {spec.cpus} 核 CPU · {formatMemoryMib(spec.memoryMib)} 内存 · {spec.systemDiskGib ? `${spec.systemDiskGib}G 系统盘 · ` : ""}{spec.diskGib}G 数据盘
               </div>
             </div>
             <span
@@ -276,10 +277,11 @@ export function HostedContainerSection({
               </Badge>
             </div>
           </div>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {[
               { label: "CPU", value: `${instance.spec.cpus} 核` },
               { label: "内存", value: formatMemoryMib(instance.spec.memoryMib) },
+              { label: "系统盘", value: `${instance.spec.systemDiskGib ?? 10}G` },
               { label: "数据盘", value: `${instance.spec.diskGib}G` },
             ].map((metric) => (
               <div key={metric.label} className="rounded-md border bg-card/80 px-2.5 py-1.5">

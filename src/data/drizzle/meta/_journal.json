@@ -176,6 +176,13 @@
       "when": 1797206400000,
       "tag": "0025_registration_invites",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797292800000,
+      "tag": "0026_hosted_spec_system_disk",
+      "breakpoints": true
     }
   ]
 }

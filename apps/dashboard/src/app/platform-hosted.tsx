@@ -106,6 +106,7 @@ interface AdminInstance extends HostedInstance {
   shadowName: string;
   ownerAccountId: string;
   decidedByAccountId?: string | null;
+  dataDiskUsedBytes?: number;
   createdAt: number;
   updatedAt?: number;
 }
@@ -126,19 +127,31 @@ function formatGib(mib: number): string {
   return `${Math.round(mib / 102.4) / 10}G`;
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)}G`;
+  if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)}M`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)}K`;
+  return `${bytes}B`;
+}
+
 function ratio(used: number, total: number): number {
   if (total <= 0) return 0;
   return Math.min(100, Math.round((used / total) * 100));
 }
 
-function workerFitsSpec(worker: HostedWorker, spec: Pick<HostedSpec, "cpus" | "memoryMib" | "diskGib">, excludeSpec?: Pick<HostedSpec, "cpus" | "memoryMib" | "diskGib">): boolean {
+function workerFitsSpec(
+  worker: HostedWorker,
+  spec: Pick<HostedSpec, "cpus" | "memoryMib" | "diskGib" | "systemDiskGib">,
+  excludeSpec?: Pick<HostedSpec, "cpus" | "memoryMib" | "diskGib" | "systemDiskGib">,
+): boolean {
   const usedCpus = worker.allocated.cpus - (excludeSpec?.cpus ?? 0);
   const usedMem = worker.allocated.memoryMib - (excludeSpec?.memoryMib ?? 0);
-  const usedDisk = worker.allocated.diskGib - (excludeSpec ? excludeSpec.diskGib + worker.systemDiskGib : 0);
+  const usedDisk = worker.allocated.diskGib - (excludeSpec ? excludeSpec.diskGib + (excludeSpec.systemDiskGib ?? worker.systemDiskGib) : 0);
+  const neededDisk = spec.diskGib + (spec.systemDiskGib ?? worker.systemDiskGib);
   return (
     usedCpus + spec.cpus <= worker.cpus + 1e-9
     && usedMem + spec.memoryMib <= worker.memoryMib
-    && usedDisk + spec.diskGib + worker.systemDiskGib <= worker.diskGib
+    && usedDisk + neededDisk <= worker.diskGib
   );
 }
 
@@ -178,6 +191,7 @@ export function PlatformHostedPage() {
 
   // Dialog states
   const [createSpecOpen, setCreateSpecOpen] = useState(false);
+  const [editSpecTarget, setEditSpecTarget] = useState<AdminSpec | null>(null);
   const [registerTarget, setRegisterTarget] = useState<HostedCandidate | null>(null);
   const [editWorkerTarget, setEditWorkerTarget] = useState<HostedWorker | null>(null);
   const [removeWorkerTarget, setRemoveWorkerTarget] = useState<HostedWorker | null>(null);
@@ -659,6 +673,7 @@ export function PlatformHostedPage() {
                       <TableRow>
                         <TableHead>Agent / 分身</TableHead>
                         <TableHead>规格</TableHead>
+                        <TableHead>数据盘已用</TableHead>
                         <TableHead>托管节点</TableHead>
                         <TableHead>Root 权限</TableHead>
                         <TableHead>状态</TableHead>
@@ -679,7 +694,7 @@ export function PlatformHostedPage() {
                                 <div>
                                   <div className="text-sm font-medium">{row.spec.name}</div>
                                   <div className="text-xs text-muted-foreground tabular-nums">
-                                    {row.spec.cpus} 核 · {formatMemoryMib(row.spec.memoryMib)} · {row.spec.diskGib}G
+                                    {row.spec.cpus} 核 · {formatMemoryMib(row.spec.memoryMib)} · {row.spec.systemDiskGib ?? 10}G 系统盘 + {row.spec.diskGib}G 数据盘
                                   </div>
                                 </div>
                                 {row.status === "active" && activeSpecs.length > 0 && (
@@ -695,6 +710,31 @@ export function PlatformHostedPage() {
                                   </Button>
                                 )}
                               </div>
+                            </TableCell>
+                            <TableCell>
+                              {typeof row.dataDiskUsedBytes === "number" ? (
+                                <div className="min-w-24 space-y-1">
+                                  <div className="font-mono text-xs tabular-nums text-foreground">
+                                    {formatBytes(row.dataDiskUsedBytes)}
+                                    <span className="text-muted-foreground"> / {row.spec.diskGib}G</span>
+                                  </div>
+                                  <div className="h-1.5 w-24 overflow-hidden rounded-full bg-muted">
+                                    <div
+                                      className={cn(
+                                        "h-full rounded-full",
+                                        ratio(row.dataDiskUsedBytes, row.spec.diskGib * 1024 ** 3) >= 90
+                                          ? "bg-destructive"
+                                          : ratio(row.dataDiskUsedBytes, row.spec.diskGib * 1024 ** 3) >= 75
+                                            ? "bg-amber-500"
+                                            : "bg-primary",
+                                      )}
+                                      style={{ width: `${ratio(row.dataDiskUsedBytes, row.spec.diskGib * 1024 ** 3)}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              ) : (
+                                <span className="text-xs text-muted-foreground">—</span>
+                              )}
                             </TableCell>
                             <TableCell>
                               {row.workerId ? (
@@ -861,12 +901,12 @@ export function PlatformHostedPage() {
             )}
           </TabsContent>
 
-          {/* TAB 3: SPECS */}
+          {/* TAB 4: SPECS */}
           <TabsContent value="specs" className="space-y-4">
             <div>
               <h2 className="text-sm font-medium text-foreground">预设容器规格</h2>
               <p className="text-xs text-muted-foreground">
-                有实例在用的规格不可修改资源大小，可停用后新建其他规格。磁盘配额按「规格数据盘 + 节点每实例系统盘」预留。
+                每个规格包含 CPU、内存、系统盘（/ 可写层）与数据盘（/home/luna）配额。在用实例为 0 时可直接编辑大小，有实例在用时可停用后新建。
               </p>
             </div>
 
@@ -878,6 +918,7 @@ export function PlatformHostedPage() {
                       <TableHead>规格名称</TableHead>
                       <TableHead>CPU</TableHead>
                       <TableHead>内存</TableHead>
+                      <TableHead>系统盘</TableHead>
                       <TableHead>数据盘</TableHead>
                       <TableHead>在用实例</TableHead>
                       <TableHead>剩余可开</TableHead>
@@ -891,6 +932,7 @@ export function PlatformHostedPage() {
                         <TableCell className="font-medium">{spec.name}</TableCell>
                         <TableCell className="tabular-nums">{spec.cpus} 核</TableCell>
                         <TableCell className="tabular-nums">{formatMemoryMib(spec.memoryMib)}</TableCell>
+                        <TableCell className="tabular-nums">{spec.systemDiskGib ?? 10}G</TableCell>
                         <TableCell className="tabular-nums">{spec.diskGib}G</TableCell>
                         <TableCell className="tabular-nums text-muted-foreground">{spec.activeInstances ?? 0}</TableCell>
                         <TableCell className="tabular-nums">
@@ -914,19 +956,32 @@ export function PlatformHostedPage() {
                           )}
                         </TableCell>
                         <TableCell className="text-right">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={act.isPending}
-                            onClick={() => act.mutate({
-                              path: `/specs/${spec.id}`,
-                              method: "PATCH",
-                              body: { status: spec.status === "active" ? "disabled" : "active" },
-                            })}
-                          >
-                            {spec.status === "active" ? "停用" : "启用"}
-                          </Button>
+                          <div className="flex justify-end gap-1.5">
+                            {(spec.activeInstances ?? 0) === 0 && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={act.isPending}
+                                onClick={() => setEditSpecTarget(spec)}
+                              >
+                                编辑
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={act.isPending}
+                              onClick={() => act.mutate({
+                                path: `/specs/${spec.id}`,
+                                method: "PATCH",
+                                body: { status: spec.status === "active" ? "disabled" : "active" },
+                              })}
+                            >
+                              {spec.status === "active" ? "停用" : "启用"}
+                            </Button>
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -946,12 +1001,28 @@ export function PlatformHostedPage() {
           </TabsContent>
         </Tabs>
 
-        {/* Dialog: Create Spec */}
-        <CreateSpecDialog
-          open={createSpecOpen}
-          onOpenChange={setCreateSpecOpen}
+        {/* Dialog: Create / Edit Spec */}
+        <SpecFormDialog
+          mode={editSpecTarget ? "edit" : "create"}
+          open={createSpecOpen || Boolean(editSpecTarget)}
+          initial={editSpecTarget ?? undefined}
+          onOpenChange={open => {
+            if (!open) {
+              setCreateSpecOpen(false);
+              setEditSpecTarget(null);
+            }
+          }}
           busy={act.isPending}
-          onCreate={body => act.mutate({ path: "/specs", body }, { onSuccess: () => setCreateSpecOpen(false) })}
+          onSubmit={body => {
+            if (editSpecTarget) {
+              act.mutate(
+                { path: `/specs/${editSpecTarget.id}`, method: "PATCH", body },
+                { onSuccess: () => setEditSpecTarget(null) },
+              );
+            } else {
+              act.mutate({ path: "/specs", body }, { onSuccess: () => setCreateSpecOpen(false) });
+            }
+          }}
         />
 
         {/* Dialog: Register Candidate Worker */}
@@ -982,7 +1053,6 @@ export function PlatformHostedPage() {
             cpus: editWorkerTarget.cpus,
             memoryGib: Math.round((editWorkerTarget.memoryMib / 1024) * 10) / 10,
             diskGib: editWorkerTarget.diskGib,
-            systemDiskGib: editWorkerTarget.systemDiskGib,
           } : undefined}
           allocated={editWorkerTarget?.allocated}
           readiness={editWorkerTarget?.hosted ?? null}
@@ -1366,8 +1436,6 @@ function HostedWorkerCard({
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <span>{worker.instances} 个实例</span>
-              <span>·</span>
-              <span>每实例系统盘 {worker.systemDiskGib}G</span>
               {health?.workerVersion && (
                 <>
                   <span>·</span>
@@ -1518,30 +1586,43 @@ function GuaranteeBadge({ label, ok }: { label: string; ok: boolean }) {
   );
 }
 
-function CreateSpecDialog({
+function SpecFormDialog({
+  mode,
   open,
+  initial,
   onOpenChange,
   busy,
-  onCreate,
+  onSubmit,
 }: {
+  mode: "create" | "edit";
   open: boolean;
+  initial?: AdminSpec;
   onOpenChange: (open: boolean) => void;
   busy: boolean;
-  onCreate: (body: { name: string; cpus: number; memoryMib: number; diskGib: number }) => void;
+  onSubmit: (body: { name: string; cpus: number; memoryMib: number; diskGib: number; systemDiskGib: number }) => void;
 }) {
-  const [form, setForm] = useState({ name: "", cpus: "2", memoryGib: "4", diskGib: "20" });
+  const [form, setForm] = useState({ name: "", cpus: "2", memoryGib: "4", systemDiskGib: "10", diskGib: "20" });
 
   useEffect(() => {
-    if (open) setForm({ name: "", cpus: "2", memoryGib: "4", diskGib: "20" });
-  }, [open]);
+    if (open) {
+      setForm({
+        name: initial?.name ?? "",
+        cpus: String(initial?.cpus ?? 2),
+        memoryGib: String(initial ? Math.round((initial.memoryMib / 1024) * 10) / 10 : 4),
+        systemDiskGib: String(initial?.systemDiskGib ?? 10),
+        diskGib: String(initial?.diskGib ?? 20),
+      });
+    }
+  }, [open, initial?.id, initial?.name, initial?.cpus, initial?.memoryMib, initial?.diskGib, initial?.systemDiskGib]);
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    onCreate({
+    onSubmit({
       name: form.name.trim(),
       cpus: Number(form.cpus),
       memoryMib: Math.round(Number(form.memoryGib) * 1024),
       diskGib: Number(form.diskGib),
+      systemDiskGib: Number(form.systemDiskGib),
     });
   }
 
@@ -1549,10 +1630,14 @@ function CreateSpecDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>新建托管容器规格</DialogTitle>
-          <DialogDescription>创建后用户可在分身设置中选择该规格申请托管容器。</DialogDescription>
+          <DialogTitle>{mode === "edit" ? "编辑托管容器规格" : "新建托管容器规格"}</DialogTitle>
+          <DialogDescription>
+            {mode === "edit"
+              ? "修改该规格的资源配额（仅在用实例为 0 时可调整）。"
+              : "创建后用户可在分身设置中选择该规格申请托管容器。"}
+          </DialogDescription>
         </DialogHeader>
-        <form className="space-y-4" onSubmit={submit} aria-label="新建规格">
+        <form className="space-y-4" onSubmit={submit} aria-label={mode === "edit" ? "编辑规格" : "新建规格"}>
           <div className="space-y-1.5">
             <label htmlFor="spec-name" className="text-sm font-medium">规格名称</label>
             <Input
@@ -1564,7 +1649,7 @@ function CreateSpecDialog({
               placeholder="例如：S / M / L"
             />
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <label htmlFor="spec-cpus" className="text-sm font-medium">CPU（核）</label>
               <Input
@@ -1590,6 +1675,18 @@ function CreateSpecDialog({
               />
             </div>
             <div className="space-y-1.5">
+              <label htmlFor="spec-sysdisk" className="text-sm font-medium">系统盘（G）</label>
+              <Input
+                id="spec-sysdisk"
+                required
+                type="number"
+                min="1"
+                step="1"
+                value={form.systemDiskGib}
+                onChange={e => setForm({ ...form, systemDiskGib: e.target.value })}
+              />
+            </div>
+            <div className="space-y-1.5">
               <label htmlFor="spec-disk" className="text-sm font-medium">数据盘（G）</label>
               <Input
                 id="spec-disk"
@@ -1602,13 +1699,16 @@ function CreateSpecDialog({
               />
             </div>
           </div>
+          <p className="text-xs text-muted-foreground">
+            系统盘仅统计容器可写层（不含共享基础镜像），一般 5~10G 即可；如需允许 Root 安装系统包建议 10~15G。
+          </p>
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
               取消
             </Button>
             <Button type="submit" disabled={busy || !form.name.trim()}>
               {busy && <Loader2Icon className="size-3.5 animate-spin" />}
-              创建规格
+              {mode === "edit" ? "保存修改" : "创建规格"}
             </Button>
           </DialogFooter>
         </form>
@@ -1633,14 +1733,14 @@ function WorkerCapacityDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workerId: string;
-  initial?: { cpus: number; memoryGib: number; diskGib: number; systemDiskGib: number };
+  initial?: { cpus: number; memoryGib: number; diskGib: number };
   allocated?: { cpus: number; memoryMib: number; diskGib: number };
   readiness: Readiness | null;
   connected: boolean;
   busy: boolean;
-  onSubmit: (body: { cpus: number; memoryMib: number; diskGib: number; systemDiskGib: number }) => void;
+  onSubmit: (body: { cpus: number; memoryMib: number; diskGib: number }) => void;
 }) {
-  const [form, setForm] = useState({ cpus: "8", memoryGib: "32", diskGib: "500", systemDiskGib: "20" });
+  const [form, setForm] = useState({ cpus: "8", memoryGib: "32", diskGib: "500" });
 
   useEffect(() => {
     if (open) {
@@ -1648,10 +1748,9 @@ function WorkerCapacityDialog({
         cpus: String(initial?.cpus ?? 8),
         memoryGib: String(initial?.memoryGib ?? 32),
         diskGib: String(initial?.diskGib ?? 500),
-        systemDiskGib: String(initial?.systemDiskGib ?? 20),
       });
     }
-  }, [open, initial?.cpus, initial?.memoryGib, initial?.diskGib, initial?.systemDiskGib]);
+  }, [open, initial?.cpus, initial?.memoryGib, initial?.diskGib]);
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -1659,7 +1758,6 @@ function WorkerCapacityDialog({
       cpus: Number(form.cpus),
       memoryMib: Math.round(Number(form.memoryGib) * 1024),
       diskGib: Number(form.diskGib),
-      systemDiskGib: Number(form.systemDiskGib),
     });
   }
 
@@ -1683,9 +1781,9 @@ function WorkerCapacityDialog({
               当前已分配：CPU {allocated.cpus} 核 · 内存 {formatGib(allocated.memoryMib)} · 磁盘 {allocated.diskGib}G（新上限不能低于已分配值）
             </div>
           )}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-3">
             <div className="space-y-1.5">
-              <label htmlFor="worker-cpus" className="text-sm font-medium">可分配 CPU（核）</label>
+              <label htmlFor="worker-cpus" className="text-sm font-medium">CPU（核）</label>
               <Input
                 id="worker-cpus"
                 required
@@ -1697,7 +1795,7 @@ function WorkerCapacityDialog({
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="worker-mem" className="text-sm font-medium">可分配内存（G）</label>
+              <label htmlFor="worker-mem" className="text-sm font-medium">内存（G）</label>
               <Input
                 id="worker-mem"
                 required
@@ -1709,7 +1807,7 @@ function WorkerCapacityDialog({
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="worker-disk" className="text-sm font-medium">可分配磁盘（G）</label>
+              <label htmlFor="worker-disk" className="text-sm font-medium">磁盘（G）</label>
               <Input
                 id="worker-disk"
                 required
@@ -1718,18 +1816,6 @@ function WorkerCapacityDialog({
                 step="1"
                 value={form.diskGib}
                 onChange={e => setForm({ ...form, diskGib: e.target.value })}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label htmlFor="worker-sysdisk" className="text-sm font-medium">每实例系统盘（G）</label>
-              <Input
-                id="worker-sysdisk"
-                required
-                type="number"
-                min="1"
-                step="1"
-                value={form.systemDiskGib}
-                onChange={e => setForm({ ...form, systemDiskGib: e.target.value })}
               />
             </div>
           </div>
@@ -1810,7 +1896,7 @@ function ResizeSpecDialog({
                     {!fits && <Badge variant="outline" className="h-4 px-1.5 text-[10px] text-destructive">节点余量不足</Badge>}
                   </div>
                   <div className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-                    {spec.cpus} 核 CPU · {formatMemoryMib(spec.memoryMib)} 内存 · {spec.diskGib}G 数据盘
+                    {spec.cpus} 核 CPU · {formatMemoryMib(spec.memoryMib)} 内存 · {spec.systemDiskGib ?? 10}G 系统盘 · {spec.diskGib}G 数据盘
                   </div>
                 </div>
                 {selected && <CheckCircle2Icon className="size-4 shrink-0 text-primary" />}

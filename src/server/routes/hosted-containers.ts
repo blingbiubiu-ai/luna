@@ -101,10 +101,40 @@ export function createHostedAdminRoutes(db:DrizzleDB,getGateway=workerGateway){
    return c.json({ok:true,result});
   })
   .delete("/workers/:workerId",c=>{const auth=guard(c);if(isGuardResponse(auth))return auth;store.removeWorker(c.req.param("workerId"));return c.json({ok:true});})
-  .get("/instances",c=>{
+  .get("/instances",async c=>{
    const auth=guard(c);if(isGuardResponse(auth))return auth;
    const status=c.req.query("status")?.split(",").filter(Boolean) as never;
-   return c.json({instances:store.instances(status?{status}:undefined)});
+   const rows=store.instances(status?{status}:undefined);
+   const gateway=getGateway();
+   const connected=new Set((gateway?.list()??[]).filter(w=>w.connected && !w.revoked).map(w=>w.workerId));
+   const pairs=new Map<string,{workerId:string;agentId:string}>();
+   for(const row of rows){
+    if((row.status==="active" || row.status==="releasing") && row.workerId && connected.has(row.workerId)){
+     pairs.set(`${row.workerId}:${row.agentId}`,{workerId:row.workerId,agentId:row.agentId});
+    }
+   }
+   const usageByShadow=new Map<string,number>();
+   if(gateway && pairs.size>0 && typeof gateway.scheduler?.workers?.client==="function"){
+    await Promise.all([...pairs.values()].map(async ({workerId,agentId})=>{
+     try{
+      const body=await gateway.scheduler.workers.client(workerId)
+       .call<{containers:{shadowId?:string;dataDiskUsedBytes?:number}[]}>(
+        "GET",`/v1/containers?agentId=${encodeURIComponent(agentId)}`,undefined,AbortSignal.timeout(4000),
+       );
+      for(const container of body.containers??[]){
+       if(container.shadowId && typeof container.dataDiskUsedBytes==="number"){
+        usageByShadow.set(`${workerId}:${container.shadowId}`,container.dataDiskUsedBytes);
+       }
+      }
+     }catch{/* ignore unreachable worker when enriching disk usage */}
+    }));
+   }
+   return c.json({
+    instances:rows.map(row=>{
+     const used=row.workerId ? usageByShadow.get(`${row.workerId}:${row.shadowId}`) : undefined;
+     return used===undefined ? row : {...row,dataDiskUsedBytes:used};
+    }),
+   });
   })
   .post("/instances/:id/approve",async c=>{
    const auth=guard(c);if(isGuardResponse(auth))return auth;

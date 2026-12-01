@@ -24,7 +24,7 @@ beforeEach(()=>{
  const workers=new AccountWorkerStore(connection.db);workers.add("admin","pool-1");workers.add("admin","pool-2");workers.add("alice","alice-own");
 });
 afterEach(()=>{connection.close();rmSync(home,{recursive:true,force:true});});
-const small={name:"S",cpus:2,memoryMib:4096,diskGib:20};
+const small={name:"S",cpus:2,memoryMib:4096,diskGib:20,systemDiskGib:20};
 function pool(cpus=4,memoryMib=8192,diskGib=80,workerId="pool-1"){return store.registerWorker("admin",workerId,{cpus,memoryMib,diskGib,systemDiskGib:20});}
 
 test("approval reserves capacity, counting data plus system disk, and refuses an approval that would overcommit",()=>{
@@ -46,13 +46,17 @@ test("approval reserves capacity, counting data plus system disk, and refuses an
 });
 
 test("specs in use cannot be resized; a resize of an instance must still fit its Worker",()=>{
- const spec=store.createSpec("admin",small);const big=store.createSpec("admin",{name:"L",cpus:8,memoryMib:16384,diskGib:100});
+ const spec=store.createSpec("admin",{...small,systemDiskGib:15});const big=store.createSpec("admin",{name:"L",cpus:8,memoryMib:16384,diskGib:100,systemDiskGib:30});
  pool(4,8192,80);const instance=store.request("alice",alice,spec.id);store.approve("admin",instance.id);
+ expect(store.limits(alice.shadowId)?.systemDiskGib).toBe(15);
  expect(()=>store.updateSpec(spec.id,{cpus:4})).toThrow("hosted_spec_in_use");
+ expect(()=>store.updateSpec(spec.id,{systemDiskGib:25})).toThrow("hosted_spec_in_use");
  expect(store.updateSpec(spec.id,{name:"Small"}).name).toBe("Small");
+ expect(store.updateSpec(big.id,{systemDiskGib:25}).systemDiskGib).toBe(25);
  expect(()=>store.changeSpec("admin",instance.id,big.id)).toThrow("hosted_capacity_unavailable");
- const medium=store.createSpec("admin",{name:"M",cpus:4,memoryMib:8192,diskGib:40});
+ const medium=store.createSpec("admin",{name:"M",cpus:4,memoryMib:8192,diskGib:40,systemDiskGib:25});
  expect(store.changeSpec("admin",instance.id,medium.id).specId).toBe(medium.id);
+ expect(store.limits(alice.shadowId)?.systemDiskGib).toBe(25);
  store.updateSpec(big.id,{status:"disabled"});
  expect(()=>store.request("bob",bob,big.id)).toThrow("hosted_spec_disabled");
  expect(store.specs().map(s=>s.name)).not.toContain("L");

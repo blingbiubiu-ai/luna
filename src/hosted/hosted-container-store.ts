@@ -8,12 +8,15 @@ import {AgentError,AgentStore,type AgentScope} from "@/agents/agent-store";
 const HOLDING=["active","releasing"] as const;
 const OPEN=["pending","active","releasing"] as const;
 
-export const SpecInput=z.object({
+const SpecBase={
  name:z.string().trim().min(1).max(64),
  cpus:z.number().positive().max(256),
  memoryMib:z.number().int().min(256).max(4*1024*1024),
  diskGib:z.number().int().min(1).max(64*1024),
-}).strict();
+ systemDiskGib:z.number().int().min(1).max(4096),
+};
+export const SpecInput=z.object({...SpecBase,systemDiskGib:SpecBase.systemDiskGib.default(10)}).strict();
+const SpecUpdateInput=z.object(SpecBase).partial().extend({status:z.enum(["active","disabled"]).optional()}).strict();
 export const HostedWorkerInput=z.object({
  cpus:z.number().positive().max(4096),
  memoryMib:z.number().int().positive(),
@@ -42,7 +45,7 @@ export class HostedContainerStore {
   return this.db.select().from(hostedSpecs).where(includeDisabled?undefined:eq(hostedSpecs.status,"active")).orderBy(asc(hostedSpecs.cpus),asc(hostedSpecs.memoryMib)).all();
  }
  /** How many additional instances of each spec can currently fit across accepting hosted Workers. */
- availableCounts(specs:Pick<HostedSpec,"id"|"cpus"|"memoryMib"|"diskGib">[]):Map<string,number>{
+ availableCounts(specs:Pick<HostedSpec,"id"|"cpus"|"memoryMib"|"diskGib"|"systemDiskGib">[]):Map<string,number>{
   const accepting=this.workers().filter(worker=>worker.accepting);
   const counts=new Map<string,number>();
   for(const spec of specs){
@@ -51,7 +54,7 @@ export class HostedContainerStore {
     const remCpus=Math.max(0,worker.cpus-worker.allocated.cpus);
     const remMem=Math.max(0,worker.memoryMib-worker.allocated.memoryMib);
     const remDisk=Math.max(0,worker.diskGib-worker.allocated.diskGib);
-    const diskCost=spec.diskGib+worker.systemDiskGib;
+    const diskCost=spec.diskGib+spec.systemDiskGib;
     const fits=Math.floor(Math.min((remCpus+1e-9)/spec.cpus,remMem/spec.memoryMib,remDisk/diskCost));
     if(fits>0)total+=fits;
    }
@@ -79,10 +82,10 @@ export class HostedContainerStore {
  }
  /** Sizes are immutable once any instance uses the spec; disable it and create another instead. */
  updateSpec(id:string,raw:unknown):HostedSpec{
-  const input=SpecInput.partial().extend({status:z.enum(["active","disabled"]).optional()}).strict().parse(raw);
+  const input=SpecUpdateInput.parse(raw);
   return this.db.transaction(()=>{
    const spec=this.requireSpec(id);
-   const resized=(["cpus","memoryMib","diskGib"] as const).some(key=>input[key]!==undefined && input[key]!==spec[key]);
+   const resized=(["cpus","memoryMib","diskGib","systemDiskGib"] as const).some(key=>input[key]!==undefined && input[key]!==spec[key]);
    if(resized && this.db.select({id:hostedInstances.id}).from(hostedInstances).where(and(eq(hostedInstances.specId,id),inArray(hostedInstances.status,[...OPEN]))).get())
     throw new AgentError("hosted_spec_in_use",409);
    if(input.name && input.name!==spec.name && this.db.select().from(hostedSpecs).where(eq(hostedSpecs.name,input.name)).get())throw new AgentError("hosted_spec_name_taken",409);
@@ -99,7 +102,7 @@ export class HostedContainerStore {
  // Hosted Workers
  workerIds():Set<string>{return new Set(this.db.select({id:hostedWorkers.workerId}).from(hostedWorkers).all().map(row=>row.id));}
  workers():(HostedWorker & {allocated:Capacity;instances:number})[]{
-  return this.db.select().from(hostedWorkers).orderBy(asc(hostedWorkers.workerId)).all().map(worker=>({...worker,...this.allocated(worker.workerId,worker.systemDiskGib)}));
+  return this.db.select().from(hostedWorkers).orderBy(asc(hostedWorkers.workerId)).all().map(worker=>({...worker,...this.allocated(worker.workerId)}));
  }
  /** A platform-bound Worker (or an administrator's bound Worker) becomes a registered hosted Worker. */
  registerWorker(actor:string,workerId:string,raw:unknown,options?:{verifiedHostedPool?:boolean}):HostedWorker{
@@ -119,7 +122,7 @@ export class HostedContainerStore {
    const worker=this.requireWorker(workerId);
    const changes=Object.fromEntries(Object.entries(input).filter(([,value])=>value!==undefined)) as Partial<HostedWorker>;
    const next={...worker,...changes};
-   const used=this.allocated(workerId,next.systemDiskGib).allocated;
+   const used=this.allocated(workerId).allocated;
    if(used.cpus>next.cpus || used.memoryMib>next.memoryMib || used.diskGib>next.diskGib)throw new AgentError("hosted_capacity_below_allocated",409);
    this.db.update(hostedWorkers).set({...changes,updatedByAccountId:actor,updatedAt:Date.now()}).where(eq(hostedWorkers.workerId,workerId)).run();
    return this.requireWorker(workerId);
@@ -138,17 +141,17 @@ export class HostedContainerStore {
   if(!worker)throw new AgentError("hosted_worker_not_found",404);
   return worker;
  }
- /** Each holding instance takes its spec's CPU and memory, and its data disk plus the Worker's system disk. */
- private allocated(workerId:string,systemDiskGib:number,except?:string):{allocated:Capacity;instances:number}{
-  const rows=this.db.select({id:hostedInstances.id,cpus:hostedSpecs.cpus,memoryMib:hostedSpecs.memoryMib,diskGib:hostedSpecs.diskGib})
+ /** Each holding instance takes its spec's CPU, memory, data disk, and system disk. */
+ private allocated(workerId:string,except?:string):{allocated:Capacity;instances:number}{
+  const rows=this.db.select({id:hostedInstances.id,cpus:hostedSpecs.cpus,memoryMib:hostedSpecs.memoryMib,diskGib:hostedSpecs.diskGib,systemDiskGib:hostedSpecs.systemDiskGib})
    .from(hostedInstances).innerJoin(hostedSpecs,eq(hostedSpecs.id,hostedInstances.specId))
    .where(and(eq(hostedInstances.workerId,workerId),inArray(hostedInstances.status,[...HOLDING]))).all().filter(row=>row.id!==except);
-  return {instances:rows.length,allocated:rows.reduce((sum,row)=>({cpus:sum.cpus+row.cpus,memoryMib:sum.memoryMib+row.memoryMib,diskGib:sum.diskGib+row.diskGib+systemDiskGib}),{cpus:0,memoryMib:0,diskGib:0})};
+  return {instances:rows.length,allocated:rows.reduce((sum,row)=>({cpus:sum.cpus+row.cpus,memoryMib:sum.memoryMib+row.memoryMib,diskGib:sum.diskGib+row.diskGib+row.systemDiskGib}),{cpus:0,memoryMib:0,diskGib:0})};
  }
  private fits(worker:HostedWorker,spec:HostedSpec,except?:string):boolean{
-  const {allocated}=this.allocated(worker.workerId,worker.systemDiskGib,except);
+  const {allocated}=this.allocated(worker.workerId,except);
   return allocated.cpus+spec.cpus<=worker.cpus+1e-9 && allocated.memoryMib+spec.memoryMib<=worker.memoryMib
-   && allocated.diskGib+spec.diskGib+worker.systemDiskGib<=worker.diskGib;
+   && allocated.diskGib+spec.diskGib+spec.systemDiskGib<=worker.diskGib;
  }
 
  // Instances
@@ -256,7 +259,7 @@ export class HostedContainerStore {
    .innerJoin(hostedSpecs,eq(hostedSpecs.id,hostedInstances.specId)).innerJoin(hostedWorkers,eq(hostedWorkers.workerId,hostedInstances.workerId))
    .where(and(eq(hostedInstances.shadowId,shadowId),eq(hostedInstances.status,"active"))).get();
   if(!row)return;
-  return {workerId:row.worker.workerId,cpus:row.spec.cpus,memoryMib:row.spec.memoryMib,dataDiskGib:row.spec.diskGib,systemDiskGib:row.worker.systemDiskGib,rootAllowed:row.instance.rootAllowed};
+  return {workerId:row.worker.workerId,cpus:row.spec.cpus,memoryMib:row.spec.memoryMib,dataDiskGib:row.spec.diskGib,systemDiskGib:row.spec.systemDiskGib,rootAllowed:row.instance.rootAllowed};
  }
  requireInstance(id:string):HostedInstance{
   const row=this.db.select().from(hostedInstances).where(eq(hostedInstances.id,id)).get();

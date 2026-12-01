@@ -15,10 +15,10 @@ Platform host
 
 ## Model
 
-| Table (migration `0020_hosted_containers`) | Meaning |
+| Table (migrations `0020_hosted_containers`, `0026_hosted_spec_system_disk`) | Meaning |
 | --- | --- |
-| `hosted_specs` | Preset sizes: name, CPUs, memory (MiB), data disk (GiB), active/disabled. Sizes are immutable while any open instance uses the spec |
-| `hosted_workers` | A registered platform Worker: allocatable CPUs, memory, disk, the per-instance system-disk size, and whether it accepts new instances |
+| `hosted_specs` | Preset sizes: name, CPUs, memory (MiB), system disk (GiB, default 10), data disk (GiB), active/disabled. Sizes are immutable while any open instance uses the spec |
+| `hosted_workers` | A registered platform Worker: allocatable CPUs, memory, disk, and whether it accepts new instances |
 | `hosted_instances` | One per Shadow: spec, hosted Worker (set on approval), root allowance, status `pending` → `active` → `releasing` → `released`, or `rejected` |
 
 A partial unique index allows one open (pending, active or releasing) instance per
@@ -48,7 +48,7 @@ bound Worker: contexts rebuild on the new Worker and provider sessions restart.
 ## Capacity
 
 An instance holds capacity while `active` or `releasing`: its spec's CPUs and memory,
-and its data disk plus the Worker's system-disk size. The sum on a Worker never exceeds
+and its spec's data disk plus system disk (`diskGib + systemDiskGib`). The sum on a Worker never exceeds
 what it was registered with; registering lower than the allocated amount is refused.
 There is no overcommit.
 
