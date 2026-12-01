@@ -9,7 +9,9 @@ are defined and built once.
 `container/Dockerfile` is a thin general-purpose child of that base. It does
 not install Android SDK, NDK, JDK or Gradle archives.
 `container/local/developer/Dockerfile.developer` inherits the same base, installs JDK 17,
-native build dependencies, remote device CLI tools (`bdc`, `hdc`), media/archive utilities, and copies SDK/NDK/CMake and preloaded Gradle
+Go (`go`, `goimports`, `golangci-lint`, `kitex`, `thriftgo`, with `GOTOOLCHAIN=auto` and internal module proxy defaults),
+native/server build & debug dependencies (`clang`, `pkg-config`, `protobuf-compiler`, `lsof`, `strace`, `netcat`, `dnsutils`, `iproute2`),
+remote device CLI tools (`bdc`, `hdc`), media/archive utilities, and copies SDK/NDK/CMake and preloaded Gradle
 archives from the separately cached `container/local/developer/Dockerfile.android-base` image. That
 image is only an asset source, not the Developer runner's runtime parent.
 This keeps large downloads cached when the shared runtime changes.
