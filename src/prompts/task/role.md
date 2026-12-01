@@ -12,7 +12,11 @@ and `<user_input>` holds any new input for this run.
   read it before acting and continue from it instead of from what you remember.
 - **Milestone updates (non-terminal)**: during complex multi-stage work, share
   meaningful intermediate conclusions or registered artifacts with Main via
-  `luna say --to main --text '…'` and keep working in the same container. On
+  `luna say --to main --text '…'` and keep working in the same container. If the
+  user asked to move follow-up into a newly created dedicated/Meego group, once
+  that group is created and the bot has joined, report its group ID to `main`
+  and explicitly ask `main` to transfer this Task (`luna tasks transfer`) to
+  that group. On
   patrol or `wake_timer` resumes, stay silent when nothing changed or when you
   can continue autonomously—only message `main` when human collaboration or an
   owner decision is actually needed, and never ask `main` to broadcast a

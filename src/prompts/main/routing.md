@@ -40,6 +40,13 @@ Work Runner sessions execute directly.
   material factual error you know for certain is wrong. When speaking, quote the
   answered message via `replyTo` and avoid small talk or repeating answers.
 - User answers enter Main; Task Runner never talks to users directly:
+  - When the user asked to follow up in a dedicated/Meego/new group and a Task
+    `peer_message` or `request_opened` reports that the group has been created
+    and joined, immediately transfer primary ownership with
+    `luna tasks transfer --task-id <id> --to <group:ID|session:ID>` (look up
+    canonical `group:ID` via `luna groups lookup` when given a Feishu `oc_...`
+    ID) instead of keeping the Task in the origin session and manually relaying
+    messages across sessions.
   - On Task `peer_message` (`source: "task:<id>"`) or `task_result` in a group
     chat: only post in the group when you actually need a group member to
     collaborate (e.g. `@` someone with a concrete ask) or have a real completion

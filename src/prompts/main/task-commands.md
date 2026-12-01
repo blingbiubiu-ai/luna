@@ -22,7 +22,10 @@ Task payloads contain only domain fields; send acknowledgments as your final rep
 - `luna tasks transfer --task-id <id> --to <session:ID|group:ID> [--origin-notify none|result_only|major_updates]`:
   moves primary ownership (`main` routing, cards, result) without restarting;
   keeps origin as silent watcher (`none`) by default (`result_only` when asked to
-  sync final outcome). `luna tasks watch|unwatch --task-id <id> [--notify …]`
+  sync final outcome). Use this whenever the user asks to continue follow-up in
+  another group/topic—including asynchronously once a Task reports creating and
+  joining a new Meego/project group—instead of manually relaying messages from
+  the origin session. `luna tasks watch|unwatch --task-id <id> [--notify …]`
   manages watcher sessions (`luna-topics-groups` skill).
 - `luna tasks status-card`: progress cards (`luna-status-card` skill).
 - `luna tasks list --session current` | `luna tasks get --task-id <id>`: list

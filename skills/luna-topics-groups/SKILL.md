@@ -58,11 +58,12 @@ luna groups invite [--to group:GROUP_ID] --member user:USER_C
 
 A Task has **1 primary session** (`primary_session_id`, receiving `luna say/ask --to main`, progress cards, and `task_result`) plus **0..N watcher sessions** (`task_subscriptions`).
 
-- **Live transfer without restarting the Task** (e.g. a Task started in private chat before the bot joined the project/Meego group, or moved into a newly opened topic):
+- **Live transfer without restarting the Task** (e.g. a Task started in private chat or an intake topic before the bot joined the project/Meego group, or moved into a newly opened topic):
   ```bash
   luna tasks transfer --task-id TASK_ID --to group:GROUP_ID
   luna tasks transfer --task-id TASK_ID --to session:TARGET_SESSION_ID --origin-notify result_only
   ```
+  - When the user says to follow up in a new/Meego group that does not exist yet, once the Task creates/joins it and reports the group ID (`oc_...`), resolve the canonical `group:ID` via `luna groups lookup` and call `luna tasks transfer` so future `main` routing, status cards, and `task_result` land directly in the new group instead of being relayed from the origin session.
   - `--origin-notify none` (default): keeps the previous primary session as a **silent watcher**—no intermediate messages or completion push, while `luna tasks list --session current` and `luna tasks get TASK_ID` still inspect progress anytime on demand.
   - `--origin-notify result_only`: silent during runs/wake-ups, but automatically delivers the final `task_result` to the origin session when the Task finishes (use when the user asks to also be notified of the final result).
   - `--origin-notify major_updates`: keeps both progress cards and final result in the origin session too.
