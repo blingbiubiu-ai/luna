@@ -10,8 +10,9 @@ import { CONTAINER_STREAM_TOKEN_HEADER, ContainerStreamEnd, Id, type ContainerSt
 import type { RuntimeScheduler } from "./scheduler";
 import { getWorkerReleaseManifest, readWorkerBundle, renderWorkerInstallScript } from "./worker-release";
 export type WorkerResourceSource=(scope:ResourceScope,digest:string)=>ScopedResourceBundle|undefined;
-/** A binding code pairs a Worker with one account; all of its Agents can then use it. */
-export interface WorkerBindingTarget { accountId: string }
+/** A binding code pairs a Worker with one account or the platform hosted pool. */
+export interface WorkerBindingTarget { accountId: string; hosted?: boolean }
+export const PLATFORM_HOSTED_OWNER = "platform:hosted";
 export type AssignBoundWorker = (target: WorkerBindingTarget, workerId: string) => void;
 export interface WorkerSocketData { workerId: string; gateway: WorkerGateway; channel?: ReverseChannel; }
 export interface ContainerStreamHandlers { data(bytes: Uint8Array): void; close(reason: string): void; }
@@ -73,9 +74,14 @@ export class WorkerGateway {
     db.exec(`DROP TABLE IF EXISTS worker_bind_targets;
       CREATE TABLE IF NOT EXISTS worker_bind_accounts (
       hash TEXT PRIMARY KEY REFERENCES worker_bind_codes(hash) ON DELETE CASCADE,
-      account_id TEXT NOT NULL);
+      account_id TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'account');
       CREATE TABLE IF NOT EXISTS worker_owners (
         worker_id TEXT PRIMARY KEY REFERENCES worker_bindings(worker_id), owner_user_id TEXT NOT NULL)`);
+    const bindCols = db.prepare("PRAGMA table_info(worker_bind_accounts)").all() as { name: string }[];
+    if (!bindCols.some(col => col.name === "mode")) {
+      db.exec("ALTER TABLE worker_bind_accounts ADD COLUMN mode TEXT NOT NULL DEFAULT 'account'");
+    }
   }
   createCode(target: WorkerBindingTarget): { code: string; expiresAt: number } {
     const code = randomBytes(32).toString("base64url"); const expiresAt = Date.now() + 10 * 60000;
@@ -83,12 +89,21 @@ export class WorkerGateway {
     transaction(this.db, () => {
       this.db.prepare("DELETE FROM worker_bind_codes WHERE expires<=?").run(Date.now());
       this.db.prepare("INSERT INTO worker_bind_codes VALUES (?,?)").run(hash, expiresAt);
-      this.db.prepare("INSERT INTO worker_bind_accounts VALUES (?,?)").run(hash, target.accountId);
+      this.db.prepare("INSERT INTO worker_bind_accounts (hash, account_id, mode) VALUES (?,?,?)")
+        .run(hash, target.accountId, target.hosted ? "hosted" : "account");
     });
     return { code, expiresAt };
   }
   isLocal(workerId: string): boolean {
     return workerId === this.scheduler.config.homeWorkerId;
+  }
+  isHostedPool(workerId: string): boolean {
+    return this.owner(workerId) === PLATFORM_HOSTED_OWNER;
+  }
+  hostedPoolWorkerIds(): string[] {
+    return (this.db.prepare(
+      "SELECT o.worker_id FROM worker_owners o JOIN worker_bindings b ON b.worker_id = o.worker_id WHERE o.owner_user_id = ? AND b.revoked = 0",
+    ).all(PLATFORM_HOSTED_OWNER) as { worker_id: string }[]).map(row => row.worker_id);
   }
   owner(workerId: string): string | undefined {
     return (this.db.prepare("SELECT owner_user_id FROM worker_owners WHERE worker_id=?").get(workerId) as
@@ -140,25 +155,29 @@ export class WorkerGateway {
         const existingWorkerId = request.headers.has("authorization") ? this.authenticate(request) : undefined;
         const result = transaction(this.db, () => {
           const hash = digest(input.code);
-          const target = this.db.prepare("SELECT account_id AS accountId FROM worker_bind_accounts WHERE hash=?")
-            .get(hash) as WorkerBindingTarget | undefined;
+          const rawTarget = this.db.prepare("SELECT account_id AS accountId, mode FROM worker_bind_accounts WHERE hash=?")
+            .get(hash) as { accountId: string; mode?: string } | undefined;
           const row = this.db.prepare("DELETE FROM worker_bind_codes WHERE hash=? AND expires>? RETURNING hash").get(hash, Date.now());
-          if (!row || !target) throw new ExecutionError(401, "binding_code_invalid_or_expired");
+          if (!row || !rawTarget) throw new ExecutionError(401, "binding_code_invalid_or_expired");
+          const target: WorkerBindingTarget = { accountId: rawTarget.accountId, hosted: rawTarget.mode === "hosted" };
           if (!this.assignBoundWorker) throw new ExecutionError(503, "worker_assignment_unavailable");
           if (existingWorkerId) {
             const owner = this.owner(existingWorkerId);
             // The shared local Worker is authorized by Service's assignment policy;
             // its first binding owner does not exclude other platform administrators.
-            if (owner !== target.accountId && !this.isLocal(existingWorkerId))
+            const allowedHostedRebind = target.hosted && (owner === PLATFORM_HOSTED_OWNER || owner === target.accountId);
+            if (!allowedHostedRebind && owner !== target.accountId && !this.isLocal(existingWorkerId))
               throw new ExecutionError(403, "worker_access_denied");
             if (owner === undefined) {
-              this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(existingWorkerId, target.accountId);
+              this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(existingWorkerId, target.hosted ? PLATFORM_HOSTED_OWNER : target.accountId);
+            } else if (target.hosted && owner !== PLATFORM_HOSTED_OWNER && !this.isLocal(existingWorkerId)) {
+              this.db.prepare("UPDATE worker_owners SET owner_user_id=? WHERE worker_id=?").run(PLATFORM_HOSTED_OWNER, existingWorkerId);
             }
             this.assignBoundWorker(target, existingWorkerId);
             return { workerId: existingWorkerId };
           }
           const workerId = randomUUID(); const token = randomBytes(32).toString("base64url"); this.register(workerId, token);
-          this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(workerId, target.accountId);
+          this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(workerId, target.hosted ? PLATFORM_HOSTED_OWNER : target.accountId);
           this.assignBoundWorker(target, workerId);
           return { workerId, token, runtimeId: this.scheduler.config.runtimeId, projectId: this.scheduler.config.sharedProject?.projectId ?? "shared" };
         });

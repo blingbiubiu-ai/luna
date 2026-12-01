@@ -128,13 +128,14 @@ IMAGE=""
 WORKER_HOME="\${LUNA_WORKER_HOME:-\$HOME/.luna-worker}"
 PORT="8092"
 INSTALL_SERVICE="1"
+HOSTED="0"
 
 usage() {
   cat <<'EOF'
 Luna Worker 一键部署脚本
 
 用法:
-  install.sh --service <URL> [--code <BIND_CODE>] [--variant general|developer] [--image <IMAGE>] [--home <DIR>] [--port <PORT>] [--no-service]
+  install.sh --service <URL> [--code <BIND_CODE>] [--variant general|developer] [--image <IMAGE>] [--home <DIR>] [--port <PORT>] [--hosted] [--no-service]
 EOF
 }
 
@@ -155,6 +156,7 @@ while [[ $# -gt 0 ]]; do
     --image) IMAGE="\${2:-}"; shift 2 ;;
     --home) WORKER_HOME="\${2:-}"; shift 2 ;;
     --port) PORT="\${2:-}"; shift 2 ;;
+    --hosted) HOSTED="1"; shift ;;
     --no-service) INSTALL_SERVICE="0"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) fail "未知参数: $1" ;;
@@ -290,9 +292,15 @@ if [[ ! -f "$WORKER_HOME/worker.json" ]]; then
   if [[ "$IMAGE" == "$MANIFEST_IMAGE" ]]; then
     INIT_ARGS+=(--variant "$VARIANT")
   fi
+  if [[ "$HOSTED" == "1" ]]; then
+    INIT_ARGS+=(--hosted)
+  fi
   "$BIN_DIR/luna-worker" "\${INIT_ARGS[@]}"
 else
   log "检测到已有 $WORKER_HOME/worker.json，保留本地配置。"
+  if [[ "$HOSTED" == "1" ]]; then
+    log "提示：已指定 --hosted，请确认 $WORKER_HOME/worker.json 中已开启 hosted: true。"
+  fi
 fi
 
 if [[ -n "$CODE" ]]; then

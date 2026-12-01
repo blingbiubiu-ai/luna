@@ -17,7 +17,7 @@ import { WorkerRoutingFields, type WorkerRoutingOption } from "@/components/work
 import { apiFetch } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
 
-export interface HostedSpec { id: string; name: string; cpus: number; memoryMib: number; diskGib: number; status: "active" | "disabled" }
+export interface HostedSpec { id: string; name: string; cpus: number; memoryMib: number; diskGib: number; status: "active" | "disabled"; availableCount?: number }
 export interface HostedInstance {
   id: string; status: "pending" | "active" | "releasing" | "released" | "rejected"; specId: string; workerId: string | null;
   rootAllowed: boolean; spec: HostedSpec;
@@ -81,7 +81,20 @@ function HostedSpecRadioList({
             )}
           >
             <div className="min-w-0">
-              <div className="text-[13px] font-medium text-foreground">{spec.name}</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[13px] font-medium text-foreground">{spec.name}</span>
+                {typeof spec.availableCount === "number" && (
+                  spec.availableCount > 0 ? (
+                    <Badge variant="outline" className="h-5 border-emerald-500/30 bg-emerald-500/10 px-1.5 text-[11px] font-normal text-emerald-700 tabular-nums dark:text-emerald-300">
+                      剩 {spec.availableCount} 个
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline" className="h-5 border-amber-500/30 bg-amber-500/10 px-1.5 text-[11px] font-normal text-amber-700 dark:text-amber-300">
+                      暂无余量
+                    </Badge>
+                  )
+                )}
+              </div>
               <div className="mt-0.5 text-xs text-muted-foreground">
                 {spec.cpus} 核 CPU · {formatMemoryMib(spec.memoryMib)} 内存 · {spec.diskGib}G 磁盘
               </div>
@@ -165,7 +178,10 @@ export function HostedContainerSection({
 
   const { instance, specs } = query.data;
   const specIdValue = controlledSpecId !== undefined ? controlledSpecId : localSpecId;
-  const effectiveSpecId = specs.some((s) => s.id === specIdValue) ? specIdValue : (specs[0]?.id ?? "");
+  const firstAvailable = specs.find((s) => (s.availableCount ?? 1) > 0);
+  const effectiveSpecId = specs.some((s) => s.id === specIdValue) ? specIdValue : (firstAvailable?.id ?? specs[0]?.id ?? "");
+  const selectedSpec = specs.find((s) => s.id === effectiveSpecId);
+  const selectedOutOfStock = typeof selectedSpec?.availableCount === "number" && selectedSpec.availableCount === 0;
   const handleSelectSpec = (id: string) => {
     if (onSelectSpec) onSelectSpec(id);
     else setLocalSpecId(id);
@@ -184,6 +200,11 @@ export function HostedContainerSection({
             disabled={disabled || request.isPending}
             onChange={handleSelectSpec}
           />
+          {selectedOutOfStock && (
+            <p className="rounded-md border border-amber-500/25 bg-amber-500/5 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-200">
+              当前该规格暂无可用余量，仍可提交申请，需等待管理员扩容或释放资源后方可审批通过。
+            </p>
+          )}
           {deferRequestToForm ? (
             <p className="text-xs leading-5 text-muted-foreground">
               提交后需管理员审批；审批通过前，分身仍按自有 Worker 规则运行。

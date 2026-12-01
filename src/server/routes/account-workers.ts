@@ -17,7 +17,11 @@ const upgradeBodySchema = z.object({
 
 /** Workers bound to the signed-in account; every Agent of the account can use them. */
 export function createAccountWorkerRoutes(db: DrizzleDB, getGateway = workerGateway) {
- const store=new AccountWorkerStore(db,()=>getGateway()?.scheduler.config.homeWorkerId);
+ const store=new AccountWorkerStore(
+  db,
+  ()=>getGateway()?.scheduler.config.homeWorkerId,
+  ()=>(getGateway()?.list()??[]).filter(worker=>worker.health?.hosted).map(worker=>worker.workerId),
+ );
  return new Hono().onError((error,c)=>{
   if(error instanceof AgentError)return c.json({status:"error",code:error.code},error.status);
   if(error instanceof ExecutionError)return c.json({status:"error",code:error.code},error.status as ContentfulStatusCode);

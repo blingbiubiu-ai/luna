@@ -54,10 +54,14 @@ There is no overcommit.
 
 ## Scheduling and limits
 
-`hosted_workers` are excluded from their owner's ordinary Workers
-(`AccountWorkerStore`), so they never serve ordinary Agents. A Worker whose heartbeat
-reports hosted mode is excluded from admission as well, so it serves nothing between
-binding and registration. The kernel's Runtime
+Platform hosted Workers are bound directly into the shared `platform:hosted` pool
+using a hosted binding code (`POST /api/platform/hosted/workers/binding-code`,
+deployed via `install.sh --hosted` or `luna worker init --hosted`), so they never
+enter any administrator's personal `account_workers` list and are visible to all
+platform administrators for capacity registration and upgrades. Any legacy Worker
+already in `hosted_workers` or reporting hosted mode in its heartbeat is also
+excluded from `AccountWorkerStore.list()` and admission, so it never appears in
+「我的 Worker」 or serves ordinary Agents. The kernel's Runtime
 callbacks add one rule: a Shadow with an active instance is allowed and bound only to
 the instance's Worker. Owners cannot change such a Shadow's Worker routing
 (`hosted_instance_routes_shadow`).
@@ -105,9 +109,23 @@ memory.
 
 ## Dashboard
 
-- 平台管理 → 托管容器 (administrators): pending requests with Worker choice and root
-  allowance, active instances (resize, root, release), hosted Workers with allocated
-  versus registered capacity and readiness, and specs.
+- 平台管理 → 托管容器 (administrators): KPI summary strip (pending approvals,
+  active/releasing instances, cluster CPU/memory/disk watermarks, node health) and
+  four tabs:
+  - **审批列表**: dedicated pending approval queue (always accessible even when empty,
+    with live per-Worker remaining capacity and fit checks, root allowance tooltip,
+    and reject confirmation) plus approval history (approved / rejected decisions with
+    deciding administrator and timestamp).
+  - **托管实例**: searchable/filterable instance list (active, releasing, released;
+    resize dialog with capacity validation, confirmed root toggle, and `AlertDialog`
+    release confirmation).
+  - **托管节点**: one-click hosted Worker onboarding dialog (`install.sh --hosted` +
+    hosted binding code), unregistered candidate banner visible to all platform admins,
+    node cards with CPU/memory/disk progress bars, isolation guarantee badges, capacity
+    editing (`PATCH /api/platform/hosted/workers/:workerId`), and remote Worker/image
+    upgrades (`POST /api/platform/hosted/workers/:workerId/upgrade`).
+  - **容器规格**: spec table with active instance counts, enable/disable toggle, and
+    creation dialog.
 - Shadow editor (owners): request, withdraw, status and release; routing is locked
   while active. The Shadow card shows the data-disk limit and usage.
 

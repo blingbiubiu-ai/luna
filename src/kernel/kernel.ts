@@ -317,7 +317,7 @@ class Kernel {
       runnerType: "unconfigured",
       resolveRunnerType: (taskId, taskRunId) => {
         const prior=taskRunId ? new InvocationStore(this._database.db).findActive({runnerKind:"task",taskRunId}) : undefined;
-        return this.resolveAgentExecutionSnapshot(new TaskScopeResolver(this._database.db).task(taskId),prior?.id).agentType;
+        return this.resolveAgentExecutionSnapshot(new TaskScopeResolver(this._database.db).task(taskId),prior?.id,{ taskId }).agentType;
       },
       runNotifications: this._createTaskRunNotificationService(),
       onTaskResult: (result) =>
@@ -535,7 +535,8 @@ class Kernel {
       return instance ? [instance.workerId] : workerAccess.allowed(scope.agentId, options);
     },(scope,digest)=>new InvocationResources(this._database.db,config.paths.home).download(scope,digest),
     id=>new InvocationStore(this._database.db).canReleasePreparation(id),
-    ({accountId},workerId)=>{
+    ({accountId,hosted:isHostedBind},workerId)=>{
+      if (isHostedBind) return;
       try {
         workerAccess.add(accountId,workerId);
       } catch (error) {

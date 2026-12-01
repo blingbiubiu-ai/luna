@@ -41,6 +41,35 @@ export class HostedContainerStore {
  specs(includeDisabled=false):HostedSpec[]{
   return this.db.select().from(hostedSpecs).where(includeDisabled?undefined:eq(hostedSpecs.status,"active")).orderBy(asc(hostedSpecs.cpus),asc(hostedSpecs.memoryMib)).all();
  }
+ /** How many additional instances of each spec can currently fit across accepting hosted Workers. */
+ availableCounts(specs:Pick<HostedSpec,"id"|"cpus"|"memoryMib"|"diskGib">[]):Map<string,number>{
+  const accepting=this.workers().filter(worker=>worker.accepting);
+  const counts=new Map<string,number>();
+  for(const spec of specs){
+   let total=0;
+   for(const worker of accepting){
+    const remCpus=Math.max(0,worker.cpus-worker.allocated.cpus);
+    const remMem=Math.max(0,worker.memoryMib-worker.allocated.memoryMib);
+    const remDisk=Math.max(0,worker.diskGib-worker.allocated.diskGib);
+    const diskCost=spec.diskGib+worker.systemDiskGib;
+    const fits=Math.floor(Math.min((remCpus+1e-9)/spec.cpus,remMem/spec.memoryMib,remDisk/diskCost));
+    if(fits>0)total+=fits;
+   }
+   counts.set(spec.id,total);
+  }
+  return counts;
+ }
+ specsWithAvailability(includeDisabled=false):(HostedSpec & {availableCount:number})[]{
+  const list=this.specs(includeDisabled);
+  const counts=this.availableCounts(list);
+  return list.map(spec=>({...spec,availableCount:counts.get(spec.id)??0}));
+ }
+ specUsageCounts():Map<string,number>{
+  const rows=this.db.select({specId:hostedInstances.specId}).from(hostedInstances).where(inArray(hostedInstances.status,[...OPEN])).all();
+  const counts=new Map<string,number>();
+  for(const row of rows)counts.set(row.specId,(counts.get(row.specId)??0)+1);
+  return counts;
+ }
  createSpec(actor:string,raw:unknown):HostedSpec{
   const input=SpecInput.parse(raw);const now=Date.now();
   if(this.db.select().from(hostedSpecs).where(eq(hostedSpecs.name,input.name)).get())throw new AgentError("hosted_spec_name_taken",409);
@@ -72,11 +101,11 @@ export class HostedContainerStore {
  workers():(HostedWorker & {allocated:Capacity;instances:number})[]{
   return this.db.select().from(hostedWorkers).orderBy(asc(hostedWorkers.workerId)).all().map(worker=>({...worker,...this.allocated(worker.workerId,worker.systemDiskGib)}));
  }
- /** A Worker the administrator has bound to their own account becomes a platform Worker. */
- registerWorker(actor:string,workerId:string,raw:unknown):HostedWorker{
+ /** A platform-bound Worker (or an administrator's bound Worker) becomes a registered hosted Worker. */
+ registerWorker(actor:string,workerId:string,raw:unknown,options?:{verifiedHostedPool?:boolean}):HostedWorker{
   const input=HostedWorkerInput.parse(raw);
   return this.db.transaction(()=>{
-   if(!this.db.select().from(accountWorkers).where(and(eq(accountWorkers.accountId,actor),eq(accountWorkers.workerId,workerId))).get())
+   if(!options?.verifiedHostedPool && !this.db.select().from(accountWorkers).where(and(eq(accountWorkers.accountId,actor),eq(accountWorkers.workerId,workerId))).get())
     throw new AgentError("worker_assignment_not_found",404);
    if(this.db.select().from(hostedWorkers).where(eq(hostedWorkers.workerId,workerId)).get())throw new AgentError("hosted_worker_exists",409);
    const row={workerId,...input,accepting:true,updatedByAccountId:actor,updatedAt:Date.now()};
@@ -134,7 +163,7 @@ export class HostedContainerStore {
  forShadow(actor:string,scope:AgentScope){
   this.authorizeOwner(actor,scope);
   const instance=this.open(scope.shadowId);
-  return {instance:instance ? {...instance,spec:this.requireSpec(instance.specId)} : null,specs:this.specs()};
+  return {instance:instance ? {...instance,spec:this.requireSpec(instance.specId)} : null,specs:this.specsWithAvailability()};
  }
  private open(shadowId:string):HostedInstance|undefined{
   return this.db.select().from(hostedInstances).where(and(eq(hostedInstances.shadowId,shadowId),inArray(hostedInstances.status,[...OPEN]))).get();

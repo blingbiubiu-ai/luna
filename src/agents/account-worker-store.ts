@@ -32,6 +32,7 @@ export class AccountWorkerStore {
  private hosted():Set<string>{return new Set(this.db.select({id:hostedWorkers.workerId}).from(hostedWorkers).all().map(row=>row.id));}
  list(accountId:string,options?:{includeHosted?:boolean}){
   const hosted=options?.includeHosted ? new Set<string>() : this.hosted();
+  if(!options?.includeHosted){for(const id of this.hostedModeWorkers?.()??[])hosted.add(id);}
   return this.db.select().from(accountWorkers).where(eq(accountWorkers.accountId,accountId)).orderBy(asc(accountWorkers.workerId)).all()
    .filter(row=>this.canUse(accountId,row.workerId) && !hosted.has(row.workerId));
  }

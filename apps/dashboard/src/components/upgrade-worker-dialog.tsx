@@ -33,6 +33,7 @@ export function UpgradeWorkerDialog({
   hasNewImageVersion,
   isUpgrading,
   upgradingLabel,
+  onSuccess,
 }: {
   path: string;
   worker: UpgradeableWorker;
@@ -41,6 +42,7 @@ export function UpgradeWorkerDialog({
   hasNewImageVersion: boolean;
   isUpgrading: boolean;
   upgradingLabel: string;
+  onSuccess?: () => void;
 }) {
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -84,6 +86,7 @@ export function UpgradeWorkerDialog({
     },
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: [path] });
+      onSuccess?.();
       setOpen(false);
     },
   });

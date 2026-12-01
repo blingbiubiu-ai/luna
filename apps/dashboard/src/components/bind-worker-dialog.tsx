@@ -43,9 +43,22 @@ function resolveServiceOrigin(settings?: PlatformSettingsSnippet): { origin: str
   return { origin: fallback, fromPlatform: false };
 }
 
-export function BindWorkerDialog({ path, disabled }: {
-  path: string; disabled?: boolean;
+export function BindWorkerDialog({
+  path,
+  disabled,
+  mode = "account",
+  triggerLabel,
+  buttonVariant,
+  buttonSize,
+}: {
+  path: string;
+  disabled?: boolean;
+  mode?: "account" | "hosted";
+  triggerLabel?: string;
+  buttonVariant?: "default" | "outline" | "secondary";
+  buttonSize?: "default" | "sm" | "lg";
 }) {
+  const isHosted = mode === "hosted";
   const [open, setOpen] = useState(false);
   const [variant, setVariant] = useState<Variant>("general");
   const [binding, setBinding] = useState<(BindingCode & { origin: string; variant: Variant }) | undefined>();
@@ -99,10 +112,13 @@ export function BindWorkerDialog({ path, disabled }: {
   }
 
   const activeCode = binding && binding.expiresAt > now ? binding : undefined;
-  const title = "接入我的 Worker";
+  const title = triggerLabel ?? (isHosted ? "接入托管 Worker" : "接入我的 Worker");
+  const description = isHosted
+    ? "部署并接入平台托管算力池（不归属个人账号），所有平台管理员均可为其配置容量并统一运维。"
+    : "部署并绑定到你的账号后，你所有的 Agent 都可以使用。";
   const selectedImage = releaseQuery.data?.images[variant]?.image;
   const oneClickCommand = activeCode
-    ? `curl -fsSL ${activeCode.origin}/api/worker/install.sh | bash -s -- --service ${activeCode.origin} --code ${activeCode.code} --variant ${activeCode.variant}`
+    ? `curl -fsSL ${activeCode.origin}/api/worker/install.sh | bash -s -- --service ${activeCode.origin} --code ${activeCode.code} --variant ${activeCode.variant}${isHosted ? " --hosted" : ""}`
     : "";
 
   return <Dialog open={open} onOpenChange={next => {
@@ -114,16 +130,22 @@ export function BindWorkerDialog({ path, disabled }: {
       generate.reset();
     }
   }}>
-    <DialogTrigger asChild><Button disabled={disabled}>{title}</Button></DialogTrigger>
+    <DialogTrigger asChild><Button variant={buttonVariant} size={buttonSize} disabled={disabled}>{title}</Button></DialogTrigger>
     <DialogContent className="sm:max-w-xl">
       <DialogHeader>
         <DialogTitle>{title}</DialogTitle>
-        <DialogDescription>部署并绑定到你的账号后，你所有的 Agent 都可以使用。</DialogDescription>
+        <DialogDescription>{description}</DialogDescription>
       </DialogHeader>
       {!activeCode ? <form className="space-y-4" onSubmit={event => {
         event.preventDefault();
         generate.mutate();
       }}>
+        {isHosted && (
+          <div className="rounded-md border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-xs leading-5 text-muted-foreground">
+            <span className="font-medium text-foreground">宿主机建议：</span>
+            生产托管节点建议使用 Linux + XFS（开启 <code className="font-mono">prjquota</code>）以启用数据盘与系统盘配额限制；节点连上后将自动出现在「托管节点」待纳管区。
+          </div>
+        )}
         <div className="space-y-1.5">
           <p className="text-sm font-medium">Luna 服务地址</p>
           <div className="rounded-md border bg-muted/40 px-3 py-2 font-mono text-xs break-all">
@@ -183,9 +205,14 @@ export function BindWorkerDialog({ path, disabled }: {
 
         <details className="rounded-md border p-3">
           <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
-            已有 Worker？展开手动绑定命令
+            {isHosted ? "已有 --hosted Worker？展开手动绑定命令" : "已有 Worker？展开手动绑定命令"}
           </summary>
           <div className="mt-3 space-y-2">
+            {isHosted && (
+              <p className="text-xs text-muted-foreground">
+                请确认节点已通过 <code className="font-mono">luna worker init --hosted</code> 初始化，再执行下方绑定命令。
+              </p>
+            )}
             <div className="flex items-center gap-2 rounded-md border p-2">
               <code className="min-w-0 flex-1 break-all text-xs">{`luna worker bind --service ${activeCode.origin}`}</code>
               <Button size="sm" variant="outline" onClick={() => copy(`luna worker bind --service ${activeCode.origin}`, "绑定命令")}>复制命令</Button>
@@ -194,7 +221,9 @@ export function BindWorkerDialog({ path, disabled }: {
               <code className="min-w-0 flex-1 break-all text-xs">{activeCode.code}</code>
               <Button size="sm" variant="outline" onClick={() => copy(activeCode.code, "绑定码")}>复制绑定码</Button>
             </div>
-            <p className="text-xs text-muted-foreground">已接入的 Worker 再次运行绑定命令即可，无需重启。</p>
+            <p className="text-xs text-muted-foreground">
+              {isHosted ? "绑定完成后无需重启，回到「托管节点」配置可分配容量即可上线。" : "已接入的 Worker 再次运行绑定命令即可，无需重启。"}
+            </p>
           </div>
         </details>
 

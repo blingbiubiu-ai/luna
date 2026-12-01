@@ -12,6 +12,7 @@ import {AccountWorkerStore} from "@/agents/account-worker-store";
 import {ShadowRootAccessStore} from "@/agents/shadow-root-access-store";
 import {ShadowWorkerRoutingStore} from "@/agents/shadow-worker-routing-store";
 import {HostedContainerStore} from "@/hosted/hosted-container-store";
+import {renderWorkerInstallScript} from "@/runtime/worker-release";
 import {createHostedAdminRoutes,createShadowHostedRoutes} from "@/server/routes/hosted-containers";
 
 let home:string,connection:DataConnection<typeof schema>,store:HostedContainerStore;
@@ -32,8 +33,10 @@ test("approval reserves capacity, counting data plus system disk, and refuses an
  expect(()=>store.request("alice",alice,spec.id)).toThrow("hosted_instance_exists");
  expect(store.approve("admin",first.id,{rootAllowed:true})).toMatchObject({status:"active",workerId:"pool-1",rootAllowed:true});
  // 2C/4G/(20+20)G used: one more fits by CPU and memory, but disk (40+40) reaches exactly 80.
+ expect(store.specsWithAvailability()[0]?.availableCount).toBe(1);
  const second=store.request("bob",bob,spec.id);
  expect(store.approve("admin",second.id).workerId).toBe("pool-1");
+ expect(store.specsWithAvailability()[0]?.availableCount).toBe(0);
  const charlie=fixtureScope(connection.db,"charlie");const third=store.request("charlie",charlie,spec.id);
  expect(()=>store.approve("admin",third.id)).toThrow("hosted_capacity_unavailable");
  pool(2,4096,40,"pool-2");expect(store.approve("admin",third.id).workerId).toBe("pool-2");
@@ -73,6 +76,7 @@ test("an active instance pins admission and the bound Worker; hosted Workers nev
 test("a Worker reporting hosted mode serves no ordinary Agent even before it is registered",()=>{
  const agentId=fixtureScope(connection.db,"admin").agentId;
  expect(new AccountWorkerStore(connection.db,undefined,()=>["pool-1"]).allowed(agentId)).toEqual(["pool-2"]);
+ expect(new AccountWorkerStore(connection.db,undefined,()=>["pool-1"]).list("admin").map(r=>r.workerId)).toEqual(["pool-2"]);
  expect(new AccountWorkerStore(connection.db).allowed(agentId)).toEqual(["pool-1","pool-2"]);
 });
 
@@ -122,4 +126,49 @@ test("administration requires a platform administrator; the Shadow view requires
  expect((await app("alice").request(`/hosted/instances/${view.instance.id}/approve`,{...json,body:"{}"})).status).toBe(403);
  expect(await (await app("admin").request(`/hosted/instances/${view.instance.id}/approve`,{...json,body:JSON.stringify({rootAllowed:false})})).json()).toMatchObject({instance:{status:"active",workerId:"pool-1"}});
  expect(await (await app("alice").request(path,{method:"DELETE"})).json()).toMatchObject({instance:{status:"releasing"}});
+});
+
+test("hosted binding codes, platform pool visibility across admins, upgrade route, and install.sh --hosted",async()=>{
+ fixturePlatformAdmin(connection.db,"admin-2");
+ const hostedPool=new Set<string>(["hosted-node-1"]);
+ const upgraded:unknown[]=[];
+ const createdTargets:unknown[]=[];
+ const fakeGateway={
+  scheduler:{config:{homeWorkerId:"local"}},
+  createCode(target:unknown){createdTargets.push(target);return {code:"hosted-code-123",expiresAt:Date.now()+60_000};},
+  hostedPoolWorkerIds:()=>[...hostedPool],
+  isHostedPool:(id:string)=>hostedPool.has(id),
+  list:()=>[{workerId:"hosted-node-1",connected:true,revoked:false,health:{ready:true,workerVersion:"1.2.3",capabilities:["worker-upgrade-v1"],hosted:{dataDiskQuota:true,systemDiskLimit:true,networkIsolation:true,reasons:[]}},lastHeartbeatAt:1234}],
+  upgradeWorker:async(workerId:string,body:unknown)=>{upgraded.push({workerId,body});return {accepted:true};},
+ } as any;
+ const app=(actor:string)=>new Hono().use("*",async(c,next)=>{
+  (c as any).set("dashboardAuthSession",{authenticated:true,account:{id:actor,name:actor,provider:"test"}});
+  (c as any).set("lunaRequestAuthKind","dashboard-cookie");(c as any).set("lunaAuthorizationDb",connection.db);await next();
+ }).route("/hosted",createHostedAdminRoutes(connection.db,()=>fakeGateway));
+
+ // Non-admin cannot issue hosted binding codes.
+ expect((await app("alice").request("/hosted/workers/binding-code",{method:"POST"})).status).toBe(403);
+ const codeRes=await app("admin").request("/hosted/workers/binding-code",{method:"POST"});
+ expect(codeRes.status).toBe(200);
+ expect(createdTargets).toEqual([{accountId:"admin",hosted:true}]);
+
+ // Second platform admin sees the platform-bound hosted candidate and can register it without owning it in account_workers.
+ const workersBefore=await (await app("admin-2").request("/hosted/workers")).json() as any;
+ expect(workersBefore.candidates).toEqual([expect.objectContaining({workerId:"hosted-node-1",source:"platform",connected:true})]);
+ const regRes=await app("admin-2").request("/hosted/workers/hosted-node-1",{
+  method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({cpus:8,memoryMib:16384,diskGib:200,systemDiskGib:20}),
+ });
+ expect(regRes.status).toBe(201);
+
+ // Admin can trigger upgrade on registered hosted worker.
+ const upRes=await app("admin-2").request("/hosted/workers/hosted-node-1/upgrade",{
+  method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({upgradeWorker:true,upgradeImage:false}),
+ });
+ expect(upRes.status).toBe(200);
+ expect(upgraded).toEqual([{workerId:"hosted-node-1",body:{upgradeWorker:true,upgradeImage:false}}]);
+
+ // install.sh supports --hosted flag.
+ const script=renderWorkerInstallScript();
+ expect(script).toContain("--hosted) HOSTED=\"1\"; shift ;;");
+ expect(script).toContain("INIT_ARGS+=(--hosted)");
 });

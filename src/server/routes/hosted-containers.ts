@@ -9,6 +9,11 @@ import {isGuardResponse,requireAdmin,requireDashboardOnly} from "../auth/guards"
 import {getKernel} from "./kernel";
 
 const workerGateway=()=>getKernel().executionRuntime?.gateway;
+const upgradeBodySchema = z.object({
+ upgradeWorker: z.boolean().optional(),
+ upgradeImage: z.boolean().optional(),
+ imageRef: z.string().min(1).max(512).optional(),
+}).strict();
 function onError(error:Error,c:any){
  if(error instanceof AgentError)return c.json({status:"error",code:error.code},error.status);
  if(error instanceof ExecutionError)return c.json({status:"error",code:error.code},error.status as 400);
@@ -21,24 +26,80 @@ export function createHostedAdminRoutes(db:DrizzleDB,getGateway=workerGateway){
  const store=new HostedContainerStore(db);
  const guard=(c:any)=>requireAdmin(c);
  return new Hono().onError(onError)
-  .get("/specs",c=>{const auth=guard(c);if(isGuardResponse(auth))return auth;return c.json({specs:store.specs(true)});})
+  .get("/specs",c=>{
+   const auth=guard(c);if(isGuardResponse(auth))return auth;
+   const usage=store.specUsageCounts();
+   return c.json({specs:store.specsWithAvailability(true).map(spec=>({...spec,activeInstances:usage.get(spec.id)??0}))});
+  })
   .post("/specs",async c=>{const auth=guard(c);if(isGuardResponse(auth))return auth;return c.json({spec:store.createSpec(auth.account.id,await c.req.json())},201);})
   .patch("/specs/:id",async c=>{const auth=guard(c);if(isGuardResponse(auth))return auth;return c.json({spec:store.updateSpec(c.req.param("id"),await c.req.json())});})
+  .post("/workers/binding-code",c=>{
+   const auth=guard(c);if(isGuardResponse(auth))return auth;
+   const gateway=getGateway();
+   if(!gateway)return c.json({status:"error",code:"runtime_not_ready"},503);
+   c.header("Cache-Control","no-store");
+   return c.json(gateway.createCode({accountId:auth.account.id,hosted:true}));
+  })
   .get("/workers",c=>{
    const auth=guard(c);if(isGuardResponse(auth))return auth;
    const gateway=getGateway();const runtime=new Map((gateway?.list()??[]).map(worker=>[worker.workerId,worker]));
    const hosted=store.workers().map(worker=>{
     const live=runtime.get(worker.workerId);
-    return {...worker,connected:!!live?.connected,ready:!!live?.health?.ready,hosted:live?.health?.hosted??null};
+    return {
+     ...worker,
+     connected:!!live?.connected,
+     ready:!!live?.health?.ready,
+     hosted:live?.health?.hosted??null,
+     health:live?.health??null,
+     lastHeartbeatAt:live?.lastHeartbeatAt ?? live?.lastSeen ?? null,
+    };
    });
    const hostedIds=new Set(hosted.map(worker=>worker.workerId));
-   // The administrator's own bound Workers that can still be registered as platform Workers.
-   const candidates=new AccountWorkerStore(db,()=>gateway?.scheduler.config.homeWorkerId).list(auth.account.id,{includeHosted:true})
-    .filter(row=>!hostedIds.has(row.workerId)).map(row=>({workerId:row.workerId,connected:!!runtime.get(row.workerId)?.connected}));
+   const seen=new Set<string>();
+   const candidates:{
+    workerId:string;connected:boolean;ready:boolean;hosted:unknown;source:"platform"|"account";workerVersion:string|null;
+   }[]=[];
+   const pushCandidate=(workerId:string,source:"platform"|"account")=>{
+    if(hostedIds.has(workerId)||seen.has(workerId))return;
+    seen.add(workerId);
+    const live=runtime.get(workerId);
+    candidates.push({
+     workerId,
+     connected:!!live?.connected,
+     ready:!!live?.health?.ready,
+     hosted:live?.health?.hosted??null,
+     source,
+     workerVersion:live?.health?.workerVersion??null,
+    });
+   };
+   // Platform-hosted pool workers bound via the hosted binding code are visible to every platform admin.
+   for(const workerId of gateway?.hostedPoolWorkerIds()??[])pushCandidate(workerId,"platform");
+   // Backward compatibility: an admin's own bound Workers can still be promoted if not already registered.
+   for(const row of new AccountWorkerStore(db,()=>gateway?.scheduler.config.homeWorkerId).list(auth.account.id,{includeHosted:true})){
+    pushCandidate(row.workerId,"account");
+   }
    return c.json({workers:hosted,candidates});
   })
-  .post("/workers/:workerId",async c=>{const auth=guard(c);if(isGuardResponse(auth))return auth;return c.json({worker:store.registerWorker(auth.account.id,c.req.param("workerId"),await c.req.json())},201);})
+  .post("/workers/:workerId",async c=>{
+   const auth=guard(c);if(isGuardResponse(auth))return auth;
+   const workerId=c.req.param("workerId");
+   const gateway=getGateway();
+   const live=gateway?.list().find(worker=>worker.workerId===workerId && !worker.revoked);
+   const verifiedHostedPool=Boolean(gateway?.isHostedPool(workerId) || live?.health?.hosted);
+   return c.json({worker:store.registerWorker(auth.account.id,workerId,await c.req.json(),{verifiedHostedPool})},201);
+  })
   .patch("/workers/:workerId",async c=>{const auth=guard(c);if(isGuardResponse(auth))return auth;return c.json({worker:store.updateWorker(auth.account.id,c.req.param("workerId"),await c.req.json())});})
+  .post("/workers/:workerId/upgrade",async c=>{
+   const auth=guard(c);if(isGuardResponse(auth))return auth;
+   const workerId=c.req.param("workerId");
+   const gateway=getGateway();
+   if(!gateway)return c.json({status:"error",code:"runtime_not_ready"},503);
+   if(!store.workerIds().has(workerId) && !gateway.isHostedPool(workerId))throw new AgentError("hosted_worker_not_found",404);
+   const rawText=await c.req.text();
+   const body=rawText.trim()?upgradeBodySchema.parse(JSON.parse(rawText)):{};
+   const result=await gateway.upgradeWorker(workerId,body);
+   return c.json({ok:true,result});
+  })
   .delete("/workers/:workerId",c=>{const auth=guard(c);if(isGuardResponse(auth))return auth;store.removeWorker(c.req.param("workerId"));return c.json({ok:true});})
   .get("/instances",c=>{
    const auth=guard(c);if(isGuardResponse(auth))return auth;
@@ -70,7 +131,7 @@ export function createShadowHostedRoutes(db:DrizzleDB){
  return new Hono().onError(onError)
   .get("/:agentId/hosted-specs",c=>{
    const auth=requireDashboardOnly(c);if(isGuardResponse(auth))return auth;
-   return c.json({specs:store.specs()});
+   return c.json({specs:store.specsWithAvailability()});
   })
   .get("/:agentId/shadows/:shadowId/hosted",c=>{
    const auth=requireDashboardOnly(c);if(isGuardResponse(auth))return auth;
