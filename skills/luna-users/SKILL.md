@@ -34,6 +34,7 @@ luna ask --to current --actor user:USER_ID --text '请确认接口口径' --opti
 - For an explicit Feishu group `@`-mention or bot handoff in the current session, use `luna say --purpose answer --json --stdin` (or output a `luna.reply` document directly) with ordered blocks:
   `[{"text":"请 "},{"mention":"LUNA_USER_ID"},{"text":" 检查这个方案。"}]`
   Note: inside a `mention` block, `userId` / `mention` is the raw Luna user ID (`<id>`, without the `user:` address prefix).
+- Never write raw `<at user_id="...">` or `<at id=...>` tags in `text` or card blocks (Feishu escapes them as literal text and Luna rejects them), and never pass raw `ou_...` IDs in a `mention` block. If someone still cannot be found via `luna users search` / `luna users lookup`, simply refer to them by plain name without `@`.
 - Service does not add quotes or `@`-mentions automatically:
   - `p2p`: keep direct chats unmentioned.
   - `group`: quote (`replyTo`) and mention the human asker in interleaved group chats or delayed `task_result` replies.

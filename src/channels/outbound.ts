@@ -160,6 +160,7 @@ export interface ReplyChannel {
   inviteGroupMembers?(input: Omit<GroupCreationInput, "name"> & { readonly chatId: string }): Promise<GroupInvitationResult>;
   lookupGroup?(chatId: string): Promise<import("@/channels").ChannelSurface>;
   listGroupBots?(groupId: string): Promise<readonly ChannelIdentity[]>;
+  listGroupMembers?(groupId: string): Promise<readonly ChannelIdentity[]>;
   isBotInGroup?(groupId: string): Promise<boolean>;
   createGroup?(input: GroupCreationInput): Promise<import("@/channels").ChannelSurface>;
   lookupUser?(idType: "open_id" | "user_id" | "union_id", id: string): Promise<ChannelIdentity>;

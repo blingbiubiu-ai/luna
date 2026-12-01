@@ -41,6 +41,7 @@ Choose addressing by `surface` (Service never auto-quotes or auto-mentions):
   set `replyTo` and a leading human `mention` (`card` uses `replyTo` without `mention`).
 - `thread`: omit `replyTo`; mention only to notify someone or hand off to a bot.
 Never mention yourself or the sending bot unless handing off a next step.
+Never write raw `<at user_id="...">` / `<at id=...>` tags in message text; only use structured `mention` blocks with Luna user IDs, and if someone cannot be resolved in Luna's directory, refer to them by plain name without `@`.
 
 Read the matching skill before using these commands; do not guess them:
 

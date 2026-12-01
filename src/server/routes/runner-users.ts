@@ -50,37 +50,81 @@ export function createRunnerUserRoutes(options: { db?: DrizzleDB; channelFor?: (
       const visible = params.channelId ? new Set([params.channelId]) : channels;
       let rows = directory(visible, params.kind, params.q);
       const query = recipientSearchText(params.q);
-      if (params.kind !== "user" && query && !rows.length) {
+      if (query && !rows.length) {
         const source = db().select().from(sessions).where(eq(sessions.id, actor.currentSessionId)).get();
         const adapter = source && visible.has(source.channel_id) ? channelFor(source.channel_id) : undefined;
         const groupId = source?.group_id;
-        if (source && groupId && adapter?.listGroupBots && db().select().from(channelSurfaces).where(and(
-          eq(channelSurfaces.channelId, source.channel_id), eq(channelSurfaces.externalId, groupId),
-          eq(channelSurfaces.surfaceKind, "group"),
-        )).get()) {
+        const isKnownGroup = Boolean(
+          source && groupId && db().select().from(channelSurfaces).where(and(
+            eq(channelSurfaces.channelId, source.channel_id), eq(channelSurfaces.externalId, groupId),
+            eq(channelSurfaces.surfaceKind, "group"),
+          )).get(),
+        );
+        if (source && groupId && isKnownGroup) {
           const channel = { id: source.channel_id, type: source.channel_type };
-          let roster;
-          try { roster = await adapter.listGroupBots(groupId); }
-          catch { throw new GatewayError("provider_lookup_failed", "Could not read the current group bot list", 502); }
-          const matches = roster.filter(bot => [bot.displayName ?? "", bot.externalId].some(value => recipientSearchText(value).includes(query)));
-          const resolved = await resolveGroupBotBindings(db(), channel, source.agent_id, groupId, roster, matches, channelFor);
-          if (!scope(claims).has(channel.id)) throw new GatewayError("channel_forbidden", "Channel scope changed", 403);
-          recordGroupBotIdentities(db(), channel, resolved);
-          rows = directory(visible, params.kind, params.q);
+          if (params.kind !== "user" && adapter?.listGroupBots) {
+            let roster;
+            try { roster = await adapter.listGroupBots(groupId); }
+            catch {
+              if (params.kind === "bot") throw new GatewayError("provider_lookup_failed", "Could not read the current group bot list", 502);
+            }
+            if (roster) {
+              const matches = roster.filter(bot => [bot.displayName ?? "", bot.externalId].some(value => recipientSearchText(value).includes(query)));
+              const resolved = await resolveGroupBotBindings(db(), channel, source.agent_id, groupId, roster, matches, channelFor);
+              if (!scope(claims).has(channel.id)) throw new GatewayError("channel_forbidden", "Channel scope changed", 403);
+              recordGroupBotIdentities(db(), channel, resolved);
+              rows = directory(visible, params.kind, params.q);
+            }
+          }
+          if (params.kind !== "bot" && !rows.length && adapter?.listGroupMembers) {
+            let members;
+            try { members = await adapter.listGroupMembers(groupId); }
+            catch {
+              if (params.kind === "user") throw new GatewayError("provider_lookup_failed", "Could not read the current group member list", 502);
+            }
+            if (members) {
+              const matches = members.filter(member =>
+                [member.displayName ?? "", member.externalId, ...Object.values(member.providerIds ?? {})]
+                  .some(value => recipientSearchText(value).includes(query)));
+              if (!scope(claims).has(channel.id)) throw new GatewayError("channel_forbidden", "Channel scope changed", 403);
+              if (matches.length) {
+                const directoryStore = new ChannelDirectoryStore(db());
+                for (const identity of matches) directoryStore.upsertIdentity({ channel, identity });
+                rows = directory(visible, params.kind, params.q);
+              }
+            }
+          }
         }
       }
       return c.json({ users: rows.slice(params.offset, params.offset + params.limit), total: rows.length, nextOffset: params.offset + params.limit < rows.length ? params.offset + params.limit : null });
     })
     .get("/users/lookup", async c => {
-      const channels = scope(c.get("lunaAccessTokenClaims"));
+      const claims = c.get("lunaAccessTokenClaims");
+      const { actor, channels } = runnerDirectoryScope(db(), channelFor, claims);
       const input = z.object({ channelId: z.string().min(1), idType: z.enum(["open_id", "user_id", "union_id"]), id: z.string().min(1).max(256).regex(/^[A-Za-z0-9_-]+$/) }).parse(c.req.query());
       if (!channels.has(input.channelId)) throw new GatewayError("channel_forbidden", "Channel is outside invocation scope", 403);
       const channel = channelFor(input.channelId);
-      if (!channel?.lookupUser) throw new GatewayError("lookup_unavailable", "Channel user lookup is unavailable", 409);
+      if (!channel?.lookupUser && !channel?.listGroupMembers) throw new GatewayError("lookup_unavailable", "Channel user lookup is unavailable", 409);
       let identity;
-      try { identity = await channel.lookupUser(input.idType, input.id); }
-      catch { throw new GatewayError("provider_lookup_failed", "Feishu user lookup failed; check ID and contact permissions", 502); }
-      if (!scope(c.get("lunaAccessTokenClaims")).has(input.channelId))
+      if (channel.lookupUser) {
+        try { identity = await channel.lookupUser(input.idType, input.id); }
+        catch { /* fall back to current group member roster below when open_id is visible in group */ }
+      }
+      if (!identity && input.idType === "open_id" && channel.listGroupMembers) {
+        const source = db().select().from(sessions).where(eq(sessions.id, actor.currentSessionId)).get();
+        const groupId = source?.channel_id === input.channelId ? source.group_id : undefined;
+        if (source && groupId && db().select().from(channelSurfaces).where(and(
+          eq(channelSurfaces.channelId, input.channelId), eq(channelSurfaces.externalId, groupId),
+          eq(channelSurfaces.surfaceKind, "group"),
+        )).get()) {
+          try {
+            const members = await channel.listGroupMembers(groupId);
+            identity = members.find(member => member.externalId === input.id || member.providerIds?.open_id === input.id);
+          } catch { /* preserve provider_lookup_failed below */ }
+        }
+      }
+      if (!identity) throw new GatewayError("provider_lookup_failed", "Feishu user lookup failed; check ID and contact permissions", 502);
+      if (!scope(claims).has(input.channelId))
         throw new GatewayError("channel_forbidden", "Channel scope changed", 403);
       new ChannelDirectoryStore(db()).upsertIdentity({ channel: { type: "feishu", id: input.channelId }, identity });
       const user = directory(new Set([input.channelId]), "user").find(u => u.identities.some(i => i.externalId === identity.externalId));

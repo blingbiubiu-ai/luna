@@ -38,14 +38,23 @@ afterEach(async () => {
   if (home) rmSync(home, { recursive: true, force: true });
 });
 
-function fixture(withActiveJob = true, runnerKind: "main" = "main", botLookup?: ReplyChannel["listGroupBots"]) {
+function fixture(
+  withActiveJob = true,
+  runnerKind: "main" = "main",
+  botLookup?: ReplyChannel["listGroupBots"],
+  options?: {
+    memberLookup?: ReplyChannel["listGroupMembers"];
+    failUserLookup?: boolean;
+  },
+) {
   home = mkdtempSync(join(tmpdir(), "luna-message-api-")); setLunaHome(home);
   connection = new DataConnection(schema); const db = connection.db;
   const scope = fixtureSessionOwnership(db, "feishu", "test");
   fixtureUser(db, scope.agent_id, "user");
   fixtureSessionOwnership(db, "feishu", "private");
-  const inbound: NormalizedInboundMessage = { id: "external-1", channel: { id: "test", type: "feishu" }, surface: { externalId: "chat", kind: botLookup ? "group" : "p2p" }, sender: { externalId: "user", kind: "user" }, text: "hello", mentions: [], addressing: { addressedToBot: true, reason: botLookup ? "mention" : "p2p" } };
-  if (botLookup) new ChannelDirectoryStore(db).upsertSurface({ channel: inbound.channel, surface: inbound.surface });
+  const isGroup = Boolean(botLookup || options?.memberLookup);
+  const inbound: NormalizedInboundMessage = { id: "external-1", channel: { id: "test", type: "feishu" }, surface: { externalId: "chat", kind: isGroup ? "group" : "p2p" }, sender: { externalId: "user", kind: "user" }, text: "hello", mentions: [], addressing: { addressedToBot: true, reason: isGroup ? "mention" : "p2p" } };
+  if (isGroup) new ChannelDirectoryStore(db).upsertSurface({ channel: inbound.channel, surface: inbound.surface });
   const session = new SessionResolver(new SessionStore(db)).resolveFromNormalizedInbound(inbound);
   const row = new MessageStore(db).appendOnce({ sessionId: session.id, channelMessageKey: inbound.id, role: "user", senderUserId: "user", content: [{ type: "text", text: "hello" }], inbound, channel: inbound.channel, surface: inbound.surface, sender: inbound.sender }).row;
   const context = new RunnerContextStore(db).resolveForSession(session.id, "codex");
@@ -70,7 +79,7 @@ function fixture(withActiveJob = true, runnerKind: "main" = "main", botLookup?: 
   app.use("*", async (c, next) => { c.set("lunaAccessTokenClaims", claims); await next(); });
   app.route("/api/runner", createRunnerProtocolV2Routes({ db, channelFor: () => testChannel }));
   app.route("/api/runner", createRunnerMessageRoutes({ db, channelFor: () => testChannel }));
-  app.route("/api/runner", createRunnerUserRoutes({ db, channelFor: channelId => ({ send: async () => { throw Error("unexpected send"); }, ...(botLookup ? { listGroupBots: botLookup } : {}), lookupUser: async (_type, id) => ({ externalId: id, kind: "user", displayName: "New Recipient", providerIds: { open_id: id }, ...feishuIdentityMetadata({environment: "feishu", appId: `test:feishu:${channelId}`}, {open_id: id}) }) }) }));
+  app.route("/api/runner", createRunnerUserRoutes({ db, channelFor: channelId => ({ send: async () => { throw Error("unexpected send"); }, ...(botLookup ? { listGroupBots: botLookup } : {}), ...(options?.memberLookup ? { listGroupMembers: options.memberLookup } : {}), lookupUser: async (_type, id) => { if (options?.failUserLookup) throw Error("no user authority error (41050)"); return { externalId: id, kind: "user", displayName: "New Recipient", providerIds: { open_id: id }, ...feishuIdentityMetadata({environment: "feishu", appId: `test:feishu:${channelId}`}, {open_id: id}) }; } }) }));
   app.route("/api/runner", createRunnerGroupRoutes({ db, channelFor: () => ({ send: async () => { throw Error("unexpected send"); }, lookupGroup: async id => ({ externalId: id, kind: "group", displayName: "Project Group" }) }) }));
   const send = (text = "progress", key = "stable", target: unknown = { kind: "current_session" }) => app.request("/api/runner/messages", { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": key }, body: JSON.stringify({ target, content: [{ type: "text", text }] }) });
   return { app, send, controller, claims, context, session, row, inbound, sends: () => sends };
@@ -141,6 +150,54 @@ test("runner bot search refreshes the current group once and returns only the ob
   expect(await detail.json()).toMatchObject({user: page.users[0]});
   expect(await (await f.app.request(path + "&kind=bot")).json()).toEqual(page);
   expect(lookups).toBe(1);
+});
+
+test("runner human search and open_id lookup fall back to current group members when contact lookup fails", async () => {
+  let memberFetches = 0;
+  const f = fixture(true, "main", undefined, {
+    failUserLookup: true,
+    memberLookup: async groupId => {
+      expect(groupId).toBe("chat");
+      memberFetches++;
+      return [
+        { kind: "user", externalId: "ou_chen", displayName: "陈现辉", providerIds: { open_id: "ou_chen" } },
+        { kind: "user", externalId: "ou_qu", displayName: "曲奕", providerIds: { open_id: "ou_qu" } },
+      ];
+    },
+  });
+
+  // Search by name syncs the matching human member from the current group.
+  const searchRes = await f.app.request("/api/runner/users?q=%E9%99%88%E7%8E%B0%E8%BE%89");
+  expect(searchRes.status).toBe(200);
+  const searchPage = await searchRes.json() as { total: number; users: { displayName: string; identities: { providerIds: { open_id: string } }[] }[] };
+  expect(searchPage.total).toBe(1);
+  expect(searchPage.users[0]).toMatchObject({ displayName: "陈现辉", identities: [{ providerIds: { open_id: "ou_chen" } }] });
+
+  // Lookup by open_id falls back to group members when Feishu contact API fails (e.g. 41050).
+  const lookupRes = await f.app.request("/api/runner/users/lookup?channelId=test&idType=open_id&id=ou_qu");
+  expect(lookupRes.status).toBe(200);
+  expect(await lookupRes.json()).toMatchObject({ user: { displayName: "曲奕", identities: [{ providerIds: { open_id: "ou_qu" } }] } });
+
+  // Missing member still returns 502 provider_lookup_failed.
+  const missingRes = await f.app.request("/api/runner/users/lookup?channelId=test&idType=open_id&id=ou_nobody");
+  expect(missingRes.status).toBe(502);
+  expect(memberFetches).toBe(3);
+});
+
+test("message API rejects raw Feishu <at> tags in prose while allowing them in code spans", async () => {
+  const f = fixture();
+  const rawUserId = await f.send('<at user_id="ou_123">陈现辉</at> 请看 MR', "raw-at-1");
+  expect(rawUserId.status).toBe(400);
+  expect(await rawUserId.json()).toMatchObject({ error: "invalid_raw_mention_tag" });
+
+  const rawCardId = await f.send("麻烦 <at id=ou_456></at> 确认一下", "raw-at-2");
+  expect(rawCardId.status).toBe(400);
+  expect(await rawCardId.json()).toMatchObject({ error: "invalid_raw_mention_tag" });
+
+  const inlineCode = await f.send('不要写 `<at user_id="ou_123">陈现辉</at>`，直接写名字即可', "raw-at-code");
+  expect(inlineCode.status).toBe(202);
+  await sessionCommandsFor(connection.db, () => undefined).waitForIdle();
+  expect(f.sends()).toBe(1);
 });
 
 test("native bot mentions use the current channel and allow explicit bot handoffs", async () => {

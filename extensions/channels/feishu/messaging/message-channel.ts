@@ -793,6 +793,43 @@ export class FeishuMessageChannel
         : []);
   }
 
+  async listGroupMembers(chatId: string): Promise<ChannelIdentity[]> {
+    const members: ChannelIdentity[] = [];
+    let pageToken: string | undefined;
+    for (let page = 0; page < 5; page += 1) {
+      const response = await this._client.im.chatMembers.get({
+        path: { chat_id: chatId },
+        params: {
+          member_id_type: "open_id",
+          page_size: 100,
+          ...(pageToken ? { page_token: pageToken } : {}),
+        },
+      });
+      if (response.code !== 0) {
+        throw new Error(`Feishu group member lookup failed (${response.code ?? "unknown"})`);
+      }
+      for (const item of response.data?.items ?? []) {
+        const memberId = item.member_id;
+        if (typeof memberId !== "string" || !/^ou_[\w-]+$/.test(memberId)) continue;
+        const name = typeof item.name === "string" ? item.name.trim() : "";
+        members.push(
+          scopeFeishuIdentity(
+            {
+              externalId: memberId,
+              kind: "user",
+              ...(name ? { displayName: name } : {}),
+              providerIds: { open_id: memberId },
+            },
+            this._identityScope,
+          ),
+        );
+      }
+      if (!response.data?.has_more || !response.data.page_token) break;
+      pageToken = response.data.page_token;
+    }
+    return members;
+  }
+
   async isBotInGroup(chatId: string): Promise<boolean> {
     const response = await this._client.im.chatMembers.isInChat({ path: { chat_id: chatId } });
     return response.code === 0 && response.data?.is_in_chat === true;

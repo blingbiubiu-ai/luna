@@ -81,6 +81,13 @@ const bodySchema = z
     "Choose target or to",
   );
 
+function containsRawFeishuAtTag(text: string): boolean {
+  const withoutCode = text
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/`[^`\n]*`/g, "");
+  return /<at\b[^>]*\b(?:user_id|id)\s*=/i.test(withoutCode);
+}
+
 export function createRunnerMessageRoutes(
   options: {
     db?: DrizzleDB;
@@ -206,6 +213,14 @@ export function createRunnerMessageRoutes(
           "heartbeat_via_main_required",
           "Heartbeat sessions cannot send raw messages directly to users; pass `--via-main` so the target session's Main handles delivery in context.",
           403,
+        );
+      }
+
+      if (!parsed.data.viaMain && containsRawFeishuAtTag(text)) {
+        throw new GatewayError(
+          "invalid_raw_mention_tag",
+          "Do not write raw <at ...> tags in message text (Feishu renders them as literal text). Use structured `mention` blocks with a Luna user ID from `luna users search`/`lookup`; if the person cannot be resolved in Luna's directory, refer to them by plain name without @.",
+          400,
         );
       }
 
