@@ -464,7 +464,7 @@ export function PlatformHostedPage() {
                     <p className="mt-1 text-xs text-muted-foreground">
                       {approvalSearch.trim()
                         ? "请尝试更换搜索关键词。"
-                        : "用户在分身「运行位置」中选择平台托管规格并提交申请后，会显示在这里等待管理员审批。"}
+                        : "用户在分身「设置容器」中选择平台托管规格并提交申请后，会显示在这里等待管理员审批。"}
                     </p>
                   </div>
                   {!approvalSearch.trim() && (
@@ -1232,7 +1232,7 @@ function SpecFormDialog({
           <DialogDescription>
             {mode === "edit"
               ? "修改该规格的资源配额与数量上限。已有放置保留各自快照，仅对新申请或调整生效。"
-              : "创建后用户可在分身「运行位置」中选择该规格。"}
+              : "创建后用户可在分身「设置容器」中选择该规格。"}
           </DialogDescription>
         </DialogHeader>
         <form className="space-y-4" onSubmit={submit} aria-label={mode === "edit" ? "编辑规格" : "新建规格"}>

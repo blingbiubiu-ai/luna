@@ -149,7 +149,7 @@ export function ShadowCard({ id, avatarUrl, name, isBody, subtitle, statusTag, b
               onClick={onConfigureEnvironment}
             >
               <SlidersHorizontal className="size-3.5" />
-              运行位置
+              设置容器
             </Button>
           )}
           {menu}
