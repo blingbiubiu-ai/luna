@@ -71,6 +71,23 @@ function hashToken(rawToken: string): string {
   return createHash("sha256").update(rawToken).digest("hex");
 }
 
+/** Why an Agent cannot subscribe to a lineage; each is also the 409 error code returned on accept. */
+export type LineageAttachBlocker =
+  | "agent_already_in_lineage"
+  | "agent_pending_in_lineage"
+  | "agent_subscribed_other_lineage"
+  | "agent_is_lineage_source"
+  | "lineage_cycle_detected"
+  | "lineage_depth_exceeded";
+
+/** Distinguishes unknown, revoked, expired and used-up invites. */
+function assertInviteUsable(invite: LineageInviteRecord | undefined, now: number): asserts invite is LineageInviteRecord {
+  if (!invite) throw new AgentError("invite_invalid", 404);
+  if (invite.status !== "active") throw new AgentError("invite_revoked", 409);
+  if (invite.expiresAt !== null && invite.expiresAt <= now) throw new AgentError("invite_expired", 409);
+  if (invite.maxUses !== null && invite.usedCount >= invite.maxUses) throw new AgentError("invite_exhausted", 409);
+}
+
 function validateMemoryFields(input: {type: LineageMemoryType; title: string; description: string; body: string}) {
   if (!LINEAGE_MEMORY_TYPES.includes(input.type)) throw new AgentError("invalid_lineage_memory_type", 400);
   const title = input.title.trim();
@@ -328,18 +345,19 @@ export class LineageMemoryStore {
     });
   }
 
-  private resolveUsableInvite(rawToken: string, now = Date.now()): {invite: LineageInviteRecord; lineage: LineageRecord} {
-    const invite = this.db.select().from(lineageInvites).where(eq(lineageInvites.tokenHash, hashToken(rawToken))).get();
-    if (!invite || invite.status !== "active") throw new AgentError("invite_invalid", 404);
-    if (invite.expiresAt !== null && invite.expiresAt <= now) throw new AgentError("invite_expired", 409);
-    if (invite.maxUses !== null && invite.usedCount >= invite.maxUses) throw new AgentError("invite_exhausted", 409);
-    const lineage = this.getById(invite.lineageId);
+  private resolveUsableInvite(rawToken: string, now = Date.now(), db: DrizzleDB = this.db): {invite: LineageInviteRecord; lineage: LineageRecord} {
+    const invite = db.select().from(lineageInvites).where(eq(lineageInvites.tokenHash, hashToken(rawToken))).get();
+    assertInviteUsable(invite, now);
+    const lineage = db.select().from(agentLineages).where(eq(agentLineages.id, invite.lineageId)).get() as LineageRecord | undefined;
     if (!lineage || lineage.status !== "active") throw new AgentError("lineage_not_active", 409);
     return {invite, lineage};
   }
 
-  /** Safe public preview for an invite link. Never exposes any actual memory content. */
-  previewInvite(rawToken: string) {
+  /**
+   * Safe preview for an invite link. Never exposes any actual memory content.
+   * With an account, it also reports which of that account's Agents can attach.
+   */
+  previewInvite(rawToken: string, accountId?: string) {
     const {invite, lineage} = this.resolveUsableInvite(rawToken);
     const sourceAgent = this.db.select({id: lunaAgents.id, name: lunaAgents.name}).from(lunaAgents).where(eq(lunaAgents.id, lineage.sourceAgentId)).get();
     const memoryCount = this.db.select({n: sql<number>`count(*)`}).from(lineageMemories)
@@ -361,78 +379,97 @@ export class LineageMemoryStore {
         memberCount,
         template: lineage.template,
       },
+      ...(accountId === undefined ? {} : {agents: this.agentEligibility(accountId, lineage)}),
     };
   }
 
-  /** Validates that subscribing `agentId` to `lineage` does not create a cycle or exceed max depth. */
-  private assertNoCycle(tx: DrizzleDB, agentId: string, lineage: LineageRecord): void {
-    if (lineage.sourceAgentId === agentId) throw new AgentError("lineage_cycle_detected", 409);
+  /** Each active Agent the account owns, with the reason it cannot attach to `lineage` (null when it can). */
+  private agentEligibility(accountId: string, lineage: LineageRecord): {agentId: string; name: string; blocker: LineageAttachBlocker | null}[] {
+    const owned = this.db.select({id: lunaAgents.id, name: lunaAgents.name}).from(lunaAgents)
+      .where(and(eq(lunaAgents.ownerAccountId, accountId), eq(lunaAgents.status, "active")))
+      .orderBy(desc(lunaAgents.createdAt)).all();
+    return owned.map(agent => ({agentId: agent.id, name: agent.name, blocker: this.attachBlocker(this.db, agent.id, lineage)}));
+  }
+
+  /**
+   * Why `agentId` cannot subscribe to `lineage`, or null when it can:
+   * an existing subscription (one per Agent), being the lineage's source, a cycle, or excessive depth.
+   */
+  private attachBlocker(tx: DrizzleDB, agentId: string, lineage: LineageRecord): LineageAttachBlocker | null {
+    const existing = tx.select({lineageId: lineageSubscriptions.lineageId, status: lineageSubscriptions.status})
+      .from(lineageSubscriptions)
+      .where(and(eq(lineageSubscriptions.agentId, agentId), inArray(lineageSubscriptions.status, ["active", "pending_approval"])))
+      .get();
+    if (existing) {
+      if (existing.lineageId !== lineage.id) return "agent_subscribed_other_lineage";
+      return existing.status === "pending_approval" ? "agent_pending_in_lineage" : "agent_already_in_lineage";
+    }
+    if (lineage.sourceAgentId === agentId) return "agent_is_lineage_source";
     let cursorAgentId: string | null = lineage.sourceAgentId;
     const visited = new Set<string>([agentId]);
     for (let depth = 0; depth < MAX_LINEAGE_DEPTH && cursorAgentId; depth++) {
-      if (visited.has(cursorAgentId)) throw new AgentError("lineage_cycle_detected", 409);
+      if (visited.has(cursorAgentId)) return "lineage_cycle_detected";
       visited.add(cursorAgentId);
       const sub = tx.select({lineageId: lineageSubscriptions.lineageId})
         .from(lineageSubscriptions)
         .where(and(eq(lineageSubscriptions.agentId, cursorAgentId), inArray(lineageSubscriptions.status, ["active", "pending_approval"])))
         .get();
-      if (!sub) return;
+      if (!sub) return null;
       const parentLineage = tx.select({sourceAgentId: agentLineages.sourceAgentId})
         .from(agentLineages).where(eq(agentLineages.id, sub.lineageId)).get();
       cursorAgentId = parentLineage?.sourceAgentId ?? null;
     }
-    if (cursorAgentId) throw new AgentError("lineage_depth_exceeded", 409);
+    return cursorAgentId ? "lineage_depth_exceeded" : null;
   }
 
+  /**
+   * Subscribes an Agent through an invite. Agent creation, persona seeding, invite
+   * accounting and the subscription commit or roll back together, so a rejected
+   * accept never leaves a stray new Agent behind.
+   */
   acceptInvite(
     accountId: string,
     rawToken: string,
     input: {mode: "create_agent"; agentName: string; idempotencyKey?: string | undefined} | {mode: "attach_agent"; agentId: string},
   ): {agentId: string; subscription: LineageSubscriptionRecord; lineage: LineageRecord} {
     const now = Date.now();
-    const {invite, lineage} = this.resolveUsableInvite(rawToken, now);
-    const agentStore = new AgentStore(this.db);
+    return this.db.transaction(rawTx => {
+      const tx = rawTx as unknown as DrizzleDB;
+      const {invite, lineage} = this.resolveUsableInvite(rawToken, now, tx);
+      const agentStore = new AgentStore(tx);
 
-    let targetAgentId: string;
-    if (input.mode === "create_agent") {
-      const created = agentStore.create(accountId, {name: input.agentName}, input.idempotencyKey || `lineage-invite-${invite.id}-${randomUUID()}`);
-      targetAgentId = created.id;
-      // Seed persona templates into the new Agent's default Shadow if provided.
-      const personas = lineage.template.personaTemplates ?? [];
-      if (personas.length > 0 && created.defaultShadowId) {
-        const memoryStore = new AgentMemoryStore(this.db);
-        const ownerUserId = agentStore.ownerUserId(created.id);
-        for (const p of personas.slice(0, 5)) {
-          if (!p.title?.trim() || !p.description?.trim() || !p.body?.trim()) continue;
-          try {
-            memoryStore.add(
-              {agentId: created.id, kind: "owner", trusted: true, owner: true, userId: ownerUserId, shadowId: created.defaultShadowId},
-              {type: "persona", title: p.title, description: p.description, body: p.body, visibility: "shadow"},
-            );
-          } catch {
-            // Skip invalid template entries without aborting agent creation.
+      let targetAgentId: string;
+      if (input.mode === "create_agent") {
+        const created = agentStore.create(accountId, {name: input.agentName}, input.idempotencyKey || `lineage-invite-${invite.id}-${randomUUID()}`);
+        targetAgentId = created.id;
+        // Seed persona templates into the new Agent's default Shadow if provided.
+        const personas = lineage.template.personaTemplates ?? [];
+        if (personas.length > 0 && created.defaultShadowId) {
+          const memoryStore = new AgentMemoryStore(tx);
+          const ownerUserId = agentStore.ownerUserId(created.id);
+          for (const p of personas.slice(0, 5)) {
+            if (!p.title?.trim() || !p.description?.trim() || !p.body?.trim()) continue;
+            try {
+              memoryStore.add(
+                {agentId: created.id, kind: "owner", trusted: true, owner: true, userId: ownerUserId, shadowId: created.defaultShadowId},
+                {type: "persona", title: p.title, description: p.description, body: p.body, visibility: "shadow"},
+              );
+            } catch {
+              // Skip invalid template entries without aborting agent creation.
+            }
           }
         }
+      } else {
+        agentStore.requireOwner(accountId, input.agentId);
+        targetAgentId = input.agentId;
       }
-    } else {
-      agentStore.requireOwner(accountId, input.agentId);
-      targetAgentId = input.agentId;
-    }
 
-    return this.db.transaction(tx => {
-      const existing = tx.select().from(lineageSubscriptions)
-        .where(and(eq(lineageSubscriptions.agentId, targetAgentId), inArray(lineageSubscriptions.status, ["active", "pending_approval"])))
-        .get();
-      if (existing) throw new AgentError("agent_already_subscribed", 409);
-      this.assertNoCycle(tx as unknown as DrizzleDB, targetAgentId, lineage);
+      const blocker = this.attachBlocker(tx, targetAgentId, lineage);
+      if (blocker) throw new AgentError(blocker, 409);
 
-      // Re-check invite quota inside transaction.
-      const currentInvite = tx.select().from(lineageInvites).where(eq(lineageInvites.id, invite.id)).get();
-      if (!currentInvite || currentInvite.status !== "active") throw new AgentError("invite_invalid", 404);
-      if (currentInvite.maxUses !== null && currentInvite.usedCount >= currentInvite.maxUses) throw new AgentError("invite_exhausted", 409);
-      tx.update(lineageInvites).set({usedCount: currentInvite.usedCount + 1}).where(eq(lineageInvites.id, invite.id)).run();
+      tx.update(lineageInvites).set({usedCount: invite.usedCount + 1}).where(eq(lineageInvites.id, invite.id)).run();
 
-      const status: LineageSubscriptionStatus = currentInvite.requireApproval ? "pending_approval" : "active";
+      const status: LineageSubscriptionStatus = invite.requireApproval ? "pending_approval" : "active";
       const sub: LineageSubscriptionRecord = {
         id: `lsub_${randomUUID()}`,
         agentId: targetAgentId,

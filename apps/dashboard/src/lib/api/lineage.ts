@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiFetch } from "./client";
+import { ApiFetchError, apiFetch } from "./client";
 
 export type LineageMemoryType = "procedure" | "feedback" | "reference" | "project";
 export type LineageContributionStatus =
@@ -151,6 +151,14 @@ export interface DashboardSubscriptionResponse {
   }>;
 }
 
+export type DashboardLineageAttachBlocker =
+  | "agent_already_in_lineage"
+  | "agent_pending_in_lineage"
+  | "agent_subscribed_other_lineage"
+  | "agent_is_lineage_source"
+  | "lineage_cycle_detected"
+  | "lineage_depth_exceeded";
+
 export interface DashboardInvitePreview {
   inviteId: string;
   label: string;
@@ -166,7 +174,40 @@ export interface DashboardInvitePreview {
     memberCount: number;
     template: DashboardLineageTemplate;
   };
+  /** The viewer's own Agents and why each cannot attach (null when it can). */
+  agents?: { agentId: string; name: string; blocker: DashboardLineageAttachBlocker | null }[];
 }
+
+const LINEAGE_INVITE_ERROR_MESSAGES: Record<string, string> = {
+  agent_already_in_lineage: "该 Agent 已订阅这个共享记忆，无需重复订阅。",
+  agent_pending_in_lineage: "该 Agent 已申请加入这个共享记忆，正在等待维护方审批。",
+  agent_subscribed_other_lineage: "该 Agent 已订阅了其他共享记忆，一个 Agent 只能订阅一个；请先在其记忆页退出原共享，或换一个 Agent。",
+  agent_is_lineage_source: "该 Agent 是这个共享记忆的来源 Agent，不能订阅自己的共享。",
+  lineage_cycle_detected: "订阅后会形成循环的共享链路（该 Agent 处于来源 Agent 的上游），请换一个 Agent。",
+  lineage_depth_exceeded: "共享链路层级过深，无法继续订阅，请换一个 Agent。",
+  invite_invalid: "邀请链接不存在，请确认链接是否完整。",
+  invite_revoked: "邀请链接已被维护方撤销，请联系对方重新生成。",
+  invite_expired: "邀请链接已过期，请联系维护方重新生成。",
+  invite_exhausted: "邀请链接的使用次数已达上限，请联系维护方重新生成。",
+  lineage_not_active: "该共享记忆已停用，暂时无法订阅。",
+};
+
+/** Human-readable reason for a lineage invite preview/accept failure, keyed by API error code. */
+export function lineageInviteErrorMessage(error: unknown, fallback = "订阅共享失败，请稍后重试。"): string {
+  const code = error instanceof ApiFetchError ? error.code : undefined;
+  if (code && LINEAGE_INVITE_ERROR_MESSAGES[code]) return LINEAGE_INVITE_ERROR_MESSAGES[code];
+  return code ? `${fallback}（${code}）` : fallback;
+}
+
+/** Short label for why an Agent is not selectable on the invite page. */
+export const LINEAGE_ATTACH_BLOCKER_LABELS: Record<DashboardLineageAttachBlocker, string> = {
+  agent_already_in_lineage: "已订阅本共享",
+  agent_pending_in_lineage: "待审批中",
+  agent_subscribed_other_lineage: "已订阅其他共享",
+  agent_is_lineage_source: "本共享的来源 Agent",
+  lineage_cycle_detected: "会形成循环链路",
+  lineage_depth_exceeded: "链路层级过深",
+};
 
 export function useAgentLineage(agentId: string) {
   const qc = useQueryClient();
@@ -404,6 +445,8 @@ export function useLineageInvitePreview(token: string) {
     queryKey: ["lineage-invite-preview", token],
     enabled: Boolean(token),
     queryFn: () => apiFetch<{ invite: DashboardInvitePreview }>(`/lineages/invites/${encodeURIComponent(token)}`),
+    // Invite state errors (revoked, expired, ...) are final; don't retry them.
+    retry: (count, error) => !(error instanceof ApiFetchError && error.status < 500) && count < 2,
   });
 }
 
@@ -418,6 +461,10 @@ export function useAcceptLineageInvite(token: string) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["agents"] });
       void qc.invalidateQueries({ queryKey: ["agent-subscription"] });
+    },
+    // Refresh per-Agent eligibility and invite state after a rejected accept.
+    onError: () => {
+      void qc.invalidateQueries({ queryKey: ["lineage-invite-preview", token] });
     },
   });
 }

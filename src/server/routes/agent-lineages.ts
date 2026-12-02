@@ -535,7 +535,10 @@ export function createLineageInvitePublicRoutes(db: DrizzleDB) {
   return new Hono()
     .onError(handleError)
     .get("/invites/:token", c => {
-      return c.json({invite: store.previewInvite(c.req.param("token"))});
+      // Agent eligibility is only computed for Dashboard sessions; other callers get the plain preview.
+      const auth = requireDashboardOnly(c);
+      const accountId = isGuardResponse(auth) ? undefined : auth.account.id;
+      return c.json({invite: store.previewInvite(c.req.param("token"), accountId)});
     })
     .post("/invites/:token/accept", async c => {
       const accountId = requireAccount(c);

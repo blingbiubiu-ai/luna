@@ -443,7 +443,16 @@ subscribe to at most one direct master Lineage (`lineage_subscriptions`).
   by cycle checks, active links, `allow_ancestor_lookup`, and a max depth of 5.
 - **Invites & onboarding:** Shareable invite links (`lineage_invites`, token
   stored hashed) allow new users to create an Agent pre-seeded with the
-  lineage's `personaTemplates` or attach an existing Agent.
+  lineage's `personaTemplates` or attach an existing Agent. Accepting is one
+  transaction: Agent creation, persona seeding, invite accounting and the
+  subscription commit or roll back together, so a rejected accept leaves no new
+  Agent. Rejections use distinct codes: invite state (`invite_invalid`,
+  `invite_revoked`, `invite_expired`, `invite_exhausted`, `lineage_not_active`)
+  and Agent blockers (`agent_already_in_lineage`, `agent_pending_in_lineage`,
+  `agent_subscribed_other_lineage`, `agent_is_lineage_source`,
+  `lineage_cycle_detected`, `lineage_depth_exceeded`). For a Dashboard session
+  the invite preview also lists the viewer's own Agents with their blocker, so
+  the invite page offers only Agents that can attach.
 - **Two-stage contributions:** Disciple Agents propose `add` or `update`
   contributions (`lineage_contributions`) during `consolidation` or manually via
   `luna memory contribute` / Dashboard. Proposals require disciple owner review

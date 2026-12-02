@@ -5,7 +5,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select-field";
 import { useDashboardAgents } from "@/lib/api";
-import { useAcceptLineageInvite, useLineageInvitePreview } from "@/lib/api/lineage";
+import {
+  LINEAGE_ATTACH_BLOCKER_LABELS,
+  lineageInviteErrorMessage,
+  useAcceptLineageInvite,
+  useLineageInvitePreview,
+} from "@/lib/api/lineage";
 import { appHistory } from "@/lib/app-history";
 
 export function LineageInvitePage({ token }: { readonly token: string }) {
@@ -24,17 +29,26 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
     return (
       <div className="mx-auto max-w-lg p-8">
         <div className="space-y-2 rounded-2xl border border-destructive/30 bg-card p-6">
-          <h1 className="text-base font-semibold">邀请链接无效或已过期</h1>
-          <p className="text-xs text-muted-foreground">请联系共享维护方重新生成有效的邀请链接。</p>
+          <h1 className="text-base font-semibold">无法使用此邀请链接</h1>
+          <p className="text-xs text-muted-foreground">
+            {lineageInviteErrorMessage(preview.error, "邀请链接无效或已过期，请联系共享维护方重新生成有效的邀请链接。")}
+          </p>
         </div>
       </div>
     );
   }
 
   const { invite } = preview.data;
-  const userAgents = agents.data?.agents ?? [];
-  const mode: "create_agent" | "attach_agent" = userMode ?? (userAgents.length > 0 ? "attach_agent" : "create_agent");
-  const resolvedAgentId = selectedAgentId || userAgents[0]?.id || "";
+  // Older servers omit per-Agent eligibility; then every listed Agent is offered.
+  const candidates = invite.agents
+    ?? (agents.data?.agents ?? []).map(a => ({ agentId: a.id, name: a.name, blocker: null }));
+  const eligibleAgents = candidates.filter(a => a.blocker === null);
+  const blockedAgents = candidates.filter(a => a.blocker !== null);
+  const canAttach = eligibleAgents.length > 0;
+  const mode: "create_agent" | "attach_agent" = canAttach ? (userMode ?? "attach_agent") : "create_agent";
+  const resolvedAgentId = eligibleAgents.some(a => a.agentId === selectedAgentId)
+    ? selectedAgentId
+    : eligibleAgents[0]?.agentId ?? "";
 
   const handleAccept = () => {
     const payload =
@@ -80,7 +94,7 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
         </div>
 
         <div className="flex gap-2">
-          {userAgents.length > 0 && (
+          {canAttach && (
             <Button
               type="button"
               size="sm"
@@ -118,13 +132,34 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
               fullWidth
               value={resolvedAgentId}
               onValueChange={setSelectedAgentId}
-              options={userAgents.map(a => ({ value: a.id, label: a.name }))}
+              options={[
+                ...eligibleAgents.map(a => ({ value: a.agentId, label: a.name, textLabel: a.name })),
+                ...blockedAgents.map(a => ({
+                  value: a.agentId,
+                  label: `${a.name}（${a.blocker ? LINEAGE_ATTACH_BLOCKER_LABELS[a.blocker] : ""}）`,
+                  textLabel: a.name,
+                  disabled: true,
+                })),
+              ]}
             />
           </div>
         )}
 
+        {!canAttach && blockedAgents.length > 0 && (
+          <div className="space-y-1 rounded-lg bg-muted/40 p-3 text-xs text-muted-foreground" data-testid="lineage-invite-blocked-agents">
+            <p>你现有的 Agent 都无法挂载这个共享，可以创建一个新 Agent 来订阅：</p>
+            <ul className="list-disc pl-4">
+              {blockedAgents.map(a => (
+                <li key={a.agentId}>
+                  {a.name}：{a.blocker ? LINEAGE_ATTACH_BLOCKER_LABELS[a.blocker] : ""}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {accept.isError && (
-          <p className="text-xs text-destructive">{accept.error instanceof Error ? accept.error.message : "订阅共享失败"}</p>
+          <p className="text-xs text-destructive">{lineageInviteErrorMessage(accept.error)}</p>
         )}
 
         <Button

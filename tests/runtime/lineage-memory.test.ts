@@ -474,3 +474,71 @@ test("createContribution routes to ownLineage (pending_lineage) and disambiguate
   expect(updUp.lineageId).toBe(masterLin.id);
   expect(updUp.status).toBe("pending_owner");
 });
+
+test("invite accept reports precise blockers and preview marks ineligible Agents", () => {
+  const master = agents.create("acc_master", {name: "PreciseMaster"}, "k-precise-m");
+  const lin = lineages.upsertForAgent("acc_master", master.id, {name: "细分错误传承"});
+  const {token} = lineages.createInvite("acc_master", master.id);
+  const approvalInvite = lineages.createInvite("acc_master", master.id, {requireApproval: true});
+
+  // The source Agent itself cannot subscribe to its own lineage.
+  expect(() => lineages.acceptInvite("acc_master", token, {mode: "attach_agent", agentId: master.id}))
+    .toThrow(/agent_is_lineage_source/);
+
+  const active = agents.create("acc_disciple_b", {name: "ActiveSub"}, "k-precise-a");
+  const pending = agents.create("acc_disciple_b", {name: "PendingSub"}, "k-precise-p");
+  const other = agents.create("acc_disciple_b", {name: "OtherSub"}, "k-precise-o");
+  const free = agents.create("acc_disciple_b", {name: "FreeAgent"}, "k-precise-f");
+  lineages.acceptInvite("acc_disciple_b", token, {mode: "attach_agent", agentId: active.id});
+  lineages.acceptInvite("acc_disciple_b", approvalInvite.token, {mode: "attach_agent", agentId: pending.id});
+  const otherMaster = agents.create("acc_disciple_c", {name: "OtherMaster"}, "k-precise-om");
+  lineages.upsertForAgent("acc_disciple_c", otherMaster.id, {name: "另一个传承"});
+  const otherInvite = lineages.createInvite("acc_disciple_c", otherMaster.id);
+  lineages.acceptInvite("acc_disciple_b", otherInvite.token, {mode: "attach_agent", agentId: other.id});
+
+  expect(() => lineages.acceptInvite("acc_disciple_b", token, {mode: "attach_agent", agentId: active.id}))
+    .toThrow(/agent_already_in_lineage/);
+  expect(() => lineages.acceptInvite("acc_disciple_b", token, {mode: "attach_agent", agentId: pending.id}))
+    .toThrow(/agent_pending_in_lineage/);
+  expect(() => lineages.acceptInvite("acc_disciple_b", token, {mode: "attach_agent", agentId: other.id}))
+    .toThrow(/agent_subscribed_other_lineage/);
+
+  const preview = lineages.previewInvite(token, "acc_disciple_b");
+  const blockers = Object.fromEntries((preview.agents ?? []).map(a => [a.name, a.blocker]));
+  expect(blockers).toEqual({
+    ActiveSub: "agent_already_in_lineage",
+    PendingSub: "agent_pending_in_lineage",
+    OtherSub: "agent_subscribed_other_lineage",
+    FreeAgent: null,
+  });
+  expect(lineages.previewInvite(token).agents).toBeUndefined();
+  expect(lineages.previewInvite(token, "acc_master").agents?.find(a => a.agentId === master.id)?.blocker)
+    .toBe("agent_is_lineage_source");
+  expect(lin.id).toBe(preview.lineage.id);
+});
+
+test("revoked, expired and exhausted invites use distinct codes, and a rejected create leaves no Agent", () => {
+  const master = agents.create("acc_master", {name: "InviteStateMaster"}, "k-state-m");
+  lineages.upsertForAgent("acc_master", master.id, {name: "邀请状态传承"});
+  const revoked = lineages.createInvite("acc_master", master.id);
+  lineages.revokeInvite("acc_master", master.id, revoked.invite.id);
+  expect(() => lineages.previewInvite(revoked.token)).toThrow(/invite_revoked/);
+  expect(() => lineages.previewInvite("linv_missing")).toThrow(/invite_invalid/);
+
+  const expired = lineages.createInvite("acc_master", master.id, {expiresAt: Date.now() - 1000});
+  expect(() => lineages.previewInvite(expired.token)).toThrow(/invite_expired/);
+
+  const single = lineages.createInvite("acc_master", master.id, {maxUses: 1});
+  lineages.acceptInvite("acc_disciple_b", single.token, {mode: "create_agent", agentName: "FirstUse"});
+  const before = agents.list("acc_disciple_c").length;
+  expect(() => lineages.acceptInvite("acc_disciple_c", single.token, {mode: "create_agent", agentName: "SecondUse"}))
+    .toThrow(/invite_exhausted/);
+  expect(agents.list("acc_disciple_c").length).toBe(before);
+
+  // A blocker discovered after creation rolls the new Agent back too.
+  const open = lineages.createInvite("acc_master", master.id);
+  const created = lineages.acceptInvite("acc_disciple_c", open.token, {mode: "create_agent", agentName: "Keeper", idempotencyKey: "k-retry"});
+  expect(() => lineages.acceptInvite("acc_disciple_c", open.token, {mode: "create_agent", agentName: "Keeper", idempotencyKey: "k-retry"}))
+    .toThrow(/agent_already_in_lineage/);
+  expect(agents.list("acc_disciple_c").map(a => a.id)).toEqual([created.agentId]);
+});
