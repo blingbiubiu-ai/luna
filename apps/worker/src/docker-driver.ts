@@ -1,5 +1,5 @@
 import {CONTAINER_HOME,WorkerShadowLayouts,containerPath} from "./shadow-layout";
-import { HostedDisk } from "./hosted-disk";
+import { DiskQuota } from "./disk-quota";
 import {WorkerShadowMounts,type ShadowMountPlan} from "./shadow-mounts";
 import type {ResourceScope} from "@luna/host-runtime/scoped-runner-resources";
 import { execFile } from "node:child_process";
@@ -32,11 +32,11 @@ export class DockerEnvironmentDriver {
    * or tests) containers run the copies baked into the image.
    */
   private readonly runtime: RunnerRuntime | undefined;
-  /** Hard disk limits and readiness of a Worker running hosted containers (`hosted: true`). */
-  readonly hosted: HostedDisk | undefined;
+  /** Container isolation (network ICC, seccomp) and on-demand disk-limit enforcement. */
+  readonly isolation: DiskQuota;
   constructor(private readonly db: SqlDatabase, readonly config: WorkerConfig, runtime?: RunnerRuntime) {
     this.runtime = runtime;
-    this.hosted = config.hosted ? new HostedDisk(db, args => this.docker(args), config) : undefined;
+    this.isolation = new DiskQuota(db, args => this.docker(args), config);
     this.contexts = new WorkerContextStore(db);
     mkdirSync(config.dataRoot,{recursive:true});
     this.layouts = new WorkerShadowLayouts(db,config.dataRoot);
@@ -80,12 +80,11 @@ export class DockerEnvironmentDriver {
       else if (this.config.imageRef.includes("luna-runner")) this.config.imageVariant = "general";
     }
     this.imageRepoDigest = extractImageRepoDigestFromInspect(inspected);
-    try { await this.docker(["network", "inspect", this.config.network]); }
-    catch { await this.docker(this.hosted ? HostedDisk.networkCreateArgs(this.config.network) : ["network", "create", this.config.network]); }
-    // A hosted Worker that cannot enforce a guarantee still runs; its heartbeat tells the platform why.
-    if (this.hosted) {
-      const readiness = await this.hosted.check();
-      if (readiness.reasons.length) console.error(JSON.stringify({ level: "warn", msg: "Hosted container limits not fully enforced", reasons: readiness.reasons }));
+    await this.isolation.ensureNetwork();
+    // Every Worker probes and reports isolation readiness; unmet guarantees do not block startup.
+    const readiness = await this.isolation.check();
+    if (!readiness.networkIsolation) {
+      console.error(JSON.stringify({ level: "warn", msg: "Container network isolation not active", reasons: readiness.reasons }));
     }
     await this.applyHostResourceGuardrails();
   }
@@ -154,8 +153,9 @@ export class DockerEnvironmentDriver {
       "--user", "0:0", "--oom-score-adj", "500", "--cap-drop", "ALL", ...["CHOWN", "DAC_OVERRIDE", "KILL", "SETUID", "SETGID", "SETPCAP"].flatMap((cap) => ["--cap-add", cap]),
       ...(this.rootAllowed(environment) ? [] : ["--security-opt", "no-new-privileges"]), "--tmpfs", "/tmp:rw,exec,nosuid,nodev,mode=1777", "--network", this.config.network,
       "--add-host", "host.docker.internal:host-gateway", "--publish", `${this.config.publishHost}:${deployment.port}:8080`,
-      // The system-disk size is a launch option: a different size replaces the container once idle.
-      ...(this.hosted ? [...this.hosted.seccompArgs(), ...this.hosted.systemDiskArgs(environment.spec.resources.systemDiskGib)] : []),
+      // Every container uses the seccomp profile; system-disk size is a launch option when supported.
+      ...this.isolation.seccompArgs(),
+      ...this.isolation.systemDiskArgs(environment.spec.resources.systemDiskGib),
       "--mount", `type=volume,src=${volume},dst=/data`, "--mount", `type=bind,src=${configFile},dst=/run/luna/executor.json,readonly`,
     ];
     for (const { source, destination, readonly } of mounts.sort((a, b) => a.destination.localeCompare(b.destination))) {
@@ -201,19 +201,35 @@ export class DockerEnvironmentDriver {
     writePrivateJson(configFile, executorConfig);
     await this.docker(["volume", "create", "--label", `luna.worker=${this.config.workerId}`, volume]);
     await this.applyDataDisk(environment, environment.spec.resources);
-    args.push(...await this.limitArgs(environment.spec.resources), "--label", `luna.configuration=${configuration}`, ...command);
+    args.push(
+      ...await this.limitArgs(environment.spec.resources),
+      ...await this.resourceEnvArgs(environment.spec.resources),
+      "--label", `luna.configuration=${configuration}`,
+      ...command,
+    );
     const id = (await this.docker(args)).trim();
     this.startedExecutor(environment);
     return id;
   }
-  /** The hosted data-disk limit is on the HOME directory, so it applies at once, with or without a container. */
+  /** The data-disk limit is on the HOME directory, so it applies at once, with or without a container. */
   async applyDataDisk(environment: EnvironmentRecord, resources: EnvironmentRecord["spec"]["resources"]): Promise<void> {
-    if (this.hosted && resources.dataDiskGib) await this.hosted.apply(environment.spec.scope, this.layouts.ensure(environment.spec.scope).homeSource, resources.dataDiskGib);
+    if (!resources.dataDiskGib) return;
+    if (!this.isolation.readiness.dataDiskQuota) {
+      console.error(JSON.stringify({
+        level: "warn",
+        msg: "Skipping data disk quota: host does not support XFS project quotas",
+        shadowId: environment.spec.scope.shadowId,
+        dataDiskGib: resources.dataDiskGib,
+        reasons: this.isolation.readiness.reasons,
+      }));
+      return;
+    }
+    await this.isolation.apply(environment.spec.scope, this.layouts.ensure(environment.spec.scope).homeSource, resources.dataDiskGib);
   }
-  /** Bytes used on a hosted Shadow HOME, when measured. */
+  /** Bytes used on a Shadow HOME under project quota, when measured. */
   async dataDiskUsage(environment: EnvironmentRecord): Promise<number | undefined> {
-    if (!this.hosted || !environment.spec.resources.dataDiskGib) return undefined;
-    return this.hosted.usage(environment.spec.scope, this.layouts.ensure(environment.spec.scope).homeSource).catch(() => undefined);
+    if (!environment.spec.resources.dataDiskGib || !this.isolation.readiness.dataDiskQuota) return undefined;
+    return this.isolation.usage(environment.spec.scope, this.layouts.ensure(environment.spec.scope).homeSource).catch(() => undefined);
   }
   /** Apply changed limits in place; a missing container takes them at creation. */
   async updateLimits(environment: EnvironmentRecord, resources: EnvironmentRecord["spec"]["resources"]): Promise<void> {
@@ -231,6 +247,12 @@ export class DockerEnvironmentDriver {
     const effectiveMem = effectiveMemoryBytes(memoryBytes(resources.memory), hostMem);
     const effectiveCpu = effectiveContainerCpus(resources.cpus, hostCpus);
     return ["--memory", String(effectiveMem), "--cpus", String(effectiveCpu), "--pids-limit", String(resources.pidsLimit)];
+  }
+  private async resourceEnvArgs(resources: EnvironmentRecord["spec"]["resources"]): Promise<string[]> {
+    const [hostCpus, hostMem] = await Promise.all([this.dockerHostCpus(), this.dockerHostMemoryBytes()]);
+    const effectiveMem = effectiveMemoryBytes(memoryBytes(resources.memory), hostMem);
+    const effectiveCpu = effectiveContainerCpus(resources.cpus, hostCpus);
+    return Object.entries(containerResourceEnv(effectiveCpu, effectiveMem)).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
   }
   /** Record which runtime version the container's Executor started from. */
   private startedExecutor(environment: EnvironmentRecord): void {
@@ -298,8 +320,8 @@ export class DockerEnvironmentDriver {
    * container root created can be unremovable for the Worker user; a root helper removes them.
    */
   async purgeShadowFiles(scope: ResourceScope): Promise<void> {
-    // Lift a hosted quota before the tree goes, so the project ID is free and no limit lingers.
-    if (this.hosted) await this.hosted.remove(scope, this.layouts.ensure(scope).homeSource);
+    // Lift any project quota before the tree goes, so the project ID is free and no limit lingers.
+    await this.isolation.remove(scope, this.layouts.ensure(scope).homeSource);
     for (const directory of this.layouts.remove(scope)) {
       try { rmSync(directory, { recursive: true, force: true }); continue; }
       catch (error) { if (!["EACCES", "EPERM", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error; }
@@ -392,6 +414,23 @@ export function effectiveMemoryBytes(requestedBytes: number, hostMemBytes: numbe
   const reserve = Math.min(4 * GIB, Math.max(GIB, Math.round(hostMemBytes * 0.25)));
   const maxContainer = Math.max(MIN_CONTAINER_MEMORY_BYTES, hostMemBytes - reserve);
   return Math.min(requestedBytes, maxContainer);
+}
+
+/**
+ * Environment variables informing processes inside the container of its effective CPU and memory
+ * limits. `UV_THREADPOOL_SIZE` uses `clamp(floor(cpus) * 2, 4, 16)` (libuv's default is 4).
+ */
+export function containerResourceEnv(effectiveCpu: number, effectiveMemBytes: number): Record<string, string> {
+  const threads = Math.max(1, Math.floor(effectiveCpu));
+  const uvThreads = Math.max(4, Math.min(16, threads * 2));
+  return {
+    LUNA_CPUS: String(effectiveCpu),
+    LUNA_MEMORY_BYTES: String(effectiveMemBytes),
+    OMP_NUM_THREADS: String(threads),
+    MAKEFLAGS: `-j${threads}`,
+    UV_THREADPOOL_SIZE: String(uvThreads),
+    GOMAXPROCS: String(threads),
+  };
 }
 
 /**

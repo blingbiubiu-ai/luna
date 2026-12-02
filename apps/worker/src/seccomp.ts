@@ -31,7 +31,7 @@ export function ioctlAllowRules(denied = FS_IOC_FSSETXATTR): SeccompRule[] {
 }
 
 /** Docker's default profile with unconditional ioctl replaced by `ioctlAllowRules`, as JSON. */
-export function hostedSeccompProfile(base: { syscalls: SeccompRule[] } & Record<string, unknown> = dockerDefault as never): string {
+export function seccompProfile(base: { syscalls: SeccompRule[] } & Record<string, unknown> = dockerDefault as never): string {
   const syscalls = base.syscalls.map(rule => rule.action === "SCMP_ACT_ALLOW" && !rule.args?.length && rule.names.includes("ioctl")
     ? { ...rule, names: rule.names.filter(name => name !== "ioctl") } : rule);
   // 64-bit masks exceed JSON numbers in JavaScript; write them as exact integer literals.
@@ -40,5 +40,5 @@ export function hostedSeccompProfile(base: { syscalls: SeccompRule[] } & Record<
 }
 
 export function profileName(profile: string): string {
-  return `hosted-seccomp-${createHash("sha256").update(profile).digest("hex").slice(0, 12)}.json`;
+  return `luna-seccomp-${createHash("sha256").update(profile).digest("hex").slice(0, 12)}.json`;
 }

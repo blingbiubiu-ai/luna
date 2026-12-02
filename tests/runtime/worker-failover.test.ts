@@ -19,7 +19,7 @@ function fixture(preparationSettled?:(id:string)=>boolean,capacity=8,boundWorker
   const root = mkdtempSync(join(tmpdir(), "luna-failover-"));
   const db = openExecutionDatabase(join(root, "runtime.sqlite"));
   const config = RuntimeConfig.parse({ runtimeId: "runtime", serviceId: "service", dataRoot: root, homeWorkerId: "old",  serviceToken: "s".repeat(43), adminToken: "a".repeat(43) });
-  const scheduler = new RuntimeScheduler(db, config, new TokenAuthority(db),allowedWorkers,preparationSettled,boundWorker);
+  const scheduler = new RuntimeScheduler(db, config, new TokenAuthority(db), { allowedWorkers, boundWorker: () => boundWorker?.(), resources: () => undefined, onBound: () => {} }, preparationSettled);
   for (const workerId of ["old", "new"]) {
     scheduler.workers.register({ workerId, reverse: true, endpoint: "http://127.0.0.1:1", controlToken: "w".repeat(43), executorHost: "127.0.0.1", executorPortStart: 41000, executorPortEnd: 41100 });
     scheduler.workers.heartbeat(workerId, { workerId, imageDigest: `sha256:${"a".repeat(64)}`, capacity, occupied: workerId==="new" ? 1 : 0, ready: true, capabilities:["shadow-scope-v2"],projects: ["project"] });
@@ -344,7 +344,7 @@ test("Worker approval is rechecked after async preparation and foreign response 
  const f=fixture();
  try{
   let allowed=["old","new"];
-  const scheduler=new RuntimeScheduler(f.db,f.config,new TokenAuthority(f.db),()=>allowed);
+  const scheduler=new RuntimeScheduler(f.db,f.config,new TokenAuthority(f.db),{allowedWorkers:()=>allowed,boundWorker:()=>undefined,resources:()=>undefined,onBound:()=>{}});
   for(const id of ["old","new"])scheduler.workers.heartbeat(id,{workerId:id,imageDigest:`sha256:${"a".repeat(64)}`,capacity:8,occupied:id==="new" ? 1 : 0,ready:true,capabilities:["shadow-scope-v2"],projects:["project"]});
   scheduler.workers.attach("old",{async call<T>():Promise<T>{allowed=["new"];return prepared as T;}});
   await expect(scheduler.preparation.prepare(input)).rejects.toMatchObject({code:"agent_worker_access_denied"});
@@ -424,7 +424,7 @@ test("preparation cleanup waits for invocation settlement and retries after Runt
   await f.scheduler.tick();expect(calls).toBe(0);
   settled=true;await f.scheduler.tick();expect(calls).toBe(1);
   expect(f.db.prepare("SELECT state,error FROM runtime_preparation_intents WHERE invocation_id='inv'").get()).toEqual({state:"active",error:"worker_disconnected"});
-  const restarted=new RuntimeScheduler(f.db,f.config,new TokenAuthority(f.db),()=>["old"],()=>true);
+  const restarted=new RuntimeScheduler(f.db,f.config,new TokenAuthority(f.db),{allowedWorkers:()=>["old"],boundWorker:()=>undefined,resources:()=>undefined,onBound:()=>{}},()=>true);
   restarted.workers.attach("old",{async call<T>(){calls++;return undefined as T;}});await restarted.tick();
   expect(calls).toBe(2);expect(f.db.prepare("SELECT state,error FROM runtime_preparation_intents WHERE invocation_id='inv'").get()).toEqual({state:"released",error:null});
   await expect(restarted.preparation.prepare(input)).rejects.toMatchObject({code:"invocation_preparation_conflict"});

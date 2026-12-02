@@ -9,8 +9,8 @@ import { DataConnection } from "@/data";
 import * as schema from "@/data/schema";
 import { setLunaHome } from "@/shared";
 import { fixtureScope } from "../helpers/platform-fixtures";
-import { AccountWorkerStore } from "@/agents/account-worker-store";
-import { createAccountWorkerRoutes } from "@/server/routes/account-workers";
+import { WorkerStore } from "@/workers";
+import { createWorkerRoutes } from "@/server/routes/workers";
 import { openExecutionDatabase, writePrivateJson } from "@luna/execution-store";
 import { TokenAuthority } from "@luna/execution-transport";
 import { RuntimeConfig } from "@/runtime/config";
@@ -208,15 +208,15 @@ test("POST /workers/:workerId/upgrade enforces account ownership and forwards up
   const runtimeDb = openExecutionDatabase(":memory:");
   try {
     fixtureScope(connection.db, "alice");
-    const store = new AccountWorkerStore(connection.db);
+    const store = new WorkerStore(connection.db);
     const config = RuntimeConfig.parse({
       runtimeId: "runtime", serviceId: "service", environmentId: "environment",
       dataRoot: home, homeWorkerId: "local",
       serviceToken: "s".repeat(43), adminToken: "a".repeat(43),
     });
     const scheduler = new RuntimeScheduler(runtimeDb, config, new TokenAuthority(runtimeDb));
-    const gateway = new WorkerGateway(runtimeDb, scheduler, undefined, (target, id) => {
-      store.add(target.accountId, id);
+    const gateway = new WorkerGateway(runtimeDb, scheduler, undefined, {
+      onBound: (target, id) => { store.bind(target, id); },
     });
 
     const app = (actor: string) => new Hono().use("*", async (c, next) => {
@@ -224,7 +224,7 @@ test("POST /workers/:workerId/upgrade enforces account ownership and forwards up
       (c as any).set("lunaRequestAuthKind", "dashboard-cookie");
       (c as any).set("lunaAuthorizationDb", connection.db);
       await next();
-    }).route("/", createAccountWorkerRoutes(connection.db, () => gateway));
+    }).route("/workers", createWorkerRoutes(connection.db, () => gateway));
 
     const issued = await app("alice").request("/workers/binding-code", { method: "POST" });
     const { code } = await issued.json() as { code: string };
@@ -237,9 +237,9 @@ test("POST /workers/:workerId/upgrade enforces account ownership and forwards up
     const offlineRes = await app("alice").request(`/workers/${workerId}/upgrade`, { method: "POST" });
     expect(offlineRes.status).toBe(503);
 
-    // Another account does not have this Worker
+    // Another account does not have access to this Worker
     const bobRes = await app("bob").request(`/workers/${workerId}/upgrade`, { method: "POST" });
-    expect(bobRes.status).toBe(404);
+    expect(bobRes.status).toBe(403);
 
     // Attach mock connected worker channel with worker-upgrade-v1 capability
     let calledPath = "";

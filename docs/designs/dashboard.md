@@ -37,7 +37,7 @@ are account-level and need no Agent. The
 former Agent addresses (`settings/agents`, `settings/workers`, `plugins`) open the account
 page for that Agent, keeping query parameters such as a model login callback.
 
-平台管理 is an administrator-only console with its own menu: 托管容器 (`/platform/hosted`, see [Hosted Containers](hosted-containers.md)), 插件管理
+平台管理 is an administrator-only console with its own menu: 托管容器 (`/platform/hosted`, backed by the unified `/api/workers`, `/api/worker-specs`, and `/api/placements` APIs; see [Workers and Placements](workers-and-placements.md)), 插件管理
 (`/platform/plugins`), 账号管理 (`/platform/accounts`) and 平台设置
 (`/platform/settings`); `/platform` opens the first. The console checks the
 administrator flag before mounting any section.
@@ -228,12 +228,12 @@ Terminal / Desktop / Root terminal buttons. Opening a console narrows the cards 
 column and shows the consoles as tabs beside it; a stopped or not-yet-created container is
 provisioned first. There is no separate Containers page; `/settings/containers` redirects here. Live AI pseudo-terminal (PTY) sessions and dormant resumable runner contexts are inspected separately in the TUI Workbench at `/agent/<agentId>/terminals`, which resolves session titles from the live channel directory (group surface name or P2P peer identity/user display name) and task titles without duplicating the Shadow shell/desktop launcher cards. The creation form accepts a Shadow name and optional Feishu bot settings. If the bot cannot be bound after the Shadow is created, the form can retry the binding on the same Shadow.
 
-Each Shadow card opens an editor with the bot settings and the Shadow’s lifecycle actions. Removing the bot ends its binding and keeps the Shadow and its history. Deleting a Shadow (or
+Each Shadow card opens an editor with bot settings, lifecycle actions, and a unified **「运行位置」** placement section backed by `/api/agents/:agentId/shadows/:shadowId/placement`: owners switch between **我的 Worker** (automatic scheduling or a specific owned Worker, optional preset spec or custom CPU/memory/disk limits, and a release confirmation with an opt-in data-purge checkbox defaulting to off) and **平台托管** (spec selection, pending/active/releasing status, disk usage, and release). Removing the bot ends its binding and keeps the Shadow and its history. Deleting a Shadow (or
 Agent) warns that its Worker data — container, HOME (login state, git/ssh, browser data,
 files), installed software, resource snapshots and `/data` volume — is removed for good
 while history stays, and requires typing the name to confirm. A saved bot configuration can be selected once its prior binding has been removed or its Shadow has been deleted.
 
-The Workers page (`/account/workers`) shows the signed-in account's Workers, which serve all of its Agents; the page says so. A pairing code binds a Worker to the account. Running bind again with another code of the same account keeps the Worker's identity. The owner can unbind a Worker, which removes it from every Agent of the account.
+The Workers page (`/account/workers`) and the platform hosted-nodes tab (`/platform/hosted`) share the same Worker card component (online/ready status, capacity bars, isolation badges, pause/resume, capacity editing, upgrade, and unbind) and the same binding dialog (parameterized by `manager: "account" | "platform"`). A pairing code binds a Worker to the account or to the platform manager. Running bind again with another code of the same manager keeps the Worker's identity. Unbinding removes a Worker from its manager (refused for the local Worker or while reserved/releasing placements exist).
 
 Pausing or resuming a Worker stops or reopens new placements for all of the account's Agents; accepted Jobs finish. The 插件 and 模型 pages on the rail show account-level data the same way.
 

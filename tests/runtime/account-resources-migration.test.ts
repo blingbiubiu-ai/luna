@@ -47,7 +47,7 @@ test("0016 moves profiles, plugin configuration and Worker access from Agents to
  migrate(drizzle(sqlite),{migrationsFolder:resolveMigrationsFolder()});
 
  // The seed omits Shadows; only the tables this migration rebuilds must be consistent.
- for(const table of ["agent_profiles","active_agent_config","shadow_model_selections","shadow_worker_routing","account_plugin_configs","account_workers"])
+ for(const table of ["agent_profiles","active_agent_config","shadow_model_selections","account_plugin_configs","workers","shadow_placements"])
   expect(sqlite.query(`PRAGMA foreign_key_check(${table})`).all()).toEqual([]);
  expect(sqlite.query("SELECT id,account_id,name FROM agent_profiles ORDER BY id").all()).toEqual([
   {id:"p1",account_id:"alice",name:"Main（One）"},{id:"p2",account_id:"alice",name:"Main（Two）"},
@@ -61,8 +61,8 @@ test("0016 moves profiles, plugin configuration and Worker access from Agents to
   {account_id:"alice",plugin_id:"alpha",revision:"new",enabled:1,config_json:'{"label":"two"}',secrets_json:"{}"},
   {account_id:"bob",plugin_id:"beta",revision:"b",enabled:1,config_json:"{}",secrets_json:"{}"},
  ]);
- // Disabled assignments are dropped; a Worker is paused only when every assignment was paused.
- expect(sqlite.query("SELECT account_id,worker_id,paused FROM account_workers ORDER BY worker_id").all()).toEqual([
+ // Disabled assignments are dropped; a Worker is paused only when every assignment was paused (and migrated to unified workers table in 0027).
+ expect(sqlite.query("SELECT manager_account_id AS account_id,worker_id,paused FROM workers ORDER BY worker_id").all()).toEqual([
   {account_id:"alice",worker_id:"w1",paused:0},{account_id:"bob",worker_id:"w3",paused:1},
  ]);
  const tables=(sqlite.query("SELECT name FROM sqlite_master WHERE type='table'").all() as {name:string}[]).map(row=>row.name);

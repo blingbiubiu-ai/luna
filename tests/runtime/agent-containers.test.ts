@@ -10,7 +10,7 @@ import * as schema from "@/data/schema";
 import { setLunaHome } from "@/shared";
 import { fixtureScope, fixtureSessionOwnership } from "../helpers/platform-fixtures";
 import { AgentStore } from "@/agents/agent-store";
-import { AccountWorkerStore } from "@/agents/account-worker-store";
+import { WorkerStore } from "@/workers";
 import { createAgentContainerRoutes } from "@/server/routes/agent-containers";
 import { ExecutionError } from "@luna/execution-store";
 import type { ContainerConsoleSocketData } from "@/server/container-console";
@@ -22,7 +22,7 @@ beforeEach(() => {
   connection = new DataConnection(schema);
   alice = fixtureScope(connection.db, "alice"); fixtureScope(connection.db, "bob");
   shadowId = new AgentStore(connection.db).createShadow("alice", alice.agentId, { name: "研究员" }, "researcher").id;
-  new AccountWorkerStore(connection.db).add("alice", "worker-1");
+  new WorkerStore(connection.db).bind({ accountId: "alice", manager: "account" }, "worker-1");
 });
 afterEach(() => { connection.close(); rmSync(home, { recursive: true, force: true }); });
 
@@ -258,7 +258,7 @@ test("pty-sessions resolves Feishu group names, topic titles, and P2P user names
   const nowMs = 1_795_348_600_000;
   const db = connection.db;
   const ownership = fixtureSessionOwnership(db, "feishu", "feishu-default", "alice");
-  new AccountWorkerStore(db).add("alice", "worker-1");
+  new WorkerStore(db).bind({ accountId: "alice", manager: "account" }, "worker-1");
   const ownerUserId = new AgentStore(db).ownerUserId(ownership.agent_id);
 
   db.insert(schema.channelSurfaces).values([

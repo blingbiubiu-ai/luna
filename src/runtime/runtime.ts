@@ -1,6 +1,6 @@
 import type {ResourceScope} from "@luna/host-runtime/scoped-runner-resources";
-import type {BoundWorkerResolver} from "./shadow-placements";
-import { WorkerGateway, type AssignBoundWorker, type WorkerResourceSource } from "./worker-gateway";
+import { WorkerGateway, type WorkerResourceSource } from "./worker-gateway";
+import type { PlacementResolver } from "./placement-resolver";
 import type { Server } from "node:http";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -10,7 +10,7 @@ import { Id, Sequence, type Credentials, type JobRequest, type RuntimeEvent } fr
 import { RuntimeConfig } from "./config";
 import type { ExecutionRuntime, PreparedContext, ContextPreparation } from "./execution-runtime";
 import { RuntimeFiles } from "./files";
-import { RuntimeScheduler, type AllowedWorkers, type ResourceOverride } from "./scheduler";
+import { RuntimeScheduler } from "./scheduler";
 import { runtimeServer } from "./server";
 import { OrphanCleanupStore } from "./orphan-cleanup";
 
@@ -44,17 +44,17 @@ export class Runtime implements ExecutionRuntime {
   ) {}
   get config(): RuntimeConfig { return this.scheduler.config; }
 
-  static async start(file: string, allowedWorkers?: AllowedWorkers, resourceSource?:WorkerResourceSource,preparationSettled?:(id:string)=>boolean, assignBoundWorker?: AssignBoundWorker,boundWorker?: BoundWorkerResolver,resourceOverride?: ResourceOverride): Promise<Runtime> {
+  static async start(file: string, resolver?: PlacementResolver, resourceSource?: WorkerResourceSource, preparationSettled?: (id: string) => boolean): Promise<Runtime> {
     const config = RuntimeConfig.parse(readPrivateJson(file));
     const db = openPlatformExecutionDatabase(join(config.dataRoot, "runtime.sqlite"));
     let runtime: Runtime;
     try {
       const grants = new TokenAuthority(db);
       grants.register("deployment-admin", config.adminToken, { role: "runtime", id: config.runtimeId });
-      const scheduler = new RuntimeScheduler(db, config, grants, allowedWorkers,preparationSettled,boundWorker,resourceOverride);
+      const scheduler = new RuntimeScheduler(db, config, grants, resolver, preparationSettled);
       runtime = new Runtime(scheduler, new RuntimeFiles(scheduler), config.sharedProject);
       runtime.db = db;
-      runtime.gateway = new WorkerGateway(db, scheduler, resourceSource, assignBoundWorker);
+      runtime.gateway = new WorkerGateway(db, scheduler, resourceSource, resolver);
       runtime.server = runtimeServer(grants, scheduler, runtime.gateway);
     } catch (error) { db.close(); throw error; }
     try {
@@ -84,6 +84,9 @@ export class Runtime implements ExecutionRuntime {
   preparedContext(id: string): PreparedContext | undefined { return this.scheduler.preparation.cached(id); }
   contextWorkerId(scope: ResourceScope, contextId: string): string | null {
     return this.scheduler.placements.context(scope, contextId)?.workerId ?? null;
+  }
+  resources(scope: ResourceScope) {
+    return this.scheduler.resources(scope);
   }
   prepareContext(input: ContextPreparation, signal?: AbortSignal): Promise<PreparedContext> {
     return this.run(async () => {

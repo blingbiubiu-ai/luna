@@ -3,30 +3,24 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { apiFetch } from "@/lib/api/client";
-import type { WorkerReleaseManifest } from "./bind-worker-dialog";
+import { upgradeWorker, type WorkerHealth, type WorkerReleaseManifest } from "@/lib/workers";
 
 export interface UpgradeableWorker {
   workerId: string;
-  local: boolean;
-  owned: boolean;
-  health: {
-    workerVersion?: string;
-    managedBinary?: boolean;
-    imageDigest?: string;
-    imageRepoDigest?: string;
-    imageRef?: string;
-    imageVariant?: string;
-  } | null;
+  workerVersion?: string | null;
+  managedBinary?: boolean;
+  imageRef?: string | null;
+  imageVariant?: string | null;
+  imageDigest?: string | null;
+  health?: WorkerHealth | null;
 }
 
-function shortDigest(digest?: string): string {
+function shortDigest(digest?: string | null): string {
   if (!digest) return "未知";
   return digest.startsWith("sha256:") ? digest.slice(0, 19) : digest.slice(0, 16);
 }
 
 export function UpgradeWorkerDialog({
-  path,
   worker,
   release,
   hasNewWorkerVersion,
@@ -35,7 +29,6 @@ export function UpgradeWorkerDialog({
   upgradingLabel,
   onSuccess,
 }: {
-  path: string;
   worker: UpgradeableWorker;
   release: WorkerReleaseManifest | undefined;
   hasNewWorkerVersion: boolean;
@@ -47,54 +40,53 @@ export function UpgradeWorkerDialog({
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
 
+  const workerImageVariant = worker.imageVariant ?? worker.health?.imageVariant ?? null;
+  const workerImageRef = worker.imageRef ?? worker.health?.imageRef ?? null;
+  const workerImageDigest = worker.health?.imageRepoDigest ?? worker.imageDigest ?? worker.health?.imageDigest ?? null;
+  const currentVersion = worker.workerVersion ?? worker.health?.workerVersion ?? "未知";
+  const managedBinary = worker.managedBinary ?? worker.health?.managedBinary;
+
   const detectedVariant: "developer" | "general" =
-    worker.health?.imageVariant === "developer" || worker.health?.imageRef?.includes("luna-runner-developer")
+    workerImageVariant === "developer" || workerImageRef?.includes("luna-runner-developer")
       ? "developer"
       : "general";
   const platformImage = release?.images[detectedVariant]?.image ?? "";
-  const currentRef = worker.health?.imageRef;
   const defaultImage =
     (hasNewImageVersion && platformImage)
-    || (currentRef && currentRef.includes("/") ? currentRef : platformImage)
-    || currentRef
+    || (workerImageRef && workerImageRef.includes("/") ? workerImageRef : platformImage)
+    || workerImageRef
     || "";
 
-  const [upgradeWorker, setUpgradeWorker] = useState(hasNewWorkerVersion && worker.health?.managedBinary !== false);
-  const [upgradeImage, setUpgradeImage] = useState(hasNewImageVersion);
+  const [doUpgradeWorker, setDoUpgradeWorker] = useState(hasNewWorkerVersion && managedBinary !== false);
+  const [doUpgradeImage, setDoUpgradeImage] = useState(hasNewImageVersion);
   const [imageRef, setImageRef] = useState(defaultImage);
 
   useEffect(() => {
     if (open) {
-      setUpgradeWorker(Boolean(hasNewWorkerVersion && worker.health?.managedBinary !== false));
-      setUpgradeImage(Boolean(hasNewImageVersion));
+      setDoUpgradeWorker(Boolean(hasNewWorkerVersion && managedBinary !== false));
+      setDoUpgradeImage(Boolean(hasNewImageVersion));
       setImageRef(defaultImage);
     }
-  }, [open, defaultImage, hasNewWorkerVersion, hasNewImageVersion, worker.health?.managedBinary]);
+  }, [open, defaultImage, hasNewWorkerVersion, hasNewImageVersion, managedBinary]);
 
   const mutation = useMutation({
     mutationFn: () => {
       const trimmedImage = imageRef.trim();
-      const body: { upgradeWorker: boolean; upgradeImage: boolean; imageRef?: string } = {
-        upgradeWorker,
-        upgradeImage: upgradeImage && Boolean(trimmedImage),
-        ...(upgradeImage && trimmedImage ? { imageRef: trimmedImage } : {}),
-      };
-      return apiFetch(`${path}/${encodeURIComponent(worker.workerId)}/upgrade`, {
-        method: "POST",
-        body: JSON.stringify(body),
+      return upgradeWorker(worker.workerId, {
+        upgradeWorker: doUpgradeWorker,
+        upgradeImage: doUpgradeImage && Boolean(trimmedImage),
+        ...(doUpgradeImage && trimmedImage ? { imageRef: trimmedImage } : {}),
       });
     },
     onSuccess: () => {
-      void client.invalidateQueries({ queryKey: [path] });
+      void client.invalidateQueries({ queryKey: ["luna", "workers"] });
       onSuccess?.();
       setOpen(false);
     },
   });
 
-  const currentVersion = worker.health?.workerVersion ?? "未知";
   const targetVersion = release?.worker.version ?? "未知";
-  const managedBinary = worker.health?.managedBinary;
-  const canSubmit = (upgradeWorker || (upgradeImage && imageRef.trim().length > 0)) && !mutation.isPending;
+  const canSubmit = (doUpgradeWorker || (doUpgradeImage && imageRef.trim().length > 0)) && !mutation.isPending;
 
   return <Dialog open={open} onOpenChange={next => {
     if (!next && mutation.isPending) return;
@@ -125,9 +117,9 @@ export function UpgradeWorkerDialog({
             <label className="flex items-center gap-1.5 text-xs">
               <input
                 type="checkbox"
-                checked={upgradeWorker}
+                checked={doUpgradeWorker}
                 disabled={managedBinary === false}
-                onChange={e => setUpgradeWorker(e.target.checked)}
+                onChange={e => setDoUpgradeWorker(e.target.checked)}
               />
               同步升级程序
             </label>
@@ -153,14 +145,14 @@ export function UpgradeWorkerDialog({
             <label className="flex items-center gap-1.5 text-xs">
               <input
                 type="checkbox"
-                checked={upgradeImage}
-                onChange={e => setUpgradeImage(e.target.checked)}
+                checked={doUpgradeImage}
+                onChange={e => setDoUpgradeImage(e.target.checked)}
               />
               拉取并切换镜像
             </label>
           </div>
           <div className="space-y-0.5 font-mono text-xs text-muted-foreground">
-            <p>当前镜像：{worker.health?.imageRef ?? "未记录（将按下方目标镜像拉取）"}</p>
+            <p>当前镜像：{workerImageRef ?? "未记录（将按下方目标镜像拉取）"}</p>
             {(() => {
               const matchedRelease =
                 imageRef === release?.images.developer.image
@@ -168,7 +160,7 @@ export function UpgradeWorkerDialog({
                   : imageRef === release?.images.general.image
                     ? release?.images.general
                     : release?.images[detectedVariant];
-              const currentD = shortDigest(worker.health?.imageRepoDigest ?? worker.health?.imageDigest);
+              const currentD = shortDigest(workerImageDigest);
               const targetLabel = matchedRelease?.version
                 ? `${matchedRelease.version}${matchedRelease.digest ? ` (${shortDigest(matchedRelease.digest)})` : ""}`
                 : matchedRelease?.digest
@@ -181,7 +173,7 @@ export function UpgradeWorkerDialog({
             })()}
           </div>
 
-          {upgradeImage && (
+          {doUpgradeImage && (
             <div className="space-y-2 pt-1">
               <div className="flex flex-wrap gap-2">
                 {release?.images.general && (

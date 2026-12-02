@@ -35,11 +35,14 @@ New invocations resolve and freeze their configuration through
 invocations use the new selection and existing provider/model compatibility
 checks to decide whether a provider session can resume.
 
-## Worker routing
+## Worker placement
 
-`ShadowWorkerRoutingStore` and `shadow_worker_routing` store automatic or bound
-routing. A missing record means automatic selection. A bound Worker must have an
-active assignment to the same Agent; routing configuration does not grant access.
+`PlacementStore` and `shadow_placements` store per-Shadow Worker placement and
+snapshotted resource limits across both account-managed and platform-managed
+Workers. A Shadow with no open placement uses account-managed automatic scheduling
+with Runtime default limits. Pinned account placements require an account Worker
+owned by the Agent owner; platform placements require administrator approval. See
+[Workers and Placements](workers-and-placements.md).
 
 A changed rule applies when the next session or task execution is prepared.
 Runtime switches only eligible idle contexts and invalidates their provider

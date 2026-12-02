@@ -110,7 +110,7 @@ Platform side, referencing `accounts`:
 | `cli_auth_sessions.approved_by_user_id` → `approved_by_account_id` | CLI login approval |
 | `authorization_rules.subject_id` for platform-scope rules | `system.admin`; the column stays polymorphic, the scope says which layer |
 | `agent_profiles.created_by`, `agent_profile_revisions.created_by` → `created_by_account_id` | Dashboard configuration audit |
-| `agent_profile_secrets`, `agent_plugin_configs`, `agent_worker_access`, `shadow_model_selections`, `shadow_worker_routing`, `shadow_root_access`: `updated_by` → `updated_by_account_id` | Dashboard configuration audit |
+| `agent_profile_secrets`, `agent_plugin_configs`, `agent_worker_access`, `shadow_model_selections`, `shadow_root_access`: `updated_by` → `updated_by_account_id` (legacy `agent_worker_access` and `shadow_worker_routing` were later superseded by `workers` and `shadow_placements` in migration `0027`) | Dashboard configuration audit |
 | `active_agent_config.activated_by` → `activated_by_account_id` | Dashboard configuration audit |
 | `agent_lifecycle_jobs.actor_user_id`, `agent_mutation_receipts.actor_user_id` → `actor_account_id` | Dashboard configuration audit |
 

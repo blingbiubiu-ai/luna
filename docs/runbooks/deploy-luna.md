@@ -330,22 +330,52 @@ together: the Worker's rebind reply no longer carries an Agent ID.
 4. Owners re-enter any cleared plugin secrets from the Plugins page.
 5. Pending Worker binding codes from before the upgrade are discarded; issue new ones.
 
-### Hosted container Workers
+### Platform-managed Workers and disk-limit hosts
 
-A hosted Worker runs other users' Shadows with hard limits. Prepare its host:
+Every Worker uses the same binary and `luna worker init` flow (there is no `--hosted`
+flag); whether a Worker is account-managed or platform-managed is determined solely by
+the binding code used to pair it. All Workers enforce ICC-disabled networking and the
+quota-protecting seccomp profile automatically.
+
+Disk limits (`dataDiskGib` / `systemDiskGib`) require XFS with project quotas. Platform
+Workers **must** satisfy all three isolation checks before `WorkerSelector` will place
+new Shadows on them (account Workers can run on any filesystem and skip disk limits with
+a UI notice when XFS is absent):
 
 1. Put the Worker data root (`/var/lib/luna-worker`) and Docker's data root on XFS
    mounted with `prjquota` (`/etc/fstab`: `... xfs defaults,prjquota 0 0`), with
    Docker's `overlay2` storage driver. Install `xfsprogs` on the host; the runner image
-   must provide `nsenter` (util-linux).
-2. Remove any existing `luna-execution` network so the Worker recreates it with
-   inter-container traffic disabled.
-3. `luna worker init --hosted --image ...`, bind it to an administrator account, start it.
-4. In 平台管理 → 托管容器, register it with the allocatable CPU, memory, disk and the
-   per-instance system-disk size, and check that all three guarantees show as enforced;
-   the reasons are listed when they are not.
+   must provide `nsenter` (`util-linux`).
+2. Existing `luna-execution` networks with ICC enabled are automatically recreated
+   isolated at Worker startup if no containers are attached; if containers remain
+   attached, stop them and restart the Worker (or remove the network manually).
+3. Initialize the Worker (`luna worker init --image ...`), issue a **platform** binding
+   code from 平台管理 → 托管容器 → 托管节点 (`POST /api/workers/binding-code` with
+   `{ "manager": "platform" }`), run `luna worker bind --service https://... --code ...`,
+   and start the Worker.
+4. In 平台管理 → 托管容器 → 托管节点, register the Worker's allocatable CPU, memory, and
+   disk capacity (`PATCH /api/workers/:id`) and verify that all three isolation badges
+   (data disk quota, system disk limit, network isolation) report ready; any missing
+   prerequisite is shown in `reasons`.
 
-Mount the data root `nosuid` as well if any instance may be allowed root.
+Mount the data root `nosuid` as well if any placement may be allowed root.
+
+### Upgrading Workers (migration 0027)
+
+1. Deploy and start the new Service first; migration `0027_unified_workers.sql` converts
+   `account_workers`, `hosted_workers`, `hosted_specs`, `shadow_worker_routing`, and
+   `hosted_instances` into `workers`, `worker_specs`, and `shadow_placements` in one
+   step, and Runtime updates `worker_owners` (`platform:hosted` → `platform`) and
+   `worker_bind_accounts.mode` (`hosted` → `platform`).
+2. Upgrade each managed remote Worker from its Dashboard card (`POST /api/workers/:id/upgrade`,
+   forwarding `POST /v1/upgrade` over the reverse WebSocket channel). Unmanaged Workers
+   (source/manual installs without `bin/current`) are updated by replacing `luna-worker.js`
+   or rerunning `install.sh` and restarting.
+3. On first start, the new Worker automatically removes the retired `hosted` key from
+   `worker.json` before strict validation. During the upgrade window before a Worker is
+   restarted, account Workers continue running normally, existing pinned platform
+   placements continue running on their current Worker, and unupgraded platform Workers
+   stop receiving new placements until they report `health.isolation`.
 
 ### Upgrading to the model gateway (migration 0019)
 

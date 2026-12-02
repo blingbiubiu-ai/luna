@@ -1,4 +1,4 @@
-import { AccountWorkerStore } from "@/agents/account-worker-store";
+import { WorkerStore } from "@/workers";
 import { fixtureNamedSession, fixtureRunnerContext, fixtureScope } from "../helpers/platform-fixtures";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -200,9 +200,9 @@ emit({status:'success',result:'LUNA_NOTHING_TO_SEND'});
     });
     expect(login.status).toBe(200);
     const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
-    const workerAccess = new AccountWorkerStore(db);
+    const workerAccess = new WorkerStore(db);
     // This fixture uses a locally provisioned Worker with seeded assignments.
-    workerAccess.add(ownerId, workerId);
+    workerAccess.bind({ accountId: ownerId, manager: "account" }, workerId);
     const adminCommand = [process.execPath, join(import.meta.dir, "../../dist/luna-service.js"),
       "admin", "grant", "--home", root, "--user-id"];
     const missingUser = Bun.spawnSync([...adminCommand, "missing-user"], {stdout: "pipe", stderr: "pipe"});

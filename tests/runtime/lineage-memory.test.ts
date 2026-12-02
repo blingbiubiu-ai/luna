@@ -332,8 +332,8 @@ test("tryTriggerShadowFeishuOnboarding triggers once per Shadow when Feishu bot 
     agent_id: disciple.agentId, agent_type: "claude", profile_id: "prof_1", revision_id: "rev_1",
     activation_sequence: 1, activated_by_account_id: "acc_disciple_b", activated_at: now,
   }).run();
-  conn.db.insert(schema.accountWorkers).values({
-    accountId: "acc_disciple_b", workerId: "worker_1", paused: false,
+  conn.db.insert(schema.workers).values({
+    workerId: "worker_1", managerKind: "account", managerAccountId: "acc_disciple_b", paused: false,
     updatedByAccountId: "acc_disciple_b", updatedAt: now,
   }).run();
 

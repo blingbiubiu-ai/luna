@@ -1,5 +1,5 @@
 import { and, eq } from "drizzle-orm";
-import { HostedContainerStore } from "@/hosted/hosted-container-store";
+import { PlacementStore } from "@/workers";
 import type { DrizzleDB } from "@/data";
 import { shadowRootAccess, users } from "@/data/schema";
 import { decodeInvocation } from "@/runners/invocation-codec";
@@ -35,13 +35,12 @@ export class ShadowRootAccessStore {
   }
 
   /**
-   * The owner's switch. A Shadow in a hosted container additionally needs its administrator's
+   * The owner's switch. A Shadow with a platform placement additionally needs its administrator's
    * allowance; the Worker's nosuid host check is the third condition.
    */
   enabled(shadowId: string): boolean {
     const on = this.db.select({ enabled: shadowRootAccess.enabled }).from(shadowRootAccess).where(eq(shadowRootAccess.shadowId, shadowId)).get()?.enabled === true;
-    const hosted = new HostedContainerStore(this.db).limits(shadowId);
-    return on && (!hosted || hosted.rootAllowed);
+    return on && new PlacementStore(this.db).allowsRoot(shadowId);
   }
 
   /**

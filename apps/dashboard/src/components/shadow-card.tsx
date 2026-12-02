@@ -1,10 +1,11 @@
-import { Monitor, Plus, Shield, SlidersHorizontal, Terminal } from "lucide-react";
+import { AlertTriangle, Monitor, Plus, Shield, SlidersHorizontal, Terminal } from "lucide-react";
 import { IdentityAvatar } from "@/components/identity-link";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { consoleLabels, type ConsoleKind } from "@/lib/containers";
 import type { BotStatus } from "@/lib/bot-status";
 import { cn } from "@/lib/utils";
+import { formatMemoryMib, type DiskLimitIneffective, type PlacementStatus, type WorkerManagerKind } from "@/lib/workers";
 
 /** A Shadow's runtime environment as shown on its card. */
 export interface ShadowEnvironment {
@@ -12,7 +13,7 @@ export interface ShadowEnvironment {
   workerId?: string;
   cpus?: number;
   memory?: string;
-  /** Hosted containers: the data-disk limit and, when the Worker measures it, the bytes used. */
+  /** Data-disk limit and, when the Worker measures it, the bytes used. */
   dataDiskGib?: number;
   dataDiskUsedBytes?: number;
   /** Whether the container runs its Worker's current image; undefined when unknown. */
@@ -21,6 +22,18 @@ export interface ShadowEnvironment {
   activeStreams?: number;
   /** Environments left on other Workers (after the Shadow moved). */
   elsewhere?: { workerId: string; running: boolean }[];
+  /** Unified placement summary for badge & cold-state limits display. */
+  placement?: {
+    managerKind: WorkerManagerKind;
+    status: PlacementStatus;
+    workerId?: string | null;
+    cpus?: number | null;
+    memoryMib?: number | null;
+    dataDiskGib?: number | null;
+    systemDiskGib?: number | null;
+  } | null;
+  /** Non-null when a personal placement has disk limits on a Worker without quota support. */
+  diskLimitIneffective?: DiskLimitIneffective | null;
 }
 
 const order: ConsoleKind[] = ["terminal", "vnc", "root"];
@@ -30,6 +43,27 @@ const consoleIcons: Record<ConsoleKind, typeof Terminal> = {
   vnc: Monitor,
   root: Shield,
 };
+
+function placementBadge(placement: NonNullable<ShadowEnvironment["placement"]>): { label: string; className: string } | null {
+  if (placement.status === "releasing") {
+    return { label: "释放中", className: "bg-muted text-muted-foreground" };
+  }
+  if (placement.managerKind === "platform") {
+    if (placement.status === "pending") {
+      return { label: "平台托管 · 待审批", className: "bg-amber-500/10 text-amber-700 dark:text-amber-400" };
+    }
+    if (placement.status === "active") {
+      return { label: "平台托管", className: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" };
+    }
+  }
+  if (placement.managerKind === "account" && placement.status === "active") {
+    return {
+      label: placement.workerId ? `我的 Worker · ${placement.workerId}` : "我的 Worker",
+      className: "bg-muted text-muted-foreground",
+    };
+  }
+  return null;
+}
 
 /**
  * One Shadow: who it is (name, bot binding) and its runtime environment (state, root switch,
@@ -56,13 +90,20 @@ export function ShadowCard({ id, avatarUrl, name, isBody, subtitle, statusTag, b
   onOpen: (kind: ConsoleKind) => void;
   /** Why a console kind cannot open right now; undefined when it can. */
   openBlocked: (kind: ConsoleKind) => string | undefined;
-  /** Direct entry to configure this Shadow's runtime environment (Worker / hosted container). */
+  /** Direct entry to configure this Shadow's runtime placement. */
   onConfigureEnvironment?: () => void;
   configureEnvironmentDisabled?: boolean;
 }) {
   const env = environment;
+  const p = env.placement;
+  const badge = p ? placementBadge(p) : null;
+
+  const coldLimitsFact = env.state === "cold" && p && p.cpus !== null && p.cpus !== undefined && p.memoryMib !== null && p.memoryMib !== undefined
+    ? `${p.cpus} CPU · ${formatMemoryMib(p.memoryMib)}${p.dataDiskGib ? ` · ${p.dataDiskGib}G 磁盘` : ""}`
+    : undefined;
+
   const facts = env.state === "cold"
-    ? [coldHint ?? "首次打开终端或桌面时自动创建"]
+    ? [coldHint ?? "首次打开终端或桌面时自动创建", coldLimitsFact].filter((fact): fact is string => Boolean(fact))
     : [
       env.workerId && `Worker ${env.workerId}`,
       env.cpus !== undefined && `${env.cpus} CPU · ${env.memory}`,
@@ -108,7 +149,7 @@ export function ShadowCard({ id, avatarUrl, name, isBody, subtitle, statusTag, b
               onClick={onConfigureEnvironment}
             >
               <SlidersHorizontal className="size-3.5" />
-              设置容器
+              运行位置
             </Button>
           )}
           {menu}
@@ -125,8 +166,22 @@ export function ShadowCard({ id, avatarUrl, name, isBody, subtitle, statusTag, b
           compact ? "mx-2 mb-2 px-2.5 py-2" : "mx-3 mb-3 px-3.5 py-3",
         )}
       >
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <EnvironmentState state={env.state} />
+          {!compact && badge && (
+            <span className={cn("shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium", badge.className)}>
+              {badge.label}
+            </span>
+          )}
+          {!compact && env.diskLimitIneffective && (
+            <span
+              title={env.diskLimitIneffective.reasons.join("；")}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400"
+            >
+              <AlertTriangle className="size-3" />
+              磁盘限额未生效
+            </span>
+          )}
           <span className="flex-1" />
           {!compact && root}
         </div>

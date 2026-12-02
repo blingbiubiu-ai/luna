@@ -146,13 +146,15 @@ same-origin `Origin`. Service logs one `container_console_session` line at start
 and end (user, Agent, Shadow, Worker, environment, kind, user, duration, reason);
 there is no audit table.
 
-## Hosted containers
+## Unified container isolation and resource limits
 
-A Shadow can run in a platform-provided container on a hosted Worker
-([Hosted Containers](hosted-containers.md)). There its HOME has an XFS project quota,
-its writable system layer a `--storage-opt` size, and containers on the Worker cannot
-reach each other (the Docker network disables inter-container traffic). Root there
-also needs the administrator's per-instance allowance.
+Every Worker applies the same container hardening regardless of whether it is account-managed or platform-managed ([Workers and Placements](workers-and-placements.md)):
+
+- **Network isolation:** Worker creates its Docker bridge network with `com.docker.network.bridge.enable_icc=false` (recreating an existing ICC-enabled network at startup when no containers are attached), blocking container-to-container traffic while keeping the host gateway reachable.
+- **Seccomp:** Every container runs with Docker's default seccomp profile modified to deny `ioctl(FS_IOC_FSSETXATTR)` (`apps/worker/src/seccomp.ts`), preventing a file owner from moving files out of an XFS quota project.
+- **On-demand disk quotas:** When a Shadow's placement specifies `dataDiskGib` and the Worker's `dataRoot` is on XFS mounted with `prjquota`, Worker sets an XFS project quota on the Shadow HOME (`apps/worker/src/disk-quota.ts`). When `systemDiskGib` is set and Docker `overlay2` runs on XFS `prjquota`, Worker passes `--storage-opt size=<N>G`. Platform Workers require all isolation checks ready before accepting placements; account Workers still run without XFS and report `diskLimitIneffective` when disk limits cannot be enforced.
+- **Container resource awareness:** Worker injects effective container limits into the container environment (`LUNA_CPUS`, `LUNA_MEMORY_BYTES`, `OMP_NUM_THREADS`, `MAKEFLAGS`, `UV_THREADPOOL_SIZE`, `GOMAXPROCS`), and Executor forwards those six variables to every Runner subprocess through its explicit environment allowlist (`apps/executor/src/executor/processes.ts`).
+- **Root rule by manager:** On `account`-managed placements, container root requires the Shadow root switch and the host `nosuid` check. On `platform`-managed placements (`policyFor(managerKind).requiresPlacementRootApproval`), container root additionally requires placement-level `root_allowed` approved by a platform administrator.
 
 ## Shadow root access
 

@@ -12,14 +12,15 @@ import {
 } from "@/data/schema";
 import {resolveMessageTarget} from "@/messaging/delivery-target";
 import type {SessionCommandService} from "@/messaging/session-command-service";
-import {HostedContainerStore} from "@/hosted/hosted-container-store";
-import {AccountWorkerStore} from "./account-worker-store";
+import {PlacementStore, WorkerStore} from "@/workers";
 import {AgentStore} from "./agent-store";
 import {SELF_ROUTINE_ORIGINS} from "./self-routines";
 
-/** Whether an Agent can run work: an unpaused Worker of its owner account, or a Shadow's hosted container. */
+/** Whether an Agent can run work: an unpaused Worker of its owner account, or a Shadow's active placement. */
 export function agentHasWorker(db: DrizzleDB, agentId: string): boolean {
-  return new AccountWorkerStore(db).allowed(agentId).length > 0 || new HostedContainerStore(db).agentWorkerIds(agentId).length > 0;
+  const agent = new AgentStore(db).get(agentId);
+  if (agent.status !== "active") return false;
+  return new WorkerStore(db).allowedForAccount(agent.ownerAccountId).length > 0 || new PlacementStore(db).agentWorkerIds(agentId).length > 0;
 }
 
 export function onboardingScopeKey(subscriptionId?: string | null): string {

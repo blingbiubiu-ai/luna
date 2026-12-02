@@ -198,43 +198,18 @@ Artifact policy now receives the database and resolves the artifact's actual ses
 
 Artifacts retain polymorphic owner fields and also persist Agent and Shadow IDs. Managed storage is partitioned by Agent and Shadow. Deletion and surviving-reference handling use the artifact's persisted scope. Dashboard and CLI resource requests supply Agent scope or derive it from the authenticated invocation.
 
-## Hosted container authorization
+## Worker and placement authorization
 
-Specs, hosted Workers and instance approval (`/api/platform/hosted`) require platform
-administrator authority. Only the Agent owner requests, withdraws or releases a
-Shadow's instance; administrators can also release. Registering a hosted Worker
-requires it to be bound to the administrator's account; it then serves only hosted
-instances. See [Hosted Containers](hosted-containers.md).
+Workers and Shadow placements share one unified authorization model governed by `policyFor(managerKind)` (`src/workers/manager-policy.ts`); see [Workers and Placements](workers-and-placements.md).
 
-## Account Worker authorization
+- **`/api/workers*`**: `GET /api/workers?manager=account` and `POST /api/workers/binding-code` (`manager: "account"`) require a signed-in Dashboard account and scope to that account's Workers. `GET /api/workers?manager=platform` and `POST /api/workers/binding-code` (`manager: "platform"`) require platform administrator authority (`requireAdmin`). `PATCH /api/workers/:id` (pause/resume, capacity), `POST /api/workers/:id/upgrade`, and `DELETE /api/workers/:id` (unbind) authorize against the Worker's manager (`manager_account_id` for `account` Workers; platform administrator for `platform` Workers). Unbinding refuses the local `homeWorkerId` and any Worker holding reserved or releasing placements.
+- **`/api/worker-specs*`**: `GET /api/worker-specs` is readable by any signed-in Dashboard account (`?includeDisabled=true` only takes effect for platform administrators). `POST /api/worker-specs` and `PATCH /api/worker-specs/:id` require platform administrator authority.
+- **`/api/agents/:agentId/shadows/:shadowId/placement`**: `GET`, `PUT`, and `DELETE` require Agent ownership (`AgentStore.requireOwner`) and an active Shadow in that Agent. Account-managed placements must target a Worker owned by the Agent owner (and satisfy `homeWorkerId` access); platform-managed placements create a `pending` request.
+- **`/api/placements*`**: `GET /api/placements`, `POST /api/placements/:id/approve`, `/reject`, `/resize`, and `/root` require platform administrator authority. `POST /api/placements/:id/release` permits either a platform administrator or the placement's Agent owner.
 
-`account_workers` stores the Workers bound to an account, their admission pause
-and change metadata per `(account_id, worker_id)`. Runtime owns Worker
-registration identity. Local and global Workers have no implicit admission. New
-execution for an active Agent uses its owner's unpaused Workers. Pausing
-preserves the binding, placement and file/resource access needed by accepted Jobs.
+Runtime owns Worker registration identity (`worker_bindings`, `worker_owners`). Single-use ten-minute binding codes record the issuing account and target manager (`account` or `platform`) in `worker_bind_accounts`. Rebinding verifies the existing Worker credential and rejects reassigning a Worker with active reserved placements or hijacking a platform Worker as an account Worker.
 
-Accounts issue single-use binding codes. Runtime records the issuing account,
-rechecks Worker ownership at redemption, and binds the Worker to that account.
-Rebinding verifies the existing Worker credential and owner. The
-configured local `homeWorkerId` has protected binding semantics. Initial
-local registration uses Runtime management credentials once; account binding
-then uses Worker credentials and the account's binding code.
-
-The deployment's `homeWorkerId` is restricted to platform administrators
-(`system.admin`, including the built-in Super Administrator). Worker assignment
-lists and Provider catalogs omit that Worker for other accounts. Binding,
-pause/resume, upgrade, Shadow routing and container management enforce the same
-policy server-side. Runtime admission resolves the Agent owner's current
-administrator authority, so a prior assignment or pinned context cannot admit
-new work after the owner loses that authority. Existing accepted Jobs retain
-their settlement path; stored assignments, credentials and files are preserved.
-Each administrator still needs an explicit binding for their own account;
-the local Worker's first binding owner does not exclude other administrators.
-
-`/api/account/workers` exposes the signed-in account's list, codes, pause/resume,
-upgrade and unbinding. Revoking access alone does not cancel Jobs or release placement;
-the execution settlement and draining flows retain that responsibility.
+The deployment's `homeWorkerId` remains account-managed and restricted to platform administrators (`system.admin`, including the built-in Super Administrator). Worker lists, binding, pause/resume, capacity updates, upgrades, Shadow placements, and container management enforce `WorkerStore.canUse` server-side. Runtime admission resolves the Agent owner's current administrator authority via `PlacementResolver`, so losing administrator authority immediately prevents new admissions without cancelling accepted Jobs or deleting stored files. Unbinding or pausing a Worker does not cancel accepted Jobs; execution settlement and draining retain that responsibility.
 
 ## Platform administration and Dashboard scope
 

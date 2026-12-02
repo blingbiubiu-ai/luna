@@ -48,8 +48,7 @@ export * from "./agent-lifecycle";
 
 export * from "./account-plugin-configs";
 export * from "./runner-resources";
-export * from "./account-workers";
-export * from "./shadow-worker-routing";
+export * from "./workers";
 export * from "./shadow-model-selection";
 export * from "./agent-task-roles";
 
@@ -61,5 +60,4 @@ export * from "./chat-listening";
 export * from "./platform-auth-settings";
 export * from "./platform-settings";
 export * from "./proactivity";
-export * from "./hosted-containers";
 export * from "./registration-invites";

@@ -10,7 +10,8 @@ function fixture() {
   const db = openExecutionDatabase(":memory:");
   const config = RuntimeConfig.parse({ runtimeId: "runtime", serviceId: "service", dataRoot: "/unused",
     serviceToken: "s".repeat(43), adminToken: "a".repeat(43), homeWorkerId: "home" });
-  const scheduler = new RuntimeScheduler(db, config, new TokenAuthority(db), () => ["home", "remote"]);
+  const resolver = { allowedWorkers: () => ["home", "remote"], boundWorker: () => undefined, resources: () => undefined, onBound: () => {} };
+  const scheduler = new RuntimeScheduler(db, config, new TokenAuthority(db), resolver);
   registerWorker(scheduler, "home", 8, 4);
   return { db, config, scheduler };
 }
@@ -202,7 +203,7 @@ test("eight slots admit only eight of ten jobs and the queue survives scheduler 
     await Promise.all([scheduler.tick(), scheduler.tick()]);
     expect(scheduler.jobs.list().filter(j => j.workerId)).toHaveLength(8);
     expect(scheduler.jobs.list().filter(j => j.placementState === "queued")).toHaveLength(2);
-    const restarted = new RuntimeScheduler(db, config, new TokenAuthority(db), () => ["home", "remote"]);
+    const restarted = new RuntimeScheduler(db, config, new TokenAuthority(db), { allowedWorkers: () => ["home", "remote"], boundWorker: () => undefined, resources: () => undefined, onBound: () => {} });
     restarted.workers.attach("home", { async call<T>(): Promise<T> { throw new Error("preparation pending"); } });
     await restarted.tick();
     expect(restarted.jobs.list().filter(j => j.workerId)).toHaveLength(8);

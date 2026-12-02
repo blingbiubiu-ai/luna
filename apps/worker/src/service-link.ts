@@ -71,7 +71,7 @@ export class ServiceLink {
       occupied: this.manager.store.list().reduce((n, e) => n + this.manager.store.active(e.id).length, 0), ready: this.ready,
       capabilities:["shadow-scope-v2","container-streams-v1","scope-reconcile-v1","home-upload-v1","owner-workspace-v1",...(this.upgrade ? ["worker-upgrade-v1"] : [])],
       error: this.localError ?? this.error, projects: config.projects.map(p => p.projectId),
-      ...(this.manager.driver.hosted ? { hosted: this.manager.driver.hosted.readiness } : {}) } });
+      ...(this.manager.driver.isolation ? { isolation: this.manager.driver.isolation.readiness } : {}) } });
   }
   events(jobId: string, instanceId: string, body: unknown): void {
     if (this.socket?.readyState !== WebSocket.OPEN) throw new ExecutionError(503, "service_disconnected");

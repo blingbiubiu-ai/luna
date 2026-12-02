@@ -3,25 +3,15 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { apiFetch } from "@/lib/api/client";
+import {
+  createBindingCode,
+  releaseManifestQueryKey,
+  type BindingCodeResponse,
+  type WorkerManagerKind,
+  type WorkerReleaseManifest,
+} from "@/lib/workers";
 
-interface BindingCode {
-  code: string;
-  expiresAt: number;
-}
-
-export interface WorkerReleaseManifest {
-  worker: {
-    available: boolean;
-    version: string | null;
-    sha256: string | null;
-    size: number;
-    downloadPath: string;
-  };
-  images: {
-    general: { variant: "general"; label: string; image: string; version?: string | null; digest?: string | null };
-    developer: { variant: "developer"; label: string; image: string; version?: string | null; digest?: string | null };
-  };
-}
+export type { WorkerReleaseManifest };
 
 interface PlatformSettingsSnippet {
   platform?: { general?: { publicBaseUrl?: string } };
@@ -37,36 +27,34 @@ function resolveServiceOrigin(settings?: PlatformSettingsSnippet): { origin: str
   if (configured) {
     return { origin: configured.replace(/\/+$/, ""), fromPlatform: true };
   }
-  const fallback = location.protocol === "https:" || location.protocol === "http:"
+  const fallback = typeof location !== "undefined" && (location.protocol === "https:" || location.protocol === "http:")
     ? location.origin
     : "";
   return { origin: fallback, fromPlatform: false };
 }
 
 export function BindWorkerDialog({
-  path,
+  manager = "account",
   disabled,
-  mode = "account",
   triggerLabel,
   buttonVariant,
   buttonSize,
 }: {
-  path: string;
+  manager?: WorkerManagerKind;
   disabled?: boolean;
-  mode?: "account" | "hosted";
   triggerLabel?: string;
   buttonVariant?: "default" | "outline" | "secondary";
   buttonSize?: "default" | "sm" | "lg";
 }) {
-  const isHosted = mode === "hosted";
+  const isPlatform = manager === "platform";
   const [open, setOpen] = useState(false);
   const [variant, setVariant] = useState<Variant>("general");
-  const [binding, setBinding] = useState<(BindingCode & { origin: string; variant: Variant }) | undefined>();
+  const [binding, setBinding] = useState<(BindingCodeResponse & { origin: string; variant: Variant }) | undefined>();
   const [copied, setCopied] = useState("");
   const [now, setNow] = useState(Date.now);
 
   const releaseQuery = useQuery({
-    queryKey: ["/worker/release/manifest.json"],
+    queryKey: releaseManifestQueryKey,
     queryFn: ({ signal }) => apiFetch<WorkerReleaseManifest>("/worker/release/manifest.json", { signal }),
     enabled: open,
     staleTime: 30_000,
@@ -91,7 +79,7 @@ export function BindWorkerDialog({
         (origin.protocol !== "https:" && origin.protocol !== "http:")) {
         throw new Error("平台对外访问地址无效，请联系管理员在「平台设置」中配置合法的 http(s) 根地址。");
       }
-      const code = await apiFetch<BindingCode>(`${path}/binding-code`, { method: "POST" });
+      const code = await createBindingCode(manager);
       return { ...code, origin: origin.origin, variant };
     },
     onSuccess: code => {
@@ -112,13 +100,13 @@ export function BindWorkerDialog({
   }
 
   const activeCode = binding && binding.expiresAt > now ? binding : undefined;
-  const title = triggerLabel ?? (isHosted ? "接入托管 Worker" : "接入我的 Worker");
-  const description = isHosted
-    ? "部署并接入平台托管算力池（不归属个人账号），所有平台管理员均可为其配置容量并统一运维。"
+  const title = triggerLabel ?? (isPlatform ? "接入平台托管 Worker" : "接入我的 Worker");
+  const description = isPlatform
+    ? "使用平台绑定码部署并接入平台托管算力池（不归属个人账号），接入后在此登记容量即可开始接单。"
     : "部署并绑定到你的账号后，你所有的 Agent 都可以使用。";
   const selectedImage = releaseQuery.data?.images[variant]?.image;
   const oneClickCommand = activeCode
-    ? `curl -fsSL ${activeCode.origin}/api/worker/install.sh | bash -s -- --service ${activeCode.origin} --code ${activeCode.code} --variant ${activeCode.variant}${isHosted ? " --hosted" : ""}`
+    ? `curl -fsSL ${activeCode.origin}/api/worker/install.sh | bash -s -- --service ${activeCode.origin} --code ${activeCode.code} --variant ${activeCode.variant}`
     : "";
 
   return <Dialog open={open} onOpenChange={next => {
@@ -140,10 +128,10 @@ export function BindWorkerDialog({
         event.preventDefault();
         generate.mutate();
       }}>
-        {isHosted && (
+        {isPlatform && (
           <div className="rounded-md border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-xs leading-5 text-muted-foreground">
-            <span className="font-medium text-foreground">宿主机建议：</span>
-            生产托管节点建议使用 Linux + XFS（开启 <code className="font-mono">prjquota</code>）以启用数据盘与系统盘配额限制；节点连上后将自动出现在「托管节点」待纳管区。
+            <span className="font-medium text-foreground">宿主机要求：</span>
+            平台托管节点需使用 Linux + XFS（开启 <code className="font-mono">prjquota</code> 且 Docker 使用 <code className="font-mono">overlay2</code>）以满足数据盘配额、系统盘上限和网络隔离要求。节点绑定后将自动出现在「托管节点」列表中。
           </div>
         )}
         <div className="space-y-1.5">
@@ -191,7 +179,7 @@ export function BindWorkerDialog({
         <div className="space-y-2">
           <p className="font-medium">一键部署（推荐，新机器直接运行）</p>
           <p className="text-xs text-muted-foreground">
-            自动检查 Docker / 安装 Bun、拉取镜像、下载 Worker、完成初始化与绑定并注册后台自启服务。
+            自动检查 Docker / 安装 Bun、拉取镜像、下载 Worker、完成初始化与绑定并注册后台自启服务。归属由绑定码自动决定。
           </p>
           <div className="flex items-start gap-2 rounded-md border bg-muted/30 p-2.5">
             <code className="min-w-0 flex-1 break-all text-xs leading-relaxed">{oneClickCommand}</code>
@@ -205,14 +193,9 @@ export function BindWorkerDialog({
 
         <details className="rounded-md border p-3">
           <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
-            {isHosted ? "已有 --hosted Worker？展开手动绑定命令" : "已有 Worker？展开手动绑定命令"}
+            已有 Worker？展开手动绑定命令
           </summary>
           <div className="mt-3 space-y-2">
-            {isHosted && (
-              <p className="text-xs text-muted-foreground">
-                请确认节点已通过 <code className="font-mono">luna worker init --hosted</code> 初始化，再执行下方绑定命令。
-              </p>
-            )}
             <div className="flex items-center gap-2 rounded-md border p-2">
               <code className="min-w-0 flex-1 break-all text-xs">{`luna worker bind --service ${activeCode.origin}`}</code>
               <Button size="sm" variant="outline" onClick={() => copy(`luna worker bind --service ${activeCode.origin}`, "绑定命令")}>复制命令</Button>
@@ -222,7 +205,7 @@ export function BindWorkerDialog({
               <Button size="sm" variant="outline" onClick={() => copy(activeCode.code, "绑定码")}>复制绑定码</Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              {isHosted ? "绑定完成后无需重启，回到「托管节点」配置可分配容量即可上线。" : "已接入的 Worker 再次运行绑定命令即可，无需重启。"}
+              {isPlatform ? "绑定完成后无需重启，回到「托管节点」登记可分配容量即可上线。" : "已接入的 Worker 再次运行绑定命令即可，无需重启。"}
             </p>
           </div>
         </details>

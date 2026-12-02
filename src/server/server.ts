@@ -6,8 +6,7 @@ import type {AgentLifecycleJob} from "@/agents/agent-lifecycle-store";
 import { getKernel } from "@/server/routes/kernel";
 import {ModelProviderService} from "@/model-providers/service";
 import {createModelProviderRoutes,createModelProviderCallbackRoutes} from "./routes/model-providers";
-import { createAccountWorkerRoutes } from "./routes/account-workers";
-import { createHostedAdminRoutes } from "./routes/hosted-containers";
+import { createWorkerRoutes, createWorkerSpecRoutes, createPlacementRoutes } from "./routes/workers";
 import { createAccountPluginRoutes } from "./routes/account-plugins";
 import type { WorkerSocketData, WorkerStreamSocketData } from "@/runtime/worker-gateway";
 import type { ContainerConsoleSocketData } from "./container-console";
@@ -220,10 +219,11 @@ function createApp(
       .route("/api/agent", agentRoutes)
       .route("/api/accounts", db === undefined ? new Hono() : createAccountRoutes(db))
       .route("/api/account", db === undefined ? new Hono() : new Hono()
-        .route("/", createAccountWorkerRoutes(db))
         .route("/", pluginRegistry ? createAccountPluginRoutes(db, pluginRegistry, modelProviders) : new Hono()))
+      .route("/api/workers", db === undefined ? new Hono() : createWorkerRoutes(db))
+      .route("/api/worker-specs", db === undefined ? new Hono() : createWorkerSpecRoutes(db))
+      .route("/api/placements", db === undefined ? new Hono() : createPlacementRoutes(db))
       .route("/api/platform-settings", db === undefined ? new Hono() : createPlatformSettingsRoutes(db))
-      .route("/api/platform/hosted", db === undefined ? new Hono() : createHostedAdminRoutes(db))
       .route("/api/agents",db === undefined ? new Hono() : createPlatformAgentRoutes(db,resumeChannels))
       .route("/api/lineages", db === undefined ? new Hono() : createLineageInvitePublicRoutes(db))
       .route("/",modelProviders ? createModelProviderCallbackRoutes(modelProviders) : new Hono())

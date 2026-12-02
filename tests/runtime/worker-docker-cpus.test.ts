@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  containerResourceEnv,
   effectiveContainerCpus,
   effectiveCpus,
   effectiveMemoryBytes,
@@ -60,5 +61,42 @@ describe("recommendedWorkerCapacity", () => {
     expect(recommendedWorkerCapacity(2, 4 * GIB)).toBe(1);
     expect(recommendedWorkerCapacity(4, 8 * GIB)).toBe(2);
     expect(recommendedWorkerCapacity(16, 32 * GIB)).toBe(8);
+  });
+});
+
+describe("containerResourceEnv", () => {
+  test("computes resource awareness env vars for fractional, normal, and large CPU limits", () => {
+    expect(containerResourceEnv(0.5, 1 * GIB)).toEqual({
+      LUNA_CPUS: "0.5",
+      LUNA_MEMORY_BYTES: String(1 * GIB),
+      OMP_NUM_THREADS: "1",
+      MAKEFLAGS: "-j1",
+      UV_THREADPOOL_SIZE: "4",
+      GOMAXPROCS: "1",
+    });
+    expect(containerResourceEnv(1.5, 2.5 * GIB)).toEqual({
+      LUNA_CPUS: "1.5",
+      LUNA_MEMORY_BYTES: String(2.5 * GIB),
+      OMP_NUM_THREADS: "1",
+      MAKEFLAGS: "-j1",
+      UV_THREADPOOL_SIZE: "4",
+      GOMAXPROCS: "1",
+    });
+    expect(containerResourceEnv(4, 8 * GIB)).toEqual({
+      LUNA_CPUS: "4",
+      LUNA_MEMORY_BYTES: String(8 * GIB),
+      OMP_NUM_THREADS: "4",
+      MAKEFLAGS: "-j4",
+      UV_THREADPOOL_SIZE: "8",
+      GOMAXPROCS: "4",
+    });
+    expect(containerResourceEnv(16, 32 * GIB)).toEqual({
+      LUNA_CPUS: "16",
+      LUNA_MEMORY_BYTES: String(32 * GIB),
+      OMP_NUM_THREADS: "16",
+      MAKEFLAGS: "-j16",
+      UV_THREADPOOL_SIZE: "16",
+      GOMAXPROCS: "16",
+    });
   });
 });

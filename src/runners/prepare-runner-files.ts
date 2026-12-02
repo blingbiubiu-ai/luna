@@ -57,11 +57,24 @@ export async function prepareRunnerFiles(input: {
         if(invocation.state!=="active" || invocation.settledAt!==null || invocation.runnerContextId!==input.id || invocation.runnerKind!==(context?.runnerKind??"main"))throw new ExecutionError(409,"invocation_preparation_mismatch");
         resolveInvocationScope(db,invocation);
         const resources=new InvocationResources(db,config.paths.home).read(invocationId);
+        const containerResources = runtime.resources({ agentId: invocation.agentId, shadowId: invocation.shadowId });
+        const enrichedContext = context ? {
+          ...context,
+          stableContext: {
+            ...context.stableContext,
+            containerResources: {
+              cpus: containerResources.cpus,
+              memory: containerResources.memory,
+              ...(containerResources.dataDiskGib !== undefined ? { dataDiskGib: containerResources.dataDiskGib } : {}),
+              ...(containerResources.systemDiskGib !== undefined ? { systemDiskGib: containerResources.systemDiskGib } : {}),
+            },
+          },
+        } : undefined;
         const prepared = await runtime.prepareContext({
           protocolVersion:2,invocationId,scope:{agentId:invocation.agentId,shadowId:invocation.shadowId},resources:resources.selection,
           contextId: input.id, runnerId: ownerDirectory(db, input.id),
           scopeKey: context?.runnerKind === "task" ? `task:${context.owner.id}:${input.runner_type}` : `session:${input.id}`,
-          runnerKind: context?.runnerKind ?? "main", ...(context ? { context: { ...context } } : {}),
+          runnerKind: context?.runnerKind ?? "main", ...(enrichedContext ? { context: { ...enrichedContext } } : {}),
           ...(runtime.sharedProject ? { projectId: runtime.sharedProject.projectId } : {}),
           ...(new ShadowRootAccessStore(db).enabled(invocation.shadowId) ? { rootAccess: true } : {}),
           ...soulField(db, invocation),

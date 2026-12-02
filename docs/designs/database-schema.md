@@ -39,25 +39,24 @@ same check and requires an initialized database with an active human user.
 
 ## Scoped routing and configuration
 
-`shadow_worker_routing` stores automatic or bound Worker selection. Missing
-configuration defaults to automatic routing. A composite foreign key keeps the
-Shadow inside its Agent; the store checks on write that a bound Worker belongs
-to the Agent owner's account. CHECK constraints require no
-Worker ID in automatic mode and a Worker ID in bound mode. Workers and their
-paused state live in `account_workers` per `(account_id, worker_id)`. Routing changes do not move historical
-session or task data.
+Migration `0027_unified_workers.sql` unifies personal and platform-managed Workers
+into `workers`, `worker_specs`, and `shadow_placements` (replacing `account_workers`,
+`hosted_workers`, `hosted_specs`, `shadow_worker_routing`, and `hosted_instances`).
+`workers` stores each Worker's manager (`manager_kind = 'account' | 'platform'`,
+`manager_account_id`), `paused` state, and optional registered capacity (`cpus`,
+`memory_mib`, `disk_gib`). `worker_specs` stores the platform preset size catalog.
+`shadow_placements` stores per-Shadow placement, snapshotted resource limits,
+capacity reservation (`reserved`), root approval (`root_allowed`), and lifecycle
+status (`pending`, `active`, `releasing`, `released`, `rejected`), with a partial
+unique index (`shadow_placements_open`) allowing at most one open placement per
+Shadow. Missing placement defaults to account-managed automatic scheduling with
+Runtime default limits; placement changes do not move historical session or task
+data. See [Workers and Placements](workers-and-placements.md).
 
-Migration `0020_hosted_containers.sql` adds `hosted_specs`, `hosted_workers` and
-`hosted_instances` (one open instance per Shadow, enforced by a partial unique index);
-see [Hosted Containers](hosted-containers.md).
-
-Migration `0018_account_resources.sql` moves model profiles (`agent_profiles.account_id`),
-plugin configuration (`account_plugin_configs`) and Worker access (`account_workers`) from
-Agents to their owner accounts in one offline step. Profile names that collide within an
-account get the source Agent name appended; for plugins the enabled, most recently updated
-configuration wins and Agent-bound secrets are cleared; a Worker is paused only when all
-of its former assignments were paused. `agent_plugin_configs` and `agent_worker_access`
-are dropped.
+Migration `0018_account_resources.sql` moved model profiles (`agent_profiles.account_id`),
+plugin configuration (`account_plugin_configs`) and legacy Worker access from
+Agents to their owner accounts in one offline step, dropping `agent_plugin_configs`
+and `agent_worker_access`.
 
 `shadow_model_selections` defaults to following the Agent's active Profile.
 Fixed mode references a validated revision owned by that Agent. Composite

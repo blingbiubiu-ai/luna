@@ -1,10 +1,18 @@
 import { randomId } from "@/lib/random-id";
-import type { WorkerRoutingOption } from "@/components/worker-routing-fields";
-import { ShadowEnvironmentSection, useShadowHosted, type ShadowEnvironmentKind } from "@/components/hosted-container-section";
+import {
+  buildPlacementPayload,
+  defaultPlacementDraft,
+  draftFromPlacement,
+  isPlacementDraftDirty,
+  isPlacementDraftValid,
+  ShadowPlacementSection,
+  useShadowPlacement,
+  type ShadowPlacementDraft,
+} from "@/components/shadow-placement-section";
 import { ModelSelectionField, type ShadowModelChoice } from "@/components/model-selection-field";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { PlusIcon, Loader2Icon, MoreHorizontalIcon, PanelLeftCloseIcon } from "lucide-react";
 import { AgentLifecycleActions, type LifecycleRequest } from "@/app/agents/agent-lifecycle-actions";
 import { useAgentShadows } from "@/components/shadow-picker";
@@ -23,6 +31,14 @@ import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescript
 import { useDashboardAuthSession, useRuntimeStatus } from "@/lib/api";
 import { apiFetch } from "@/lib/api/client";
 import type { DashboardAgentChoice } from "@/lib/api/hooks";
+import {
+  deleteShadowPlacement,
+  listWorkers,
+  putShadowPlacement,
+  workersQueryKey,
+  type DiskLimitIneffective,
+  type PlacementRow,
+} from "@/lib/workers";
 
 export const Route = createFileRoute("/$agentId/settings/channels/")({
   component: ShadowsPage,
@@ -33,7 +49,7 @@ interface ChannelShadow {
   name: string;
   status: string;
   avatarUrl?: string | null;
-  workerRouting?: { mode: "automatic" | "bound"; workerId: string | null };
+  placement?: PlacementRow | null;
   modelSelection?: {mode:"inherit"|"fixed";revisionId:string|null;name:string|null;model:string|null;agentType:string|null;available?:boolean};
 }
 
@@ -94,42 +110,37 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
   });
   if(savedModelChoice && !modelChoices.some(choice=>choice.revisionId===savedModelChoice.revisionId))modelChoices.push(savedModelChoice);
   const modelChanged=modelChoice!==initialModelChoice;
-  const workersPath = "/account/workers";
-  const workers = useQuery({
-    queryKey: [workersPath],
-    queryFn: ({ signal }) => apiFetch<{
-      assignments: {workerId: string; paused: boolean}[];
-      workers: {workerId: string; local: boolean; connected: boolean; revoked: boolean; draining: boolean}[];
-    }>(workersPath, {signal}),
+
+  const accountWorkers = useQuery({
+    queryKey: workersQueryKey("account"),
+    queryFn: ({ signal }) => listWorkers("account", signal),
     refetchInterval: 5000,
   });
-  const routingOptions: WorkerRoutingOption[] = workers.data?.assignments.map(row => {
-    const worker = workers.data!.workers.find(item => item.workerId === row.workerId);
-    const status = row.paused || worker?.draining ? "paused" : !worker?.connected || worker.revoked ? "offline" : "online";
-    return {
-      workerId: row.workerId,
-      local: Boolean(worker?.local),
-      status,
-      label: `${worker?.local ? "同机 Worker · " : ""}${row.workerId} · ${status === "paused" ? "暂停接单" : status === "offline" ? "离线" : "在线"}`,
-    };
-  }) ?? [];
-  const [routingMode, setRoutingMode] = useState<"automatic" | "bound">("automatic");
-  const [boundWorkerId, setBoundWorkerId] = useState("");
-  const [initialRouting, setInitialRouting] = useState({mode: "automatic" as "automatic" | "bound", workerId: ""});
 
   const [editing, setEditing] = useState<Channel | null>(null);
   const [creation, setCreation] = useState<{ key: string; name: string; shadow?: ChannelShadow } | null>(null);
   const [configureBot, setConfigureBot] = useState(false);
   const [target, setTarget] = useState<ChannelShadow | null>(null);
-  const [envKindOverride, setEnvKindOverride] = useState<ShadowEnvironmentKind | null>(null);
-  const [hostedSpecId, setHostedSpecId] = useState("");
-  const hosted = useShadowHosted(agent.id, target?.id);
-  const hostedInstance = target ? (hosted.data?.instance ?? null) : null;
-  const hostedSpecs = hosted.data?.specs ?? [];
-  const hostedActive = hostedInstance?.status === "active";
-  const hostedPending = hostedInstance?.status === "pending";
-  const effectiveEnvKind: ShadowEnvironmentKind = hostedActive ? "hosted" : (envKindOverride ?? (hostedPending ? "hosted" : "worker"));
-  const effectiveHostedSpecId = hostedSpecs.some(spec => spec.id === hostedSpecId) ? hostedSpecId : (hostedSpecs[0]?.id ?? "");
+  const [placementDraft, setPlacementDraft] = useState<ShadowPlacementDraft>(() => defaultPlacementDraft());
+  const [initialPlacementDraft, setInitialPlacementDraft] = useState<ShadowPlacementDraft>(() => defaultPlacementDraft());
+  const placementSyncedRef = useRef<string | null>(null);
+
+  const placementQuery = useShadowPlacement(agent.id, target?.id);
+  const currentPlacement = target ? (placementQuery.data?.placement ?? null) : null;
+  const placementWorkers = placementQuery.data?.workers ?? accountWorkers.data?.workers ?? [];
+  const placementSpecs = placementQuery.data?.specs ?? [];
+
+  // Sync placement draft once when opening editor or after server placement changes
+  const syncKey = creation ? "new" : target ? `${target.id}:${currentPlacement?.id ?? "none"}:${currentPlacement?.updatedAt ?? 0}` : null;
+  useEffect(() => {
+    if (!syncKey || !placementQuery.data) return;
+    if (placementSyncedRef.current === syncKey) return;
+    placementSyncedRef.current = syncKey;
+    const next = draftFromPlacement(target ? placementQuery.data.placement : null, placementQuery.data.specs);
+    setPlacementDraft(next);
+    setInitialPlacementDraft(next);
+  }, [syncKey, target, placementQuery.data]);
+
   const [shadowName, setShadowName] = useState("");
   const [form, setForm] = useState(blank);
   const [busy, setBusy] = useState(false);
@@ -165,14 +176,17 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
   // A Shadow with a Feishu bot may leave its name empty to follow the bot's name.
   const followsBot = Boolean(target && editing?.bindingId);
   const nameReady = Boolean(name) || followsBot;
-  const routingChanged = effectiveEnvKind === "worker" && !hostedActive && (routingMode !== initialRouting.mode || (routingMode === "bound" && boundWorkerId !== initialRouting.workerId));
-  const hostedRequestPendingSubmit = effectiveEnvKind === "hosted" && !hostedInstance && Boolean(effectiveHostedSpecId);
-  const validRouting = effectiveEnvKind === "hosted"
-    ? (Boolean(hostedInstance) || Boolean(effectiveHostedSpecId))
-    : (routingMode === "automatic" || routingOptions.some(worker => worker.workerId === boundWorkerId));
+
+  const placementChanged = isPlacementDraftDirty(placementDraft, initialPlacementDraft, currentPlacement);
+  const placementValid = isPlacementDraftValid(placementDraft, placementWorkers, placementSpecs, currentPlacement);
+  const platformRequestPendingSubmit =
+    placementDraft.manager === "platform"
+    && !(currentPlacement?.managerKind === "platform" && (currentPlacement.status === "pending" || currentPlacement.status === "active" || currentPlacement.status === "releasing"))
+    && Boolean(placementDraft.platformSpecId);
+
   const botChanged = canConfigureBot && configureBot &&
     (!editing || form.appSecret.trim() !== "" || form.chatId.trim() !== editing.chatId || form.enabled !== editing.enabled);
-  const hasChanges = nameChanged || botChanged || routingChanged || modelChanged || hostedRequestPendingSubmit;
+  const hasChanges = nameChanged || botChanged || placementChanged || modelChanged || platformRequestPendingSubmit;
 
   function selectBot(row?: Channel, enabled = true) {
     setForm(row ? {
@@ -187,12 +201,10 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
     const selected=selection?.mode==="fixed" ? selection.revisionId! : "inherit";
     setModelChoice(selected);setInitialModelChoice(selected);
     setSavedModelChoice(selection?.mode==="fixed" ? {revisionId:selection.revisionId!,label:`${selection.name} · ${selection.agentType} · ${selection.model}`,validated:selection.available!==false} : null);
-    const routing = shadow?.workerRouting ?? {mode: "automatic", workerId: null};
-    setRoutingMode(routing.mode);
-    setBoundWorkerId(routing.workerId ?? "");
-    setInitialRouting({mode: routing.mode, workerId: routing.workerId ?? ""});
-    setEnvKindOverride(null);
-    setHostedSpecId("");
+    placementSyncedRef.current = null;
+    const nextDraft = draftFromPlacement(shadow?.placement ?? null, placementSpecs);
+    setPlacementDraft(nextDraft);
+    setInitialPlacementDraft(nextDraft);
     setTarget(shadow ?? null);
     setShadowName(shadow?.name ?? "");
     setCreation(shadow ? null : { key: randomId(), name: "" });
@@ -205,11 +217,12 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
   function closeEditor() {
     setTarget(null);
     setCreation(null);
+    placementSyncedRef.current = null;
   }
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (busy || !agentActive || !nameReady || !validRouting || (!creation && !hasChanges)) return;
+    if (busy || !agentActive || !nameReady || !placementValid || (!creation && !hasChanges)) return;
     setBusy(true);
     setError(null);
     let shadow = target ?? creation?.shadow;
@@ -228,15 +241,19 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
           method:"PUT",body:JSON.stringify(modelChoice==="inherit" ? {mode:"inherit"} : {mode:"fixed",revisionId:modelChoice}),
         });
       }
-      if (effectiveEnvKind === "worker" && !hostedActive && (routingChanged || (creation && routingMode === "bound"))) {
-        await apiFetch(`/agents/${agentPath}/shadows/${encodeURIComponent(shadow.id)}/worker-routing`, {
-          method: "PUT", body: JSON.stringify(routingMode === "automatic" ? {mode: "automatic"} : {mode: "bound", workerId: boundWorkerId}),
-        });
-      }
-      if (hostedRequestPendingSubmit) {
-        await apiFetch(`/agents/${agentPath}/shadows/${encodeURIComponent(shadow.id)}/hosted`, {
-          method: "POST", body: JSON.stringify({ specId: effectiveHostedSpecId }),
-        });
+      const needsPlacementSave = placementChanged || platformRequestPendingSubmit || (
+        Boolean(creation) && (
+          placementDraft.manager === "platform"
+          || placementDraft.routingMode === "bound"
+          || placementDraft.limitMode !== "default"
+        )
+      );
+      if (needsPlacementSave) {
+        // Switching from an active personal placement to a platform placement requires releasing the personal placement first (keep files).
+        if (placementDraft.manager === "platform" && currentPlacement?.managerKind === "account" && currentPlacement.status === "active") {
+          await deleteShadowPlacement(agent.id, shadow.id, false);
+        }
+        await putShadowPlacement(agent.id, shadow.id, buildPlacementPayload(placementDraft));
       }
       if (target && nameChanged) {
         const result = await apiFetch<{ shadow: ChannelShadow }>(`/agents/${agentPath}/shadows/${encodeURIComponent(target.id)}`, {
@@ -253,11 +270,11 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
       }
       setNotice(
         creation
-          ? hostedRequestPendingSubmit
-            ? "分身已创建，托管容器申请已提交审批。"
+          ? platformRequestPendingSubmit
+            ? "分身已创建，平台托管申请已提交审批。"
             : botChanged ? "分身已创建，飞书机器人已绑定。" : "分身已创建。"
-          : hostedRequestPendingSubmit
-            ? "托管容器申请已提交，等待管理员审批。"
+          : platformRequestPendingSubmit
+            ? "平台托管申请已提交，等待管理员审批。"
             : "分身设置已保存。",
       );
       closeEditor();
@@ -268,7 +285,8 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
     } finally {
       await Promise.all([
         client.invalidateQueries({ queryKey }),
-        client.invalidateQueries({ queryKey: ["luna", "hosted"] }),
+        client.invalidateQueries({ queryKey: ["luna", "shadow-placement"] }),
+        client.invalidateQueries({ queryKey: ["luna", "placements"] }),
         shadows.refetch(),
       ]);
       setBusy(false);
@@ -298,21 +316,61 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
 
   const containers = consoles.query.data?.containers ?? [];
   const containerWorkers = consoles.query.data?.workers ?? [];
+  const accountWorkerMap = new Map((accountWorkers.data?.workers ?? []).map(w => [w.workerId, w]));
   const running = cards.filter(shadow => primaryContainer(containers, shadow.id)?.running).length;
   const consoleOpen = consoles.consoles.length > 0;
   const selectedShadow = consoles.consoles.find(item => item.key === consoles.active)?.row.shadowId;
   const unreachable = containerWorkers.filter(worker => worker.error);
 
+  function computeDiskLimitIneffective(shadow: ChannelShadow, row?: ContainerRow): DiskLimitIneffective | null {
+    const p = shadow.placement;
+    if (!p || p.managerKind !== "account" || p.status !== "active") return null;
+    if (p.dataDiskGib === null && p.systemDiskGib === null) return null;
+    const workerId = p.workerId ?? row?.workerId ?? null;
+    if (!workerId) return null;
+    const worker = accountWorkerMap.get(workerId);
+    if (!worker || !worker.connected) return null;
+    const iso = worker.isolation;
+    const dataDisk = p.dataDiskGib !== null && !iso?.dataDiskQuota;
+    const systemDisk = p.systemDiskGib !== null && !iso?.systemDiskLimit;
+    if (!dataDisk && !systemDisk) return null;
+    return {
+      dataDisk,
+      systemDisk,
+      reasons: iso?.reasons?.length ? iso.reasons : ["Worker 未上报磁盘配额能力"],
+    };
+  }
+
   function environmentOf(shadow: ChannelShadow): { env: ShadowEnvironment; row?: ContainerRow } {
     const row = primaryContainer(containers, shadow.id);
-    if (!row) return { env: { state: "cold" } };
-    return { row, env: {
-      state: row.running ? "running" : "stopped", workerId: row.workerId, cpus: row.resources.cpus, memory: row.resources.memory,
-      ...(row.resources.dataDiskGib !== undefined ? { dataDiskGib: row.resources.dataDiskGib } : {}),
-      ...(row.dataDiskUsedBytes !== undefined ? { dataDiskUsedBytes: row.dataDiskUsedBytes } : {}),
-      imageCurrent: imageCurrent(row, containerWorkers), activeJobs: row.activeJobs, activeStreams: row.activeStreams,
-      elsewhere: containers.filter(other => other.shadowId === shadow.id && other !== row).map(other => ({ workerId: other.workerId, running: other.running })),
-    } };
+    const placement = shadow.placement ?? null;
+    const diskLimitIneffective = computeDiskLimitIneffective(shadow, row);
+    if (!row) {
+      return {
+        env: {
+          state: "cold",
+          placement,
+          diskLimitIneffective,
+        },
+      };
+    }
+    return {
+      row,
+      env: {
+        state: row.running ? "running" : "stopped",
+        workerId: row.workerId,
+        cpus: row.resources.cpus,
+        memory: row.resources.memory,
+        ...(row.resources.dataDiskGib !== undefined ? { dataDiskGib: row.resources.dataDiskGib } : {}),
+        ...(row.dataDiskUsedBytes !== undefined ? { dataDiskUsedBytes: row.dataDiskUsedBytes } : {}),
+        imageCurrent: imageCurrent(row, containerWorkers),
+        activeJobs: row.activeJobs,
+        activeStreams: row.activeStreams,
+        elsewhere: containers.filter(other => other.shadowId === shadow.id && other !== row).map(other => ({ workerId: other.workerId, running: other.running })),
+        placement,
+        diskLimitIneffective,
+      },
+    };
   }
 
   function card(shadow: ChannelShadow, compact: boolean) {
@@ -321,9 +379,14 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
     const { env, row } = environmentOf(shadow);
     const active = agentActive && shadow.status === "active";
     const status = bot && botStatus({ enabled: bot.enabled, shadowActive: active, runtime: runtimeChannels.get(bot.id) });
+    const placementSubtitle = shadow.placement?.managerKind === "platform" && shadow.placement.status === "active"
+      ? `平台托管${shadow.placement.workerId ? ` · ${shadow.placement.workerId}` : ""}`
+      : shadow.placement?.managerKind === "account" && shadow.placement.status === "active" && shadow.placement.workerId
+        ? `固定 Worker ${shadow.placement.workerId}`
+        : undefined;
     const subtitle = [
       isBody ? "Dashboard 对话" : undefined,
-      shadow.workerRouting?.mode === "bound" ? `绑定 Worker ${shadow.workerRouting.workerId}` : undefined,
+      placementSubtitle,
       shadow.modelSelection?.mode === "fixed" ? `模型 ${shadow.modelSelection.name} · ${shadow.modelSelection.model}` : undefined,
     ].filter(Boolean).join(" · ");
     const openBlocked = (kind: ConsoleKind) => {
@@ -448,21 +511,16 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
                   else setShadowName(event.target.value);
                 }} />
             </label>
-            <ShadowEnvironmentSection
+            <ShadowPlacementSection
               agentId={agent.id}
               shadowId={target?.id}
-              envKind={effectiveEnvKind}
-              onEnvKindChange={setEnvKindOverride}
-              hostedSpecId={effectiveHostedSpecId}
-              onHostedSpecChange={setHostedSpecId}
-              routingMode={routingMode}
-              boundWorkerId={boundWorkerId}
-              workers={routingOptions}
-              workerDisabled={busy || !agentActive || workers.isLoading || workers.isError}
-              hostedDisabled={busy || !agentActive}
-              workersError={workers.isError}
-              onRoutingModeChange={setRoutingMode}
-              onBoundWorkerChange={setBoundWorkerId}
+              draft={placementDraft}
+              onChange={setPlacementDraft}
+              disabled={busy || !agentActive}
+              onPlacementChanged={() => {
+                placementSyncedRef.current = null;
+                void shadows.refetch();
+              }}
             />
             <ModelSelectionField value={modelChoice} choices={modelChoices}
               activeLabel={modelStatus.data?.active ? `${modelStatus.data.active.name} · ${modelStatus.data.active.model}` : null}
@@ -506,14 +564,14 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
               </label>
             </fieldset>}
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-            <Button disabled={busy || !agentActive || !nameReady || !validRouting || (!creation && !hasChanges)} type="submit" className="w-full">
+            <Button disabled={busy || !agentActive || !nameReady || !placementValid || (!creation && !hasChanges)} type="submit" className="w-full">
               {busy && <Loader2Icon className="size-4 animate-spin" />}
               {busy
                 ? "正在保存…"
                 : creation && !creation.shadow
-                  ? (hostedRequestPendingSubmit ? "创建分身并提交审批" : "创建分身")
-                  : hostedRequestPendingSubmit && !nameChanged && !botChanged && !modelChanged
-                    ? "提交托管容器申请"
+                  ? (platformRequestPendingSubmit ? "创建分身并提交审批" : "创建分身")
+                  : platformRequestPendingSubmit && !nameChanged && !botChanged && !modelChanged
+                    ? "提交平台托管申请"
                     : "保存并应用"}
             </Button>
           </form>

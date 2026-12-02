@@ -99,7 +99,7 @@ Core rules:
 - [Agent And Shadow Ownership](designs/platform-agents-and-shadows.md)
 - [Agent Configuration](designs/agent-configuration.md)
 - [Model Gateway](designs/model-gateway.md)
-- [Hosted Containers](designs/hosted-containers.md)
+- [Workers And Placements](designs/workers-and-placements.md)
 - [Worker Storage](designs/worker-storage-layout.md)
 - [Runner Images](designs/runner-image-variants.md)
 - [Database Schema](designs/database-schema.md)

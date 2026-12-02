@@ -30,10 +30,10 @@ export interface Health {
   desiredRevision?: string | undefined;
   error?: string | undefined;
   projects?: string[] | undefined;
-  /** A Worker in hosted mode reports whether each hosted-container guarantee is enforced on its host. */
-  hosted?: HostedReadiness | undefined;
+  /** Every Worker probes and reports host isolation capabilities (disk quotas, network isolation). */
+  isolation?: IsolationReadiness | undefined;
 }
-export interface HostedReadiness { dataDiskQuota: boolean; systemDiskLimit: boolean; networkIsolation: boolean; reasons: string[] }
+export interface IsolationReadiness { dataDiskQuota: boolean; systemDiskLimit: boolean; networkIsolation: boolean; reasons: string[] }
 export interface WorkerRecord { reverse?: boolean | undefined; workerId: string; endpoint: string; executorHost: string; executorPortStart: number; executorPortEnd: number; draining: boolean; lastSeen: number; lastHeartbeatAt?: number; health: Health | null; }
 
 /** Placement reads public state; control tokens stay in the private Runtime database. */
@@ -93,7 +93,7 @@ export class WorkerRegistry {
     await Promise.all(this.list().map(async (worker) => {
       try {
         if (worker.reverse) return;
-        const health = z.object({ workerId: Id, imageDigest: z.string(), capacity: z.number().int().positive(), occupied: z.number().int().nonnegative(), ready:z.boolean().optional(), capabilities:z.array(z.string()).optional(), projects:z.array(Id).optional() }).strict().parse(await this.client(worker.workerId).call("GET", "/v1/health", undefined, AbortSignal.timeout(2000)));
+        const health = z.object({ workerId: Id, imageDigest: z.string(), capacity: z.number().int().positive(), occupied: z.number().int().nonnegative(), ready: z.boolean().optional(), capabilities: z.array(z.string()).optional(), projects: z.array(Id).optional(), isolation: z.object({ dataDiskQuota: z.boolean(), systemDiskLimit: z.boolean(), networkIsolation: z.boolean(), reasons: z.array(z.string()) }).optional() }).parse(await this.client(worker.workerId).call("GET", "/v1/health", undefined, AbortSignal.timeout(2000)));
         if (health.workerId !== worker.workerId) return;
         const current = this.require(worker.workerId); current.health = health; current.lastSeen = Date.now(); current.lastHeartbeatAt = current.lastSeen; this.save(current);
       } catch { /* Retain last observed identity; offline is derived from age. */ }

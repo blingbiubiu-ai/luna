@@ -1,6 +1,6 @@
 import {createAgentContainerRoutes} from "./agent-containers";
 import {createAgentTaskRoleRoutes} from "./agent-task-roles";
-import {createShadowHostedRoutes} from "./hosted-containers";
+import {createShadowPlacementRoutes} from "./workers";
 import {createShadowRootAccessRoutes} from "./shadow-root-access";
 import { createAgentKnowledgeSourceRoutes } from "./agent-knowledge-source";
 import {createAgentMemoryRoutes} from "./agent-memories";
@@ -14,22 +14,17 @@ import { z } from "zod";
 import type { DrizzleDB } from "@/data";
 import { AgentError, AgentStore } from "@/agents/agent-store";
 import { loadDashboardUserRows } from "@/dashboard-api/user-display";
-import { ShadowWorkerRoutingStore } from "@/agents/shadow-worker-routing-store";
+import { PlacementStore, WorkerStore } from "@/workers";
 import { ShadowModelSelectionStore } from "@/agents/shadow-model-selection-store";
 import { AuthorizationRuleStore } from "../policy/authorization-rule-store";
 import { AgentSettingsStore, messageDefaults } from "@/agents/agent-settings-store";
 import { PlatformSettingsStore } from "@/platform/platform-settings-store";
 import { ChatListeningStore } from "@/sessions/chat-listening-store";
-import { AccountWorkerStore } from "@/agents/account-worker-store";
 import { isGuardResponse, requireDashboardOnly } from "../auth/guards";
 import { getKernel } from "./kernel";
 
 const statusInput = z.object({status: z.enum(["active", "disabled", "deleted"])}).strict();
 const nameInput = z.object({name: z.string().trim().min(1).max(100)}).strict();
-const routingInput = z.discriminatedUnion("mode", [
-  z.object({ mode: z.literal("automatic") }).strict(),
-  z.object({ mode: z.literal("bound"), workerId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).strict(),
-]);
 const modelSelectionInput = z.discriminatedUnion("mode",[
   z.object({mode:z.literal("inherit")}).strict(),
   z.object({mode:z.literal("fixed"),revisionId:z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)}).strict(),
@@ -55,7 +50,7 @@ export function createPlatformAgentRoutes(db: DrizzleDB, resumeChannels?: (job: 
     .route("/",createAgentKnowledgeSourceRoutes(db))
     .route("/",createAccountLinkRoutes(db))
     .route("/",createAgentContainerRoutes(db))
-    .route("/",createShadowHostedRoutes(db))
+    .route("/",createShadowPlacementRoutes(db))
     .route("/",createShadowRootAccessRoutes(db))
     .route("/",createAgentTaskRoleRoutes(db))
     .use("*", async (c, next) => {
@@ -123,9 +118,10 @@ export function createPlatformAgentRoutes(db: DrizzleDB, resumeChannels?: (job: 
         try {
           const gateway = getKernel().executionRuntime?.gateway;
           if (!gateway) return;
-          const assigned = new Set(
-            new AccountWorkerStore(db).list(accountId).map(row => row.workerId),
-          );
+          const assigned = new Set([
+            ...new WorkerStore(db).list({ manager: "account", accountId }).map(row => row.workerId),
+            ...new PlacementStore(db).agentWorkerIds(agentId),
+          ]);
           const idleTimeoutMs = saved.pty.idleTimeoutMinutes * 60_000;
           const online = gateway.list().filter(w => assigned.has(w.workerId) && w.connected && !w.revoked);
           await Promise.all(online.map(w =>
@@ -157,23 +153,18 @@ export function createPlatformAgentRoutes(db: DrizzleDB, resumeChannels?: (job: 
       listening.set(chat.shadowId, chat.chatId, enabled, store.ownerUserId(agentId));
       return c.json({listening: enabled});
     })
-    .get("/:agentId/shadows/:shadowId/worker-routing", c => c.json({ routing: new ShadowWorkerRoutingStore(db).read(actor(c), c.req.param()) }))
     .get("/:agentId/shadows/:shadowId/model-selection",c=>c.json({selection:new ShadowModelSelectionStore(db).read(actor(c),c.req.param())}))
     .put("/:agentId/shadows/:shadowId/model-selection",async c=>{
       const selection=new ShadowModelSelectionStore(db).save(actor(c),c.req.param(),modelSelectionInput.parse(await c.req.json()));
       return c.json({selection});
     })
-    .put("/:agentId/shadows/:shadowId/worker-routing", async c => {
-      const input = routingInput.parse(await c.req.json());
-      const routing = new ShadowWorkerRoutingStore(db).save(actor(c), c.req.param(),
-        input.mode === "automatic" ? {mode: "automatic", workerId: null} : input);
-      return c.json({routing});
-    })
     .get("/:agentId/shadows", c => {
-      const routing = new ShadowWorkerRoutingStore(db);
+      const placements = new PlacementStore(db);
       const shadowUsers = new Map(loadDashboardUserRows(db, c.req.param("agentId")).map(user => [user.id, user]));
       return c.json({shadows: store.listShadows(actor(c), c.req.param("agentId")).map(shadow => ({
-        ...shadow, avatarUrl: shadowUsers.get(shadow.replyUserId)?.avatarUrl ?? null, workerRouting: routing.get({agentId: shadow.agentId, shadowId: shadow.id}),
+        ...shadow,
+        avatarUrl: shadowUsers.get(shadow.replyUserId)?.avatarUrl ?? null,
+        placement: placements.openForShadow(shadow.id) ?? null,
         modelSelection: new ShadowModelSelectionStore(db).view({agentId:shadow.agentId,shadowId:shadow.id}),
       }))});
     })

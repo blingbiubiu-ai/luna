@@ -140,7 +140,7 @@ test("Service reconciles each capable connected Worker once per interval and ans
   const db = openExecutionDatabase(":memory:");
   try {
     const config = RuntimeConfig.parse({ runtimeId: "runtime", serviceId: "service", dataRoot: "/unused", serviceToken: "s".repeat(43), adminToken: "a".repeat(43), homeWorkerId: "home" });
-    const scheduler = new RuntimeScheduler(db, config, new TokenAuthority(db), () => []);
+    const scheduler = new RuntimeScheduler(db, config, new TokenAuthority(db), { allowedWorkers: () => [], boundWorker: () => undefined, resources: () => undefined, onBound: () => {} });
     const calls: { workerId: string; method: string; path: string; body?: unknown }[] = [];
     for (const [workerId, capabilities] of [["capable", ["scope-reconcile-v1"]], ["old", ["shadow-scope-v2"]]] as const) {
       scheduler.workers.register({ reverse: true, workerId, endpoint: "http://127.0.0.1:9999", controlToken: "w".repeat(43), executorHost: "127.0.0.1", executorPortStart: 41000, executorPortEnd: 41100 });

@@ -21,7 +21,7 @@ export class RuntimeFiles {
     if(inputScope.scopeKey!==request.scopeKey || inputScope.projectId!==request.projectId)throw new ExecutionError(409,"context_preparation_mismatch");
     this.scheduler.placements.require(prepared.scope,prepared.workerId,prepared.scope.placementGeneration,request.contextId);
     const route=this.scheduler.placements.bindContext(prepared.scope,request.contextId,request.scopeKey,
-      this.scheduler.allowedWorkers?.(prepared.scope, {includePaused: true})??[],request.projectId,request.operation.kind!=="provision");
+      this.scheduler.resolver?.allowedWorkers(prepared.scope, {includePaused: true})??[],request.projectId,request.operation.kind!=="provision");
     // Worker context preparation already created these directories. Provision is
     // a path lookup; the Job reservation owns container creation/resource changes.
     if(request.operation.kind==="provision")return {home:prepared.home,cwd:prepared.cwd};

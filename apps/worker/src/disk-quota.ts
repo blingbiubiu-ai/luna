@@ -1,12 +1,12 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { platform } from "node:os";
 import { join, resolve } from "node:path";
-import { hostedSeccompProfile, profileName } from "./hosted-seccomp";
+import { seccompProfile, profileName } from "./seccomp";
 import { ExecutionError, type SqlDatabase } from "@luna/execution-store";
 import type { ResourceScope } from "@luna/host-runtime/scoped-runner-resources";
 
 export type DockerRunner = (args: string[]) => Promise<string>;
-export interface HostedReadiness { dataDiskQuota: boolean; systemDiskLimit: boolean; networkIsolation: boolean; reasons: string[] }
+export interface IsolationReadiness { dataDiskQuota: boolean; systemDiskLimit: boolean; networkIsolation: boolean; reasons: string[] }
 
 /** First project ID handed out; lower IDs are left to the host administrator. */
 const FIRST_PROJECT_ID = 100_000;
@@ -14,6 +14,7 @@ const NETWORK_ICC = "com.docker.network.bridge.enable_icc";
 const USAGE_CACHE_TTL_MS = 60_000;
 
 interface MountEntry { mountPoint: string; fsType: string; options: string[] }
+interface NetworkInspectEntry { Options?: Record<string, string>; Containers?: Record<string, unknown> }
 
 /** The mount containing `path`, from /proc/self/mountinfo (Linux only). */
 export function mountFor(path: string, mountinfo: string): MountEntry | undefined {
@@ -41,12 +42,13 @@ export function projectQuotaReason(path: string, mount: MountEntry | undefined):
 }
 
 /**
- * Hard limits for hosted containers. The Shadow HOME gets an XFS project quota; setting it needs
- * host root, so a short-lived privileged helper container enters the host's namespaces and runs
- * the host's `xfs_quota`. Arguments are passed positionally, never interpolated into the script.
+ * Container isolation and disk-limit enforcement for every Worker. The Shadow HOME gets an XFS
+ * project quota when supported and requested; setting it needs host root, so a short-lived
+ * privileged helper container enters the host's namespaces and runs the host's `xfs_quota`.
+ * Arguments are passed positionally, never interpolated into the script.
  */
-export class HostedDisk {
-  readiness: HostedReadiness = { dataDiskQuota: false, systemDiskLimit: false, networkIsolation: false, reasons: ["not checked"] };
+export class DiskQuota {
+  readiness: IsolationReadiness = { dataDiskQuota: false, systemDiskLimit: false, networkIsolation: false, reasons: ["not checked"] };
   private usageCache: { expiresAt: number; byProjectId: Map<number, number> } | undefined;
   private usageInFlight: Promise<Map<number, number>> | undefined;
   constructor(private readonly db: SqlDatabase, private readonly docker: DockerRunner,
@@ -54,8 +56,38 @@ export class HostedDisk {
     db.exec(`CREATE TABLE IF NOT EXISTS worker_quota_projects (shadow_id TEXT PRIMARY KEY, project_id INTEGER NOT NULL UNIQUE)`);
   }
 
-  /** Check the host once at startup; a Worker that is not ready still runs, and the platform shows why. */
-  async check(): Promise<HostedReadiness> {
+  /**
+   * Ensure the Worker's Docker network exists with inter-container communication disabled.
+   * If an existing network has ICC enabled and no containers are attached, recreate it isolated;
+   * if containers are still attached, leave it alone and `check()` will report it in `reasons`.
+   */
+  async ensureNetwork(): Promise<void> {
+    let raw: string;
+    try {
+      raw = await this.docker(["network", "inspect", this.config.network]);
+    } catch {
+      await this.docker(DiskQuota.networkCreateArgs(this.config.network));
+      return;
+    }
+    let network: NetworkInspectEntry | undefined;
+    try {
+      [network] = JSON.parse(raw) as NetworkInspectEntry[];
+    } catch {
+      return;
+    }
+    if (network?.Options?.[NETWORK_ICC] === "false") return;
+    const connected = Object.keys(network?.Containers ?? {});
+    if (connected.length > 0) return;
+    try {
+      await this.docker(["network", "rm", this.config.network]);
+      await this.docker(DiskQuota.networkCreateArgs(this.config.network));
+    } catch {
+      // Leave for `check()` to report in readiness.reasons if removal raced with a container attach.
+    }
+  }
+
+  /** Check the host once at startup; a Worker that is not fully isolated still runs, and reports why. */
+  async check(): Promise<IsolationReadiness> {
     const reasons: string[] = [];
     const linux = platform() === "linux" && existsSync("/proc/self/mountinfo");
     const mountinfo = linux ? readFileSync("/proc/self/mountinfo", "utf8") : "";
@@ -74,25 +106,30 @@ export class HostedDisk {
     if (systemReason) reasons.push(`system disk: ${systemReason}`);
     let networkReason: string | undefined;
     try {
-      const [network] = JSON.parse(await this.docker(["network", "inspect", this.config.network])) as { Options?: Record<string, string> }[];
-      if (network?.Options?.[NETWORK_ICC] !== "false") networkReason = `network ${this.config.network} allows container-to-container traffic; remove it so the Worker recreates it isolated`;
+      const [network] = JSON.parse(await this.docker(["network", "inspect", this.config.network])) as NetworkInspectEntry[];
+      if (network?.Options?.[NETWORK_ICC] !== "false") {
+        const connected = Object.keys(network?.Containers ?? {}).length;
+        networkReason = connected > 0
+          ? `network ${this.config.network} allows container-to-container traffic (${connected} connected container(s)); stop them and restart the Worker to recreate it isolated`
+          : `network ${this.config.network} allows container-to-container traffic; remove it so the Worker recreates it isolated`;
+      }
     } catch { networkReason = `network ${this.config.network} is missing`; }
     if (networkReason) reasons.push(networkReason);
     this.readiness = { dataDiskQuota: !dataReason, systemDiskLimit: !systemReason, networkIsolation: !networkReason, reasons };
     return this.readiness;
   }
 
-  /** `docker network create` options for a hosted Worker: no traffic between containers. */
+  /** `docker network create` options for every Worker: no traffic between containers. */
   static networkCreateArgs(network: string): string[] { return ["network", "create", "-o", `${NETWORK_ICC}=false`, network]; }
 
   /**
    * `docker run` options keeping files in their quota project: a seccomp profile refusing
-   * FS_IOC_FSSETXATTR. Applies on every hosted Worker; the profile's name carries its hash, so a
+   * FS_IOC_FSSETXATTR. Applies on every Worker; the profile's name carries its hash, so a
    * changed profile replaces containers once idle.
    */
   seccompArgs(): string[] {
     if (!this.seccompFile) {
-      const profile = hostedSeccompProfile();
+      const profile = seccompProfile();
       const file = join(this.config.dataRoot, profileName(profile));
       if (!existsSync(file)) writeFileSync(file, profile, { mode: 0o644 });
       this.seccompFile = file;
@@ -101,7 +138,7 @@ export class HostedDisk {
   }
   private seccompFile: string | undefined;
 
-  /** `docker run` options limiting the writable system layer. */
+  /** `docker run` options limiting the writable system layer when supported. */
   systemDiskArgs(systemDiskGib: number | undefined): string[] {
     return systemDiskGib && this.readiness.systemDiskLimit ? ["--storage-opt", `size=${systemDiskGib}G`] : [];
   }
@@ -168,7 +205,7 @@ export class HostedDisk {
   }
 
   private quota(script: string, args: string[]): Promise<string> {
-    return this.docker(HostedDisk.helperArgs(this.config.imageDigest, script, args));
+    return this.docker(DiskQuota.helperArgs(this.config.imageDigest, script, args));
   }
   /** A privileged one-shot container in the host's PID namespace; nsenter runs the script in the host's mount namespace. */
   static helperArgs(image: string, script: string, args: string[]): string[] {

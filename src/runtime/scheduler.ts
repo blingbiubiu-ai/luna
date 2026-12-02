@@ -1,5 +1,6 @@
 import type {ResourceScope} from "@luna/host-runtime/scoped-runner-resources";
-import {ShadowPlacements, type BoundWorkerResolver} from "./shadow-placements";
+import {ShadowPlacements} from "./shadow-placements";
+import type {PlacementResolver} from "./placement-resolver";
 import { ContextPreparationManager } from "./context-preparation";
 import { CONTEXT_RESET_NOTICE, retryableDelivery } from "./delivery";
 import { existsSync, rmSync } from "node:fs";
@@ -21,11 +22,6 @@ interface PrivateCredential { credentialId: string; token: string; }
 interface PreparationReply { handle: unknown; controlCredential: PrivateCredential; }
 interface CancelPreparationReply { state: string; handle?: unknown; controlCredential?: PrivateCredential; }
 
-/** Per-Shadow container limits from Service (hosted containers); undefined uses the Runtime-wide defaults. */
-export type ResourceOverride = (scope: ResourceScope) => { cpus: number; memory: string; dataDiskGib: number; systemDiskGib: number } | undefined;
-export type AllowedWorkers = (scope: ResourceScope, options?: {includePaused?: boolean}) => readonly string[];
-
-/** Reconciles durable assignments; uncertain execution always stays on its original Worker. */
 /** Expected waits before execution; these never count toward the preparation failure deadline. */
 const PREPARATION_WAIT_CODES = new Set(["capacity_exhausted", "context_busy", "preparation_cancellation_pending"]);
 
@@ -37,18 +33,25 @@ export class RuntimeScheduler {
   readonly placements:ShadowPlacements;
   readonly preparation: ContextPreparationManager;
   readonly mode: RuntimeModeController;
-  /** The container limits of a Shadow's environment: its hosted spec, or the Runtime-wide defaults. */
+  /** The container limits of a Shadow's environment: its placement snapshot, or the Runtime-wide defaults. */
   resources(scope: ResourceScope): EnvironmentSpec["resources"] {
-    const override = this.resourceOverride?.(scope);
-    return override ? { ...this.config.resources, ...override } : this.config.resources;
+    const override = this.resolver?.resources(scope);
+    if (!override) return this.config.resources;
+    return {
+      ...this.config.resources,
+      ...(override.cpus !== undefined ? { cpus: override.cpus } : {}),
+      ...(override.memory !== undefined ? { memory: override.memory } : {}),
+      ...(override.dataDiskGib !== undefined ? { dataDiskGib: override.dataDiskGib } : {}),
+      ...(override.systemDiskGib !== undefined ? { systemDiskGib: override.systemDiskGib } : {}),
+    };
   }
   isContextFileBusy: (contextId: string) => boolean = () => false;
   private readonly inflight = new Set<string>();
   private stopping = false;
-  constructor(private readonly db: SqlDatabase, readonly config: RuntimeConfig, private readonly grants: TokenAuthority, readonly allowedWorkers?: AllowedWorkers,readonly preparationSettled?:(id:string)=>boolean,boundWorker?: BoundWorkerResolver,private readonly resourceOverride?: ResourceOverride) {
+  constructor(private readonly db: SqlDatabase, readonly config: RuntimeConfig, private readonly grants: TokenAuthority, readonly resolver?: PlacementResolver, readonly preparationSettled?: (id: string) => boolean) {
     this.jobs = new SchedulerStore(db); this.events = new RuntimeEventStore(db);
     this.workers = new WorkerRegistry(db, config.homeWorkerId); this.contexts = new ContextRouter(db, this.workers);
-    this.placements=new ShadowPlacements(db,this.workers,boundWorker);
+    this.placements = new ShadowPlacements(db, this.workers, resolver);
     this.preparation = new ContextPreparationManager(db, this);
     db.exec(`CREATE TABLE IF NOT EXISTS runtime_bindings (job_id TEXT PRIMARY KEY,body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runtime_released_jobs (job_id TEXT PRIMARY KEY);`);
@@ -182,7 +185,7 @@ export class RuntimeScheduler {
         if(current.job.resourceRevision!==prepared.resourceRevision)throw new ExecutionError(409,"resource_revision_changed");
         this.placements.require(prepared.scope,prepared.workerId,prepared.scope.placementGeneration,current.job.runnerContextId);
         const route=this.placements.bindContext(prepared.scope,current.job.runnerContextId,current.job.scopeKey,
-          this.allowedWorkers?.(prepared.scope)??[],current.job.projectId);
+          this.resolver?.allowedWorkers(prepared.scope)??[],current.job.projectId);
         this.contexts.requireCapacity(route.workerId);
         if (current.contextWorkerId && current.contextWorkerId !== route.workerId) {
           const previous = this.db.prepare("SELECT 1 FROM runtime_previous_preparations WHERE invocation_id=? AND worker_id=?")

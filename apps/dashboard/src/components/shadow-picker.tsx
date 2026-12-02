@@ -13,12 +13,14 @@ import { apiFetch } from "@/lib/api/client";
 import { dashboardAgentsKey } from "@/lib/api/hooks";
 import { cn } from "@/lib/utils";
 
+import type { PlacementRow } from "@/lib/workers";
+
 interface ShadowChoice {
   id: string;
   name: string;
   status: string;
   avatarUrl?: string | null;
-  workerRouting?: { mode: "automatic" | "bound"; workerId: string | null };
+  placement?: PlacementRow | null;
   modelSelection?: {
     mode: "inherit" | "fixed";
     revisionId: string | null;

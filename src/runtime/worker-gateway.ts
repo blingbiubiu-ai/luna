@@ -8,12 +8,12 @@ import { ReverseChannel } from "@luna/execution-transport";
 import { z } from "zod";
 import { CONTAINER_STREAM_TOKEN_HEADER, ContainerStreamEnd, Id, type ContainerStreamOpen } from "@luna/runner-protocol";
 import type { RuntimeScheduler } from "./scheduler";
+import type { PlacementResolver, WorkerBindTarget } from "./placement-resolver";
 import { getWorkerReleaseManifest, readWorkerBundle, renderWorkerInstallScript } from "./worker-release";
 export type WorkerResourceSource=(scope:ResourceScope,digest:string)=>ScopedResourceBundle|undefined;
-/** A binding code pairs a Worker with one account or the platform hosted pool. */
-export interface WorkerBindingTarget { accountId: string; hosted?: boolean }
-export const PLATFORM_HOSTED_OWNER = "platform:hosted";
-export type AssignBoundWorker = (target: WorkerBindingTarget, workerId: string) => void;
+/** A binding code pairs a Worker with one account or the platform manager. */
+export type WorkerBindingTarget = WorkerBindTarget;
+export const PLATFORM_MANAGER = "platform";
 export interface WorkerSocketData { workerId: string; gateway: WorkerGateway; channel?: ReverseChannel; }
 export interface ContainerStreamHandlers { data(bytes: Uint8Array): void; close(reason: string): void; }
 export interface ContainerStreamHandle { write(bytes: Uint8Array): void; resize(cols: number, rows: number): void; close(): void; }
@@ -61,14 +61,14 @@ const healthSchema = z.object({
   desiredRevision: z.string().optional(),
   error: z.string().max(512).optional(),
   projects: z.array(Id).max(256),
-  hosted: z.object({ dataDiskQuota: z.boolean(), systemDiskLimit: z.boolean(), networkIsolation: z.boolean(),
-    reasons: z.array(z.string().max(512)).max(16) }).strict().optional(),
+  isolation: z.object({ dataDiskQuota: z.boolean(), systemDiskLimit: z.boolean(), networkIsolation: z.boolean(),
+    reasons: z.array(z.string().max(512)).max(16) }).optional(),
 });
 /** The public Service listener authenticates Worker traffic independently of dashboard sessions. */
 export class WorkerGateway {
   private sockets = new Map<string, ServerWebSocket<WorkerSocketData>>();
   private streams = new Map<string, StreamState>();
-  constructor(private db: SqlDatabase, readonly scheduler: RuntimeScheduler, private readonly resourceSource?:WorkerResourceSource, private readonly assignBoundWorker?: AssignBoundWorker) {
+  constructor(private db: SqlDatabase, readonly scheduler: RuntimeScheduler, private readonly resourceSource?: WorkerResourceSource, private readonly resolver?: Pick<PlacementResolver, "onBound">) {
     db.exec("CREATE TABLE IF NOT EXISTS worker_bind_codes(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS worker_bindings(worker_id TEXT PRIMARY KEY,token_hash TEXT UNIQUE NOT NULL,revoked INTEGER NOT NULL DEFAULT 0)");
     // Binding codes expire after ten minutes; the former per-Agent target table is discarded.
     db.exec(`DROP TABLE IF EXISTS worker_bind_targets;
@@ -82,6 +82,9 @@ export class WorkerGateway {
     if (!bindCols.some(col => col.name === "mode")) {
       db.exec("ALTER TABLE worker_bind_accounts ADD COLUMN mode TEXT NOT NULL DEFAULT 'account'");
     }
+    // One-shot migration from legacy hosted pool naming to unified manager naming.
+    db.exec(`UPDATE worker_owners SET owner_user_id = 'platform' WHERE owner_user_id = 'platform:hosted';
+      UPDATE worker_bind_accounts SET mode = 'platform' WHERE mode = 'hosted';`);
   }
   createCode(target: WorkerBindingTarget): { code: string; expiresAt: number } {
     const code = randomBytes(32).toString("base64url"); const expiresAt = Date.now() + 10 * 60000;
@@ -90,20 +93,20 @@ export class WorkerGateway {
       this.db.prepare("DELETE FROM worker_bind_codes WHERE expires<=?").run(Date.now());
       this.db.prepare("INSERT INTO worker_bind_codes VALUES (?,?)").run(hash, expiresAt);
       this.db.prepare("INSERT INTO worker_bind_accounts (hash, account_id, mode) VALUES (?,?,?)")
-        .run(hash, target.accountId, target.hosted ? "hosted" : "account");
+        .run(hash, target.accountId, target.manager);
     });
     return { code, expiresAt };
   }
   isLocal(workerId: string): boolean {
     return workerId === this.scheduler.config.homeWorkerId;
   }
-  isHostedPool(workerId: string): boolean {
-    return this.owner(workerId) === PLATFORM_HOSTED_OWNER;
+  isPlatformManaged(workerId: string): boolean {
+    return this.owner(workerId) === PLATFORM_MANAGER;
   }
-  hostedPoolWorkerIds(): string[] {
+  platformManagedWorkerIds(): string[] {
     return (this.db.prepare(
       "SELECT o.worker_id FROM worker_owners o JOIN worker_bindings b ON b.worker_id = o.worker_id WHERE o.owner_user_id = ? AND b.revoked = 0",
-    ).all(PLATFORM_HOSTED_OWNER) as { worker_id: string }[]).map(row => row.worker_id);
+    ).all(PLATFORM_MANAGER) as { worker_id: string }[]).map(row => row.worker_id);
   }
   owner(workerId: string): string | undefined {
     return (this.db.prepare("SELECT owner_user_id FROM worker_owners WHERE worker_id=?").get(workerId) as
@@ -159,26 +162,26 @@ export class WorkerGateway {
             .get(hash) as { accountId: string; mode?: string } | undefined;
           const row = this.db.prepare("DELETE FROM worker_bind_codes WHERE hash=? AND expires>? RETURNING hash").get(hash, Date.now());
           if (!row || !rawTarget) throw new ExecutionError(401, "binding_code_invalid_or_expired");
-          const target: WorkerBindingTarget = { accountId: rawTarget.accountId, hosted: rawTarget.mode === "hosted" };
-          if (!this.assignBoundWorker) throw new ExecutionError(503, "worker_assignment_unavailable");
+          const target: WorkerBindingTarget = { accountId: rawTarget.accountId, manager: rawTarget.mode === "platform" ? "platform" : "account" };
+          if (!this.resolver) throw new ExecutionError(503, "worker_assignment_unavailable");
           if (existingWorkerId) {
             const owner = this.owner(existingWorkerId);
             // The shared local Worker is authorized by Service's assignment policy;
             // its first binding owner does not exclude other platform administrators.
-            const allowedHostedRebind = target.hosted && (owner === PLATFORM_HOSTED_OWNER || owner === target.accountId);
-            if (!allowedHostedRebind && owner !== target.accountId && !this.isLocal(existingWorkerId))
+            const allowedPlatformRebind = target.manager === "platform" && (owner === PLATFORM_MANAGER || owner === target.accountId);
+            if (!allowedPlatformRebind && owner !== target.accountId && !this.isLocal(existingWorkerId))
               throw new ExecutionError(403, "worker_access_denied");
             if (owner === undefined) {
-              this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(existingWorkerId, target.hosted ? PLATFORM_HOSTED_OWNER : target.accountId);
-            } else if (target.hosted && owner !== PLATFORM_HOSTED_OWNER && !this.isLocal(existingWorkerId)) {
-              this.db.prepare("UPDATE worker_owners SET owner_user_id=? WHERE worker_id=?").run(PLATFORM_HOSTED_OWNER, existingWorkerId);
+              this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(existingWorkerId, target.manager === "platform" ? PLATFORM_MANAGER : target.accountId);
+            } else if (target.manager === "platform" && owner !== PLATFORM_MANAGER && !this.isLocal(existingWorkerId)) {
+              this.db.prepare("UPDATE worker_owners SET owner_user_id=? WHERE worker_id=?").run(PLATFORM_MANAGER, existingWorkerId);
             }
-            this.assignBoundWorker(target, existingWorkerId);
+            this.resolver.onBound(target, existingWorkerId);
             return { workerId: existingWorkerId };
           }
           const workerId = randomUUID(); const token = randomBytes(32).toString("base64url"); this.register(workerId, token);
-          this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(workerId, target.hosted ? PLATFORM_HOSTED_OWNER : target.accountId);
-          this.assignBoundWorker(target, workerId);
+          this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(workerId, target.manager === "platform" ? PLATFORM_MANAGER : target.accountId);
+          this.resolver.onBound(target, workerId);
           return { workerId, token, runtimeId: this.scheduler.config.runtimeId, projectId: this.scheduler.config.sharedProject?.projectId ?? "shared" };
         });
         return Response.json(result, { headers: { "cache-control": "no-store" } });
@@ -189,9 +192,9 @@ export class WorkerGateway {
         const params=new URL(request.url).searchParams;
         if([...params.keys()].length!==new Set(params.keys()).size)throw new ExecutionError(422,"invalid_resource_request");
         const scope=ExecutionScope.parse({...Object.fromEntries(params),placementGeneration:Number(params.get("placementGeneration"))});
-        if(!this.resourceSource || !this.scheduler.allowedWorkers)throw new ExecutionError(409,"resource_source_unconfigured");
+        if(!this.resourceSource || !this.scheduler.resolver)throw new ExecutionError(409,"resource_source_unconfigured");
         this.scheduler.placements.require(scope,workerId,scope.placementGeneration);
-        if(!this.scheduler.allowedWorkers(scope, {includePaused: true}).includes(workerId))throw new ExecutionError(403,"agent_worker_access_denied");
+        if(!this.scheduler.resolver.allowedWorkers(scope, {includePaused: true}).includes(workerId))throw new ExecutionError(403,"agent_worker_access_denied");
         const bundle=this.resourceSource(scope,revision);
         if(!bundle)throw new ExecutionError(404,"resource_snapshot_not_found");
         if(bundle.selection.digest!==revision)throw new ExecutionError(409,"resource_revision_mismatch");

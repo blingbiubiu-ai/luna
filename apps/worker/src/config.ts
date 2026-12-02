@@ -16,8 +16,6 @@ const workerFields = z.object({
   workerId: Id, runtimeId: Id, dataRoot: z.string().min(1),
   callbackPort: z.number().int().min(1024).max(65535).optional(),
   callbackHost: z.string().default("0.0.0.0"),
-  /** Runs platform hosted containers: hard disk limits and container network isolation (see hosted-disk.ts). */
-  hosted: z.boolean().default(false),
   /** How this Worker's containers reach the Luna model gateway; needed only when it is not on the Service host. */
   modelGatewayUrl: z.url().refine(value => { const url = new URL(value); return !url.username && !url.password && !url.search && !url.hash && (url.protocol === "https:" || url.protocol === "http:"); }, "HTTP(S) gateway origin required").optional(),
   runtimeEndpoint: z.url().refine((value) => new URL(value).protocol === "http:"),
@@ -43,8 +41,8 @@ export const WorkerLocalConfig = workerFields.omit({
 }).refine(config => config.executorPortStart <= config.executorPortEnd, "Invalid Executor port range");
 export type WorkerLocalConfig = z.infer<typeof WorkerLocalConfig>;
 
-/** Keys earlier Workers wrote that this version no longer has: plugin models moved to the model gateway. */
-const RETIRED_LOCAL_KEYS = ["modelHost", "modelPort"] as const;
+/** Keys earlier Workers wrote that this version no longer has: plugin models moved to the model gateway, and Workers are no longer configured in hosted mode. */
+const RETIRED_LOCAL_KEYS = ["modelHost", "modelPort", "hosted"] as const;
 
 /**
  * Read worker.json. A Worker upgraded in place (one-click upgrade) still has its old file, so retired keys

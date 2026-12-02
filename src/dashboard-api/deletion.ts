@@ -5,7 +5,7 @@ import { sql, and, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import type { DrizzleDB } from "@/data";
 import { isSuperAdminAccountId } from "@/identity/account-store";
-import { runnerOperations, accounts, lunaAgents, accessTokens, authorizationRules, channelAuthTokens, channelUserBindings, cliAuthSessions, directRecipients, groupMemberships, identityObservations, messages, sessionChannelBindings, sessionCommands, sessionInbox, sessionSchedules, sessions, sessionSurfaceAliases, sessionTimelineEntries, sessionTriggers, sessionTurns, taskSubscriptions, tasks, userIdentityLinks, users } from "@/data/schema";
+import { runnerOperations, accounts, lunaAgents, accessTokens, authorizationRules, channelAuthTokens, channelUserBindings, cliAuthSessions, directRecipients, groupMemberships, identityObservations, messages, sessionChannelBindings, sessionCommands, sessionInbox, sessionSchedules, sessions, sessionSurfaceAliases, sessionTimelineEntries, sessionTriggers, sessionTurns, taskSubscriptions, tasks, userIdentityLinks, users, workers } from "@/data/schema";
 
 function deletionError(status: 404 | 409, message: string): never {
   throw new HTTPException(status, { message, res: Response.json({ message }, { status }) });
@@ -141,6 +141,7 @@ export function deleteAccount(db: DrizzleDB, id: string, requesterAccountId: str
     tx.update(accessTokens).set({ revokedAt: now }).where(and(eq(accessTokens.accountId, id), isNull(accessTokens.revokedAt))).run();
     tx.delete(cliAuthSessions).where(eq(cliAuthSessions.approvedByAccountId, id)).run();
     tx.delete(authorizationRules).where(and(eq(authorizationRules.scopeType, "platform"), eq(authorizationRules.subjectType, "user"), eq(authorizationRules.subjectId, id))).run();
+    tx.delete(workers).where(and(eq(workers.managerKind, "account"), eq(workers.managerAccountId, id))).run();
     tx.update(users).set({ status: "removed", updatedAt: String(now) }).where(and(eq(users.accountId, id), ne(users.status, "merged"))).run();
     tx.update(accounts).set({ status: "deleted", updatedAt: now }).where(eq(accounts.id, id)).run();
   });

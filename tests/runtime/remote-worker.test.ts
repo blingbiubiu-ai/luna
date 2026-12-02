@@ -53,9 +53,10 @@ test("remote Worker binds once, downloads its scoped snapshot and renders its ow
   const bundles=[bundle,...[{agentId:"agent",shadowId:"second"},{agentId:"other-agent",shadowId:"default"}].map(s=>createScopedResources(s,bundle.files))];
   const allowed:string[]=[];
   const settled = new Set<string>();
-  const scheduler = new RuntimeScheduler(db, config, new TokenAuthority(db),()=>allowed,id => settled.has(id));
+  const resolver = { allowedWorkers: () => allowed, boundWorker: () => undefined, resources: () => undefined, onBound: (_target: unknown, workerId: string) => { allowed.push(workerId); } };
+  const scheduler = new RuntimeScheduler(db, config, new TokenAuthority(db), resolver, id => settled.has(id));
   const runtime = new Runtime(scheduler, new RuntimeFiles(scheduler));
-  const gateway = new WorkerGateway(db, scheduler,(requested,digest)=>bundles.find(b=>b.agentId===requested.agentId && b.shadowId===requested.shadowId && b.selection.digest===digest), (_target, workerId) => { allowed.push(workerId); });
+  const gateway = new WorkerGateway(db, scheduler, (requested, digest) => bundles.find(b => b.agentId === requested.agentId && b.shadowId === requested.shadowId && b.selection.digest === digest), resolver);
   const server = Bun.serve<WorkerSocketData>({ port: 0, hostname: "127.0.0.1", fetch(req, server) {
     if (new URL(req.url).pathname === "/api/worker/connect") {
       try { const workerId = gateway.authenticate(req); if (server.upgrade(req, { data: { workerId, gateway } })) return; } catch { return new Response("unauthorized", { status: 401 }); }
@@ -66,7 +67,7 @@ test("remote Worker binds once, downloads its scoped snapshot and renders its ow
   let manager: EnvironmentManager | undefined;
   let workerServerInstance: ReturnType<typeof workerServer> | undefined;
   try {
-    const code = gateway.createCode({ accountId: "owner" }).code;
+    const code = gateway.createCode({ accountId: "owner", manager: "account" }).code;
     const bind = () => fetch(new URL("/api/worker/bind", server.url), { method: "POST", body: JSON.stringify({ code }) });
     const response = await bind(); expect(response.status).toBe(200);
     const bound = await response.json() as { workerId: string; token: string };

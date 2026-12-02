@@ -30,12 +30,13 @@ HOME or context directories fail instead of silently creating empty replacements
 Service stores logical execution ownership and Worker-returned path metadata.
 Service and Worker paths do not need to match.
 
-## Hosted mode
+## Isolation and disk quotas
 
-A Worker initialized with `--hosted` keeps `worker_quota_projects` (Shadow → XFS
-project ID, from 100000) in `worker.sqlite`, sets a project quota on each hosted
-Shadow HOME, and lifts it before purging the HOME. Its data root must be on XFS
-mounted with `prjquota`. See [Hosted Containers](hosted-containers.md).
+Every Worker keeps `worker_quota_projects` (Shadow → XFS project ID, starting at
+100000) in `worker.sqlite`. When a Shadow placement sets a data-disk limit and the
+Worker's `dataRoot` is on XFS mounted with `prjquota`, the Worker applies an XFS
+project quota to the Shadow HOME and lifts it before purging the HOME. See
+[Workers and Placements](workers-and-placements.md).
 
 ## Configuration and binding
 

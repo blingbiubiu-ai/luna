@@ -1,18 +1,15 @@
 import { AgentMemoryStore } from "@/agents/agent-memory-store";
 import {InvocationResources} from "@/runners/invocation-resources";
-import {AccountWorkerStore} from "@/agents/account-worker-store";
 import {ModelJobGrants} from "@/model-providers/job-grants";
-import {HostedContainerStore} from "@/hosted/hosted-container-store";
-import {ShadowWorkerRoutingStore} from "@/agents/shadow-worker-routing-store";
+import {PlacementStore, ServicePlacementResolver} from "@/workers";
 import {AgentResourceBuilder} from "@/runners/agent-resource-builder";
 import {InvocationStore} from "@/runners/invocation-store";
-import {AgentError, type AgentScope} from "@/agents/agent-store";
-import {ExecutionError} from "@luna/execution-store";
+import {type AgentScope} from "@/agents/agent-store";
 import {AgentLifecycleStore} from "@/agents/agent-lifecycle-store";
+import {TaskScopeResolver} from "@/agents/task-scope";
 import {sessionConfigForAgent} from "@/agents/agent-settings-store";
 import {eq} from "drizzle-orm";
 import type {DrizzleDB} from "@/data";
-import {TaskScopeResolver} from "@/agents/task-scope";
 import { Runtime, runtimeConfigFile } from "@/runtime/runtime";
 import { join } from "node:path";
 import { RuntimeAgentTransport } from "@/runners/runtime-agent-transport";
@@ -524,35 +521,13 @@ class Kernel {
 
   private async _prepareContainerRuntimeForStartup(): Promise<void> {
     const file = runtimeConfigFile(config.paths.home, config.sandbox);
-    // A Worker started with --hosted never serves ordinary Shadows, also before an administrator registers it.
-    const workerAccess=new AccountWorkerStore(this._database.db,undefined,()=>(this._executionRuntime?.gateway?.scheduler.workers.list()??[])
-      .filter(worker=>worker.health?.hosted).map(worker=>worker.workerId));
-    const hosted=new HostedContainerStore(this._database.db);
-    this._executionRuntime = await Runtime.start(file, (scope, options)=>{
-      new TaskScopeResolver(this._database.db).active(scope);
-      // A Shadow with an active hosted container runs only on its hosted Worker.
-      const instance=hosted.limits(scope.shadowId);
-      return instance ? [instance.workerId] : workerAccess.allowed(scope.agentId, options);
-    },(scope,digest)=>new InvocationResources(this._database.db,config.paths.home).download(scope,digest),
-    id=>new InvocationStore(this._database.db).canReleasePreparation(id),
-    ({accountId,hosted:isHostedBind},workerId)=>{
-      if (isHostedBind) return;
-      try {
-        workerAccess.add(accountId,workerId);
-      } catch (error) {
-        if (error instanceof AgentError) throw new ExecutionError(error.status,error.code);
-        throw error;
-      }
-    },scope=>{
-      const instance=hosted.limits(scope.shadowId);
-      if(instance)return instance.workerId;
-      const routing=new ShadowWorkerRoutingStore(this._database.db).get(scope);
-      return routing.mode==="bound" ? routing.workerId : undefined;
-    },scope=>{
-      // Hosted Shadows run with their spec; others use the Runtime-wide defaults (undefined).
-      const instance=hosted.limits(scope.shadowId);
-      return instance ? {cpus:instance.cpus,memory:`${instance.memoryMib}m`,dataDiskGib:instance.dataDiskGib,systemDiskGib:instance.systemDiskGib} : undefined;
-    });
+    const resolver = new ServicePlacementResolver(this._database.db);
+    this._executionRuntime = await Runtime.start(
+      file,
+      resolver,
+      (scope, digest) => new InvocationResources(this._database.db, config.paths.home).download(scope, digest),
+      id => new InvocationStore(this._database.db).canReleasePreparation(id),
+    );
     const transport = this.runtimeAgentTransport;
     await transport.client.verify();
     await verifyRuntimeContexts(this._database.db, transport.client);
@@ -686,13 +661,17 @@ class Kernel {
       try { await runtime.purgeShadow(scope); }
       catch (error) { this._logger.warn({error, ...scope}, "Deleted Shadow data purge remains pending"); }
     }
-    // Released hosted containers: purge the Shadow's data from the hosted Worker, then return the capacity.
-    const hosted = new HostedContainerStore(this._database.db);
-    for (const instance of hosted.releasing()) {
+    // Released placements with purge requested: purge the Shadow's data from the Worker, then return reserved capacity.
+    const placements = new PlacementStore(this._database.db);
+    for (const placement of placements.releasing()) {
+      if (!placement.workerId) {
+        placements.finishRelease(placement.id);
+        continue;
+      }
       try {
-        await runtime.purgeShadowFromWorker({agentId: instance.agentId, shadowId: instance.shadowId}, instance.workerId!);
-        hosted.finishRelease(instance.id);
-      } catch (error) { this._logger.warn({error, instanceId: instance.id}, "Hosted container release remains pending"); }
+        await runtime.purgeShadowFromWorker({ agentId: placement.agentId, shadowId: placement.shadowId }, placement.workerId);
+        placements.finishRelease(placement.id);
+      } catch (error) { this._logger.warn({ error, placementId: placement.id }, "Placement release remains pending"); }
     }
   }
 

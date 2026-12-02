@@ -57,7 +57,7 @@ export class ContextPreparationManager {
   if(!parsed.success)throw new ExecutionError(422,"invalid_context_preparation");
   const input=parsed.data;
   if(this.busy.has(input.contextId))throw new ExecutionError(503,"context_busy");
-  if(!this.scheduler.allowedWorkers)throw new ExecutionError(409,"worker_authorization_unconfigured");
+  if(!this.scheduler.resolver)throw new ExecutionError(409,"worker_authorization_unconfigured");
   this.busy.add(input.contextId);
   try{
    const intent=this.db.prepare("SELECT * FROM runtime_preparation_intents WHERE invocation_id=?").get(input.invocationId) as PreparationIntent|undefined;
@@ -143,7 +143,7 @@ export class ContextPreparationManager {
    if(this.scheduler.isContextFileBusy(input.contextId) || this.scheduler.jobs.list(true).some(job=>
     job.job.runnerContextId===input.contextId && job.workerId && job.placementState!=="terminal"))return;
    const excluded=this.db.prepare("SELECT worker_id FROM runtime_previous_preparations WHERE invocation_id=?").all(input.invocationId) as {worker_id:string}[];
-   const replacement=this.scheduler.placements.replace(placement,input.contextId,this.scheduler.allowedWorkers!(input.scope),input.projectId,new Set(excluded.map(row=>row.worker_id)));
+   const replacement=this.scheduler.placements.replace(placement,input.contextId,this.scheduler.resolver!.allowedWorkers(input.scope),input.projectId,new Set(excluded.map(row=>row.worker_id)));
    if(!replacement)return;
    this.db.prepare("INSERT INTO runtime_previous_preparations SELECT * FROM runtime_preparation_intents WHERE invocation_id=?").run(input.invocationId);
    this.db.prepare("UPDATE runtime_preparation_intents SET worker_id=?,error=NULL WHERE invocation_id=?").run(replacement.workerId,input.invocationId);
@@ -152,7 +152,7 @@ export class ContextPreparationManager {
   });
  }
  private allowed(input:ContextPreparation):readonly string[]{
-  return this.scheduler.allowedWorkers!(input.scope);
+  return this.scheduler.resolver!.allowedWorkers(input.scope);
  }
  /** Service settlement authorizes release on the current Worker; a replaced prepare can be released immediately. */
  async releaseSettled():Promise<void> {
