@@ -265,7 +265,12 @@ test("the message CLI accepts JSON mentions for both human and bot Luna user IDs
       });
       const binding = db.select().from(schema.channelUserBindings)
         .where(eq(schema.channelUserBindings.channelIdentityId, identity.id)).get()!;
-      const reply = JSON.stringify([{mention: binding.userId}, {text: " Check this"}]);
+      const reply = JSON.stringify({
+        type: "luna.reply",
+        version: 1,
+        presentation: "message",
+        content: [{type: "mention", userId: binding.userId}, {type: "text", text: " Check this"}],
+      });
       const result = await runSayCli(["--json", "--text", reply], env);
       expect(result.status).toBe("ok");
       const {commandId} = JSON.parse(result.output!);

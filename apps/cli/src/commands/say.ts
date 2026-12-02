@@ -1,5 +1,5 @@
 import { parseLlmJson } from "@luna/runner-protocol/llm-json";
-import { parseReply } from "@luna/runner-protocol/reply";
+import { replySchema, type ReplyDocument } from "@luna/runner-protocol/reply";
 import type { CliResult, Env } from "@luna/cli-support/types";
 import { hasFlag, readOption } from "@luna/cli-support/options";
 import {
@@ -7,17 +7,6 @@ import {
   deriveCommandIdempotencyKey,
   submitAndWaitCommand,
 } from "@luna/cli-support/service-client";
-import { z } from "zod";
-
-const shorthand = z
-  .array(
-    z.union([
-      z.object({ text: z.string() }).strict(),
-      z.object({ mention: z.string() }).strict(),
-    ]),
-  )
-  .min(1)
-  .max(32);
 
 const LEGACY_TARGET_FLAGS = [
   "--chat-id",
@@ -28,28 +17,45 @@ const LEGACY_TARGET_FLAGS = [
   "--user-id",
 ] as const;
 
+const JSON_REPLY_EXAMPLE =
+  '{"type":"luna.reply","version":1,"presentation":"message","replyTo":"<optional-message-id>","content":[{"type":"mention","userId":"<luna-user-id>"},{"type":"text","text":"..."}]}';
+
 const SAY_USAGE = [
   "Usage:",
   "  luna say [--to <address>] (--text <text> | --stdin) [--json] [--purpose progress|answer|notification] [--repeat]",
   "  luna say --to <address> --via-main (--text <text> | --stdin) [--task-id <id>] [--context-ref <artifact-id>...] [--repeat]",
   "Addresses: current (default), owner, main (Task Runner), task:<id>, user:<id>, session:<id>, group:<id>",
+  "Options:",
+  "  --json  Parse input as a full luna.reply v1 JSON object:",
+  '          {"type":"luna.reply","version":1,"presentation":"text"|"message"|"card","title":"..."?,"template":"markdown"|"result"?,"replyTo":"<message-id>"?,"content":[block,...]}',
+  '          Blocks: {"type":"text","text":"..."}, {"type":"mention","userId":"<luna-user-id>"},',
+  '                  {"type":"image","artifactRef":"artifact:<id>","alt":"..."?}, {"type":"file","artifactRef":"artifact:<id>","name":"..."?}',
+  `          Example: ${JSON_REPLY_EXAMPLE}`,
 ].join("\n");
 
-function parseMessageJson(text: string) {
+function parseMessageJson(text: string): ReplyDocument {
   const input: unknown = parseLlmJson(text);
-  if (!Array.isArray(input)) return parseReply(JSON.stringify(input));
-  return parseReply(
-    JSON.stringify({
-      type: "luna.reply",
-      version: 1,
-      presentation: "message",
-      content: shorthand.parse(input).map(block =>
-        "text" in block
-          ? { type: "text", text: block.text }
-          : { type: "mention", userId: block.mention },
-      ),
-    }),
-  );
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error(
+      `Invalid --json payload: expected a luna.reply v1 JSON object (arrays are not supported). Example: ${JSON_REPLY_EXAMPLE}`,
+    );
+  }
+  const record = input as Record<string, unknown>;
+  if (record.type !== "luna.reply") {
+    throw new Error(
+      `Invalid --json payload: missing "type":"luna.reply" (pass a full luna.reply v1 object). Example: ${JSON_REPLY_EXAMPLE}`,
+    );
+  }
+  const parsed = replySchema.safeParse(record);
+  if (!parsed.success) {
+    const issue = parsed.error.issues
+      .map(i => `${i.path.join(".") || "root"}: ${i.message}`)
+      .join("; ");
+    throw new Error(
+      `Invalid --json luna.reply payload (${issue}). Example: ${JSON_REPLY_EXAMPLE}`,
+    );
+  }
+  return parsed.data;
 }
 
 function currentDeliveryNote(

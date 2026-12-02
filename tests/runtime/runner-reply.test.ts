@@ -50,6 +50,37 @@ test("only reply documents opt into presentation and downgrade preserves ordered
   expect(replyMarkdown(reply)).toBe("before\n\n![preview](artifact:img)\n\nafter");
   expect(() => parseReply('{"type":"luna.reply","content":[{"type":"image","artifactRef":"/etc/passwd"}]}')).toThrow();
   expect(() => parseReply('```json\n{"type":"luna.reply","content":[{"type":"image","artifactRef":"/etc/passwd"}]}\n```')).toThrow();
+  const envelopeFree = parseReply('{"presentation":"message","replyTo":"msg-3","content":[{"type":"mention","userId":"u1","label":"王华杰"},{"type":"text","text":"请评审"}]}');
+  expect(envelopeFree).toEqual({
+    type: "luna.reply",
+    version: 1,
+    presentation: "message",
+    replyTo: "msg-3",
+    content: [{ type: "mention", userId: "u1", label: "王华杰" }, { type: "text", text: "请评审" }],
+  });
+  expect(parseReply('{"replyTo":"msg-4","content":[{"mention":"u1"},{"text":" 编译通过"}]}')).toEqual({
+    type: "luna.reply",
+    version: 1,
+    presentation: "message",
+    replyTo: "msg-4",
+    content: [{ type: "mention", userId: "u1" }, { type: "text", text: " 编译通过" }],
+  });
+  expect(parseReply('{"blocks":[{"text":"请 "},{"mention":"u1"},{"text":" 评审"}]}')).toEqual({
+    type: "luna.reply",
+    version: 1,
+    presentation: "message",
+    content: [{ type: "text", text: "请 " }, { type: "mention", userId: "u1" }, { type: "text", text: " 评审" }],
+  });
+  expect(parseReply('{"type":"luna.reply","version":1,"presentation":"message","content":[{"type":"mention","id":"u1"},{"text":" ok"}]}')).toEqual({
+    type: "luna.reply",
+    version: 1,
+    presentation: "message",
+    content: [{ type: "mention", userId: "u1" }, { type: "text", text: " ok" }],
+  });
+  expect(replyMarkdown(parseReply('{"presentation":"message","extra":1,"content":[{"type":"text","text":"hi"}]}'))).toBe(
+    '{"presentation":"message","extra":1,"content":[{"type":"text","text":"hi"}]}',
+  );
+  expect(replyMarkdown(parseReply('{"content":[{"text":"plain"}]}'))).toBe('{"content":[{"text":"plain"}]}');
 });
 
 test("final answer persists once before delivery and recovery does not call the provider again", async () => {
@@ -203,12 +234,46 @@ test("CLI JSON and text use the same purpose-independent message endpoint", asyn
     const crossSession = await runSayCli(["--to", "owner", "--text", "ping"], env);
     expect(crossSession.status).toBe("ok");
     expect((JSON.parse(crossSession.output ?? "{}") as { note?: string }).note).toBeUndefined();
-    expect((await runSayCli(["--json", "--text", '[{"text":"请 "},{"mention":"peer"},{"text":" 看一下"}]'], env)).status).toBe("ok");
-    expect(requests.at(-1)).toMatchObject({ to: "current", purpose: "progress", reply: {
-      type: "luna.reply", version: 1, presentation: "message",
-      content: [{type: "text", text: "请 "}, {type: "mention", userId: "peer"}, {type: "text", text: " 看一下"}],
-    } });
+
+    // Full luna.reply v1 with replyTo and mention
+    const mentionReply = {
+      type: "luna.reply",
+      version: 1,
+      presentation: "message",
+      replyTo: "msg-1",
+      content: [{ type: "text", text: "请 " }, { type: "mention", userId: "peer" }, { type: "text", text: " 看一下" }],
+    };
+    expect((await runSayCli(["--json", "--text", JSON.stringify(mentionReply)], env)).status).toBe("ok");
+    expect(requests.at(-1)).toMatchObject({ to: "current", purpose: "progress", reply: mentionReply });
     expect(keys.at(-1)).toMatch(/^v2_[0-9a-f]{32}$/);
+
+    // Invalid --json payloads (arrays, missing type, blocks wrapper, shorthand blocks) must fail locally without sending
+    const beforeInvalid = requests.length;
+    const shorthandArray = await runSayCli(
+      ["--json", "--text", '[{"text":"请 "},{"mention":"peer"},{"text":" 看一下"}]'],
+      env,
+    );
+    expect(shorthandArray.status).toBe("error");
+    expect(shorthandArray.message).toContain("arrays are not supported");
+
+    for (const badObject of [
+      '{"blocks":[{"text":"hi"},{"mention":"peer"}]}',
+      '{"replyTo":"msg-1","content":[{"mention":"peer"},{"text":" hi"}]}',
+      '{"presentation":"message","content":[{"type":"text","text":"hi"}]}',
+    ]) {
+      const bad = await runSayCli(["--purpose", "answer", "--json", "--text", badObject], env);
+      expect(bad.status).toBe("error");
+      expect(bad.message).toContain('"type":"luna.reply"');
+    }
+
+    const badBlock = await runSayCli(
+      ["--purpose", "answer", "--json", "--text", '{"type":"luna.reply","version":1,"presentation":"message","content":[{"mention":"peer"}]}'],
+      env,
+    );
+    expect(badBlock.status).toBe("error");
+    expect(badBlock.message).toContain("Invalid --json luna.reply payload");
+
+    expect(requests.length).toBe(beforeInvalid);
   } finally { server.stop(true); }
 });
 
