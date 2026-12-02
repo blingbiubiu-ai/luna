@@ -91,19 +91,28 @@ test("maintenance sweep completes an abandoned durable replacement without accep
  expect(f.store.require(f.held.environment.id).pendingSpec).toBeUndefined();
  expect(f.store.reservation("new-request")).toBeUndefined();
 });
-test("changed container limits apply in place to the idle environment",async()=>{
+test("changed container limits defer while busy and apply in place once idle",async()=>{
  const f=fixture();
  const old=f.store.require(f.held.environment.id).spec;
  f.preparations.release({invocationId:"next",contextId:"ctx",scope:f.scope,resourceRevision:f.next.digest});
  const input={protocolVersion:2 as const,invocationId:"limits",scope:f.scope,resources:old.resourceSelection,contextId:"ctx2",runnerId:"ctx2",scopeKey:old.scopeKey,runnerKind:"main" as const};
  f.preparations.begin(input);f.preparations.complete("limits",{});
  const request={requestId:"limits-request",spec:{...old,resources:{memory:"512m",cpus:2,pidsLimit:256}},occupant:{...f.request.occupant,contextId:"ctx2",invocationId:"limits",jobId:"limits-job",assignmentId:"limits-assignment"}};
- await expect(f.manager.prepare(request)).rejects.toMatchObject({code:"environment_mount_pending"});expect(f.removed()).toBe(0);
- f.store.release("old-request",f.held.reservation.reservationId);
+ // While another Job is active, admit the new Job on the running container's current limits without blocking.
  await expect(f.manager.prepare(request)).rejects.toThrow("reached-context-preparation");
+ expect(f.removed()).toBe(0);expect(f.limitUpdates).toEqual([]);
+ expect(f.store.require(f.held.environment.id).spec.resources).toEqual(old.resources);
+ expect(f.store.reservation("limits-request")?.state).toBe("preparing");
+ // Release both reservations so the container becomes idle; the next admission applies the new limits in place.
+ f.store.release("old-request",f.held.reservation.reservationId);
+ f.store.release("limits-request",f.store.reservation("limits-request")!.reservationId);
+ const input2={protocolVersion:2 as const,invocationId:"limits-2",scope:f.scope,resources:old.resourceSelection,contextId:"ctx3",runnerId:"ctx3",scopeKey:old.scopeKey,runnerKind:"main" as const};
+ f.preparations.begin(input2);f.preparations.complete("limits-2",{});
+ const request2={requestId:"limits-request-2",spec:{...old,resources:{memory:"512m",cpus:2,pidsLimit:256}},occupant:{...f.request.occupant,contextId:"ctx3",invocationId:"limits-2",jobId:"limits-job-2",assignmentId:"limits-assignment-2"}};
+ await expect(f.manager.prepare(request2)).rejects.toThrow("reached-context-preparation");
  expect(f.removed()).toBe(0);expect(f.limitUpdates).toEqual([{memory:"512m",cpus:2,pidsLimit:256}]);
  expect(f.store.require(f.held.environment.id).spec.resources).toEqual({memory:"512m",cpus:2,pidsLimit:256});
- expect(f.store.reservation("limits-request")?.state).toBe("preparing");
+ expect(f.store.reservation("limits-request-2")?.state).toBe("preparing");
 });
 test("a reservation never sent to an Executor cancels without restarting a vanished container",async()=>{
  const f=fixture();
@@ -199,5 +208,40 @@ test("preserves ready reservations while the backing container is still running"
  const manager=new EnvironmentManager(f.store,liveDriver);
  await expect(manager.prepare(f.imageRequest)).rejects.toMatchObject({code:"environment_mount_pending"});
  expect(f.store.reservation("old-request")?.state).toBe("ready");
+ expect(f.removed()).toBe(0);
+});
+
+test("reuses a busy running container on launch configuration drift, but still waits on missing mounts",async()=>{
+ const {ExecutionError}=await import("@luna/execution-store");
+ const f=fixture(),id=f.held.environment.id;
+ f.store.ready("old-request",{containerId:"live-container",endpoint:"http://127.0.0.1:41000",bootId:"boot-1"});
+ const ensureCalls:Array<{reuseRunning?:boolean}>=[];
+ const baseDriver={
+  ...(f.manager.driver as object),
+  inspect:async()=>({Id:"live-container",State:{Running:true}}),
+  executorOutdated:async()=>false,
+  prepareContext:async()=>({contextId:"ctx"}),
+  endpoint:()=>{throw new Error("reached-after-ensure");},
+  ensure:async(_env:unknown,_ctx?:string,options?:{reuseRunning?:boolean})=>{
+   ensureCalls.push(options??{});
+   if(options?.reuseRunning) return "live-container";
+   throw new ExecutionError(409,"container_configuration_update_required");
+  },
+ } as unknown as DockerEnvironmentDriver;
+ const manager=new EnvironmentManager(f.store,baseDriver);
+ // Reuses the busy container and proceeds past ensureMounts without removing it.
+ await expect(manager.prepare(f.request)).rejects.toThrow("reached-after-ensure");
+ expect(ensureCalls).toEqual([{},{reuseRunning:true}]);
+ expect(f.removed()).toBe(0);
+ expect(f.store.require(id).containerId).toBe("live-container");
+
+ // When a required bind mount is missing, a busy container must still reject with environment_mount_pending.
+ const missingMountDriver={
+  ...(baseDriver as object),
+  ensure:async()=>{throw new ExecutionError(409,"context_mount_update_required");},
+ } as unknown as DockerEnvironmentDriver;
+ const manager2=new EnvironmentManager(f.store,missingMountDriver);
+ const req2={...f.request,requestId:"missing-mount-req",occupant:{...f.request.occupant,jobId:"job-2",assignmentId:"assign-2"}};
+ await expect(manager2.prepare(req2)).rejects.toMatchObject({code:"environment_mount_pending"});
  expect(f.removed()).toBe(0);
 });

@@ -84,6 +84,7 @@ export class EnvironmentManager {
       const target = previous && !resourcesChanged ? { ...request.spec, resourceSelection: previous.spec.resourceSelection } : request.spec;
       const limitsChanged = previous && contentHash(previous.spec.resources) !== contentHash(request.spec.resources);
       const systemDiskChanged = previous && previous.spec.resources.systemDiskGib !== request.spec.resources.systemDiskGib;
+      let admittedRequest = request;
       if (previous && (previous.spec.imageDigest !== request.spec.imageDigest || rootChanged || systemDiskChanged)) {
         // A new image is a new system disk, and the root switch is a launch option
         // (no-new-privileges): either way the container is replaced once idle.
@@ -91,17 +92,21 @@ export class EnvironmentManager {
         await this.resumeReplacement(id);
       } else if (previous && (resourcesChanged || limitsChanged)) {
         // Snapshots switch through the HOME link and limits through `docker update`, so the
-        // container and its writable system layer stay. Limits still wait for an idle container.
-        // A data-disk change applies at once; CPU, memory and pids wait for an idle container.
-        if (limitsChanged && !onlyDataDiskChanged(previous.spec.resources, request.spec.resources) && this.store.active(id).length)
-          throw new ExecutionError(503, "environment_mount_pending");
-        if (limitsChanged) await this.driver.updateLimits(previous, request.spec.resources);
-        this.store.retarget(id, target);
+        // container and its writable system layer stay. A data-disk change applies at once;
+        // CPU, memory and pids changes defer until an idle admission so busy Jobs are not blocked.
+        const deferLimits = limitsChanged && !onlyDataDiskChanged(previous.spec.resources, request.spec.resources) && this.store.active(id).length > 0;
+        if (deferLimits) {
+          admittedRequest = { ...request, spec: { ...request.spec, resources: previous.spec.resources } };
+          if (resourcesChanged) this.store.retarget(id, { ...target, resources: previous.spec.resources });
+        } else {
+          if (limitsChanged) await this.driver.updateLimits(previous, request.spec.resources);
+          this.store.retarget(id, target);
+        }
       }
       // A release can race inspection/removal. The durable transition completes,
       // but a released invocation must never obtain a reservation afterward.
       new ShadowPreparationStore(this.store.db).requireJob(request);
-      const { environment, reservation } = this.store.prepare(request);
+      const { environment, reservation } = this.store.prepare(admittedRequest);
       const context = await this.driver.prepareContext(request.spec.scope,request.occupant.contextId, request.spec.scopeKey, request.projectId, request.cwd);
       const containerId = await this.ensureMounts(environment, context.contextId);
       // Persist creation evidence before any network wait; restart must find the same container.
@@ -142,17 +147,30 @@ export class EnvironmentManager {
     try { return await this.driver.ensure(environment, contextId); }
     catch (error) {
       if (!(error instanceof ExecutionError) || !["project_mount_update_required", "context_mount_update_required", "container_configuration_update_required"].includes(error.code)) throw error;
+      // Preparing reservations have not returned a handle and cannot have submitted
+      // work. Ready/cancelling reservations retain ownership until terminal proof.
+      const busy = this.store.active(environment.id).some(item => item.state !== "preparing")
+        || this.activeStreams(environment.id) > 0
+        || await this.hasActiveExecutorJobs(environment);
+      if (busy) {
+        // When all required mounts are already present and only launch configuration
+        // changed (e.g. a Worker upgrade), reuse the busy container until idle.
+        if (error.code === "container_configuration_update_required") {
+          return this.driver.ensure(environment, contextId, { reuseRunning: true });
+        }
+        throw new ExecutionError(503, "environment_mount_pending");
+      }
     }
-    // Preparing reservations have not returned a handle and cannot have submitted
-    // work. Ready/cancelling reservations retain ownership until terminal proof.
-    if (this.store.active(environment.id).some(item => item.state !== "preparing")) throw new ExecutionError(503, "environment_mount_pending");
-    const health = await this.executor(environment.id).call<ExecutorHealth>("GET", "/v1/health");
-    if (health.instanceId !== environment.instanceId) throw new ExecutionError(409, "executor_identity_conflict");
-    if (health.activeJobs) throw new ExecutionError(503, "environment_mount_pending");
     // Same environment lock covers all prepare/release operations. Container name
     // and persistent instance/volumes make a crash between remove and ensure recoverable.
     await this.driver.remove(environment);
     return this.driver.ensure(environment, contextId);
+  }
+
+  private async hasActiveExecutorJobs(environment: EnvironmentRecord): Promise<boolean> {
+    const health = await this.executor(environment.id).call<ExecutorHealth>("GET", "/v1/health");
+    if (health.instanceId !== environment.instanceId) throw new ExecutionError(409, "executor_identity_conflict");
+    return Boolean(health.activeJobs);
   }
 
   /**

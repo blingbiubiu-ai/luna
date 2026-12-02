@@ -183,7 +183,7 @@ export class DockerEnvironmentDriver {
     const source = this.layouts.ensure(environment.spec.scope).homeSource;
     return prior.Mounts.find(mount => mount.Type === "bind" && hostSourceNames(source).includes(mount.Source))?.Destination ?? this.home(environment);
   }
-  async ensure(environment: EnvironmentRecord, requiredContextId?: string): Promise<string> {
+  async ensure(environment: EnvironmentRecord, requiredContextId?: string, options?: { reuseRunning?: boolean }): Promise<string> {
     if (environment.spec.imageDigest !== this.config.imageDigest || environment.spec.callbackRuntimeId !== this.config.runtimeId) throw new ExecutionError(409, "worker_configuration_conflict");
     const prior = await this.inspect(environment);
     const { plan, mounts, configFile, executorConfig, volume, args, command, configuration } = this.launchSpec(environment, requiredContextId);
@@ -195,7 +195,14 @@ export class DockerEnvironmentDriver {
     }
     // EnvironmentManager fences replacement of running containers until idle.
     // The link is left alone: the old container's Jobs may still read their snapshot.
-    if (prior?.State.Running) throw new ExecutionError(409, "container_configuration_update_required");
+    if (prior?.State.Running) {
+      if (!hasRequiredMounts(prior, mounts)) throw new ExecutionError(409, "context_mount_update_required");
+      if (options?.reuseRunning) {
+        await this.switchResourcesInside(prior.Id, new WorkerShadowMounts(this.db, this.config.dataRoot).pendingSwitch(plan));
+        return prior.Id;
+      }
+      throw new ExecutionError(409, "container_configuration_update_required");
+    }
     if (prior) await this.docker(["container", "rm", prior.Id]);
     new WorkerShadowMounts(this.db, this.config.dataRoot).activate(plan);
     writePrivateJson(configFile, executorConfig);
@@ -414,11 +421,14 @@ export function memoryBytes(value: string): number {
   return Math.round(Number(match[1]) * unit);
 }
 
-function launchedWith(prior: DockerInspection, mounts: ShadowMountPlan["mounts"], configuration: string): boolean {
+function hasRequiredMounts(prior: DockerInspection, mounts: ShadowMountPlan["mounts"]): boolean {
   return mounts.every(({ source, destination, readonly }) =>
     prior.Mounts.some(mount => mount.Type === "bind" && mount.Destination === destination &&
-      mount.RW === !readonly && hostSourceNames(source).includes(mount.Source)))
-    && prior.Config.Labels["luna.configuration"] === configuration;
+      mount.RW === !readonly && hostSourceNames(source).includes(mount.Source)));
+}
+
+function launchedWith(prior: DockerInspection, mounts: ShadowMountPlan["mounts"], configuration: string): boolean {
+  return hasRequiredMounts(prior, mounts) && prior.Config.Labels["luna.configuration"] === configuration;
 }
 
 /** Docker Desktop may report its VM-side /host_mnt path after starting a bind mount. */
