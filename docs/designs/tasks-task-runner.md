@@ -107,7 +107,8 @@ Task Runner uses the same fixed container execution model as Main Runner and run
 The supervisor resolves the effective Agent Profile when a run begins,
 not when a task was originally queued: if the Task has an enabled `task_role_id`
 (`agent_task_roles`), `resolveTaskExecutionSnapshot` uses that role's validated
-profile revision; otherwise it falls back to the Shadow's fixed selection or
+profile revision; otherwise it uses the Agent's fixed Task default model
+(`agent_task_default_models`), then falls back to the Shadow's fixed selection or
 the Agent's active profile. When an Agent has enabled Task Roles, Main receives
 a compact `<task_roles>` catalog (`role`, `name`, `description`, `model`) and
 may select or switch one via `luna tasks create` (`role`) or `luna tasks update`

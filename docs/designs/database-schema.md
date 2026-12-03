@@ -63,7 +63,9 @@ are dropped.
 Fixed mode references a validated revision owned by that Agent. Composite
 constraints and triggers preserve ownership and prevent deletion of Profiles
 still used by non-deleted Shadows. A saved selection retains its revision when
-the Profile is edited.
+the Profile is edited. `agent_task_default_models` follows the same ownership
+and revision-pinning model at the Agent level for Task runs when no enabled
+Task Role (`agent_task_roles`) is selected.
 
 Agent/default-Shadow references use deferred foreign-key checks so an atomic
 creation transaction can insert both entities while rejecting an invalid final

@@ -66,6 +66,18 @@ export interface AgentTaskRoleItem {
   readonly updatedAt: number;
 }
 
+export interface AgentTaskDefaultModel {
+  readonly mode: "inherit" | "fixed";
+  readonly profileId: string | null;
+  readonly revisionId: string | null;
+  readonly profileName: string | null;
+  readonly agentType: string | null;
+  readonly model: string | null;
+  readonly executionDriver: string | null;
+  readonly available: boolean;
+  readonly updatedAt: number | null;
+}
+
 interface TaskRoleFormState {
   slug: string;
   name: string;
@@ -120,6 +132,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   task_role_slug_conflict: "该角色标识已存在，请更换一个标识。",
   task_role_model_not_validated: "所选模型配置尚未通过连接验证，请先在模型配置页完成验证。",
   task_role_model_unavailable: "所选模型配置不可用或已被删除。",
+  task_default_model_not_validated: "所选 Task 默认模型尚未通过连接验证，请先在模型配置页完成验证。",
+  task_default_model_unavailable: "所选 Task 默认模型不可用或已被删除。",
 };
 
 function formatRoleError(error: unknown): string {
@@ -148,7 +162,8 @@ function TaskRolesPage() {
 
   const rolesQuery = useQuery({
     queryKey: ["luna", "task-roles", agentId],
-    queryFn: () => apiFetch<{ roles: AgentTaskRoleItem[] }>(basePath).then((res) => res.roles),
+    queryFn: () =>
+      apiFetch<{ roles: AgentTaskRoleItem[]; defaultModel?: AgentTaskDefaultModel }>(basePath),
   });
   const profilesQuery = useAgentProfiles(agentId);
   const configStatusQuery = useAgentConfigStatus(agentId);
@@ -161,8 +176,20 @@ function TaskRolesPage() {
   const [form, setForm] = useState<TaskRoleFormState>(EMPTY_FORM);
   const [showPromptField, setShowPromptField] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [defaultModelError, setDefaultModelError] = useState<string | null>(null);
 
-  const roles = rolesQuery.data ?? [];
+  const roles = rolesQuery.data?.roles ?? [];
+  const defaultModel: AgentTaskDefaultModel = rolesQuery.data?.defaultModel ?? {
+    mode: "inherit",
+    profileId: null,
+    revisionId: null,
+    profileName: null,
+    agentType: null,
+    model: null,
+    executionDriver: null,
+    available: true,
+    updatedAt: null,
+  };
   const activeDefault =
     configStatusQuery.data?.status === "ready" ? configStatusQuery.data.active : null;
 
@@ -188,6 +215,33 @@ function TaskRolesPage() {
     () => profileOptions.find((opt) => opt.value === form.revisionId),
     [profileOptions, form.revisionId],
   );
+
+  const defaultModelValue =
+    defaultModel.mode === "fixed" && defaultModel.revisionId ? defaultModel.revisionId : "inherit";
+
+  const defaultModelOptions = useMemo(() => {
+    const inheritLabel = activeDefault
+      ? `跟随分身 / Agent 默认 · ${activeDefault.name} (${activeDefault.model})`
+      : "跟随分身 / Agent 默认";
+    const options: { value: string; label: string; disabled?: boolean }[] = [
+      { value: "inherit", label: inheritLabel },
+    ];
+    if (
+      defaultModel.mode === "fixed" &&
+      defaultModel.revisionId &&
+      !profileOptions.some((opt) => opt.value === defaultModel.revisionId)
+    ) {
+      const suffix = defaultModel.agentType ? ` (${formatAgentType(defaultModel.agentType)})` : "";
+      options.push({
+        value: defaultModel.revisionId,
+        label: `${defaultModel.profileName ?? "已选配置"} · ${defaultModel.model ?? "旧版本"}${suffix}（当前已固定）`,
+      });
+    }
+    for (const opt of profileOptions) {
+      options.push({ value: opt.value, label: opt.label, disabled: opt.disabled });
+    }
+    return options;
+  }, [activeDefault, defaultModel, profileOptions]);
 
   const counts = useMemo(() => {
     let enabled = 0;
@@ -269,6 +323,23 @@ function TaskRolesPage() {
     },
   });
 
+  const saveDefaultModelMutation = useMutation({
+    mutationFn: (value: string) =>
+      apiFetch<{ defaultModel: AgentTaskDefaultModel }>(`${basePath}/default-model`, {
+        method: "PUT",
+        body: JSON.stringify(
+          value === "inherit" ? { mode: "inherit" } : { mode: "fixed", revisionId: value },
+        ),
+      }),
+    onSuccess: async () => {
+      setDefaultModelError(null);
+      await refresh();
+    },
+    onError: (err) => {
+      setDefaultModelError(formatRoleError(err));
+    },
+  });
+
   const openCreate = (preset?: { slug: string; name: string; description: string }) => {
     const firstValidated = profileOptions.find((opt) => opt.validated)?.value ?? "";
     setEditingRole(null);
@@ -324,33 +395,64 @@ function TaskRolesPage() {
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] font-medium text-muted-foreground">
-                未指定角色时的默认兜底模型
+                Task 默认模型（未指定角色时优先使用）
               </span>
+              {defaultModel.mode === "fixed" ? (
+                defaultModel.available ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#e9eee1] px-2 py-0.5 text-[11px] font-medium text-[#566847] dark:bg-accent dark:text-foreground">
+                    <span className="size-1.5 rounded-full bg-[#748960]" />
+                    已固定
+                  </span>
+                ) : (
+                  <Badge variant="destructive" className="h-5 px-1.5 text-[10px]">
+                    模型不可用
+                  </Badge>
+                )
+              ) : (
+                <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                  跟随分身 / Agent 默认
+                </span>
+              )}
               {counts.enabled > 0 ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#e9eee1] px-2 py-0.5 text-[11px] font-medium text-[#566847] dark:bg-accent dark:text-foreground">
                   <span className="size-1.5 rounded-full bg-[#748960]" />
                   {counts.enabled} 个角色生效中
                 </span>
-              ) : (
-                <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
-                  使用默认路由
-                </span>
-              )}
+              ) : null}
             </div>
             <h2 className="mt-0.5 truncate text-base font-semibold tracking-tight text-foreground">
-              {activeDefault
-                ? `${activeDefault.name} · ${activeDefault.model}`
-                : "尚未激活默认模型"}
+              {defaultModel.mode === "fixed"
+                ? `${defaultModel.profileName ?? "已选配置"} · ${defaultModel.model ?? "未知模型"}${defaultModel.agentType ? ` · ${formatAgentType(defaultModel.agentType)}` : ""}`
+                : activeDefault
+                  ? `${activeDefault.name} · ${activeDefault.model} · ${formatAgentType(activeDefault.agentType)}`
+                  : "尚未激活默认模型"}
             </h2>
           </div>
-          {activeDefault && (
-            <span className="text-xs text-muted-foreground">
-              {formatAgentType(activeDefault.agentType)}
-            </span>
-          )}
+          <div className="w-full sm:w-80">
+            <SelectField
+              aria-label="Task 默认模型"
+              value={defaultModelValue}
+              fullWidth
+              disabled={saveDefaultModelMutation.isPending || rolesQuery.isLoading}
+              onValueChange={(value) => {
+                if (value !== defaultModelValue) {
+                  saveDefaultModelMutation.mutate(value);
+                }
+              }}
+              options={defaultModelOptions}
+            />
+          </div>
         </div>
+        {defaultModelError && (
+          <p
+            role="alert"
+            className="mt-3 rounded-xl border border-destructive/20 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+          >
+            {defaultModelError}
+          </p>
+        )}
         <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-border/60 pt-3 text-xs text-muted-foreground">
-          <span>解析优先级：任务指定角色 → 分身固定模型 → Agent 默认模型</span>
+          <span>解析优先级：任务指定角色 → Task 默认模型 → 分身固定模型 → Agent 默认模型</span>
           <span>未配置或全部停用时零额外上下文开销</span>
         </div>
       </section>

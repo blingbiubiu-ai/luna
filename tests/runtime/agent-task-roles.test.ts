@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { ActiveAgentConfigService, AgentProfileStore, AgentSecretCipher } from "@/agent-config";
+import { AgentTaskDefaultModelStore } from "@/agents/agent-task-default-model-store";
 import { AgentTaskRoleStore } from "@/agents/agent-task-role-store";
 import { ShadowModelSelectionStore } from "@/agents/shadow-model-selection-store";
 import { DataConnection } from "@/data";
@@ -190,14 +191,44 @@ test("profile referenced by a task role cannot be deleted until the role is remo
   expect(profiles.getProfile(second.id)?.deletedAt).not.toBeNull();
 });
 
-test("resolveTaskExecutionSnapshot prioritizes enabled task role over shadow and agent defaults", () => {
+test("resolveTaskExecutionSnapshot enforces priority: task role -> task default -> shadow fixed -> agent default", () => {
+  const third = profiles.createProfile({
+    name: "Task Default",
+    agentType: "claude",
+    model: "claude-sonnet-4-6",
+    env: {},
+    secrets: { ANTHROPIC_API_KEY: { set: "task-default-secret" } },
+  });
+  const fourth = profiles.createProfile({
+    name: "Shadow Fixed",
+    agentType: "codex",
+    model: "model-shadow",
+    env: {},
+    secrets: { OPENAI_API_KEY: { set: "shadow-secret" } },
+  });
+  for (const profile of [third, fourth]) {
+    profiles.recordValidation(profile.latestRevision.id, { success: true, message: "ok" });
+  }
+
   const roles = new AgentTaskRoleStore(db.db);
+  const taskDefaults = new AgentTaskDefaultModelStore(db.db);
+  const shadowSelections = new ShadowModelSelectionStore(db.db);
+
   const role = roles.create("alice", alice.agentId, {
     slug: "coder",
     name: "Coder",
     description: "Deep coding",
     revisionId: second.latestRevision.id,
   });
+  taskDefaults.save("alice", alice.agentId, {
+    mode: "fixed",
+    revisionId: third.latestRevision.id,
+  });
+  shadowSelections.save("alice", alice, {
+    mode: "fixed",
+    revisionId: fourth.latestRevision.id,
+  });
+
   const now = Date.now();
   db.db
     .insert(schema.tasks)
@@ -217,6 +248,7 @@ test("resolveTaskExecutionSnapshot prioritizes enabled task role over shadow and
     })
     .run();
 
+  // 1. Enabled task role wins over task default, shadow fixed, and agent default
   const snapshot = active.resolveTaskExecutionSnapshot(alice, "task_role_test");
   expect(snapshot).toMatchObject({
     profileId: second.id,
@@ -226,16 +258,115 @@ test("resolveTaskExecutionSnapshot prioritizes enabled task role over shadow and
     env: { ANTHROPIC_API_KEY: "coder-secret" },
   });
 
-  // Disabling the role falls back to shadow/agent default
+  // 2. Disabling task role falls back to Task default model (beats shadow fixed)
   roles.update("alice", alice.agentId, role.id, { enabled: false });
-  expect(active.resolveTaskExecutionSnapshot(alice, "task_role_test").model).toBe("model-general");
-
-  // Shadow fixed selection applies when task role is disabled
-  new ShadowModelSelectionStore(db.db).save("alice", alice, {
-    mode: "fixed",
-    revisionId: second.latestRevision.id,
+  expect(active.resolveTaskExecutionSnapshot(alice, "task_role_test")).toMatchObject({
+    profileId: third.id,
+    revisionId: third.latestRevision.id,
+    agentType: "claude",
+    model: "claude-sonnet-4-6",
+    env: { ANTHROPIC_API_KEY: "task-default-secret" },
   });
-  expect(active.resolveTaskExecutionSnapshot(alice, "task_role_test").model).toBe("claude-opus-4-6");
+
+  // 3. Resetting Task default to inherit falls back to Shadow fixed model
+  taskDefaults.save("alice", alice.agentId, { mode: "inherit" });
+  expect(active.resolveTaskExecutionSnapshot(alice, "task_role_test")).toMatchObject({
+    profileId: fourth.id,
+    revisionId: fourth.latestRevision.id,
+    agentType: "codex",
+    model: "model-shadow",
+  });
+
+  // 4. Resetting Shadow to inherit falls back to Agent default model
+  shadowSelections.save("alice", alice, { mode: "inherit" });
+  expect(active.resolveTaskExecutionSnapshot(alice, "task_role_test").model).toBe("model-general");
+});
+
+test("task default model API enforces ownership, validation, profile delete protection and hides secrets", async () => {
+  const defaultPath = () => `${rolesPath()}/default-model`;
+
+  // Initial list & get return inherit
+  const initList = await app().request(rolesPath());
+  expect(initList.status).toBe(200);
+  expect(((await initList.json()) as { defaultModel: { mode: string } }).defaultModel).toMatchObject({
+    mode: "inherit",
+    profileId: null,
+    revisionId: null,
+    available: true,
+  });
+
+  const initGet = await app().request(defaultPath());
+  expect(initGet.status).toBe(200);
+  expect(((await initGet.json()) as { defaultModel: { mode: string } }).defaultModel.mode).toBe("inherit");
+
+  // Non-owner rejected
+  expect((await app("bob").request(defaultPath())).status).toBe(403);
+  expect(
+    (
+      await app("bob").request(defaultPath(), {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mode: "fixed", revisionId: second.latestRevision.id }),
+      })
+    ).status,
+  ).toBe(403);
+
+  // Foreign profile rejected
+  const foreign = new AgentProfileStore(db.db, undefined, "bob").createProfile({
+    name: "Foreign",
+    agentType: "codex",
+    model: "foreign",
+    env: {},
+    secrets: {},
+  });
+  const foreignRes = await app().request(defaultPath(), {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ mode: "fixed", revisionId: foreign.latestRevision.id }),
+  });
+  expect(foreignRes.status).toBe(409);
+
+  // Unvalidated draft rejected
+  const draft = profiles.createRevision(second.id, { model: "draft-model", env: {}, secrets: {} });
+  const draftRes = await app().request(defaultPath(), {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ mode: "fixed", revisionId: draft.id }),
+  });
+  expect(draftRes.status).toBe(409);
+
+  // Save fixed selection & verify response hides secrets
+  const saveRes = await app().request(defaultPath(), {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ mode: "fixed", revisionId: second.latestRevision.id }),
+  });
+  expect(saveRes.status).toBe(200);
+  const saveText = await saveRes.text();
+  expect(saveText).not.toContain("coder-secret");
+  expect(JSON.parse(saveText).defaultModel).toMatchObject({
+    mode: "fixed",
+    profileId: second.id,
+    revisionId: second.latestRevision.id,
+    profileName: "Deep Coder",
+    agentType: "claude",
+    model: "claude-opus-4-6",
+    available: true,
+  });
+
+  // Profile referenced by Task default model cannot be deleted until reset to inherit
+  expect(() => profiles.deleteProfile(second.id)).toThrow("agent_profile_in_use");
+
+  const resetRes = await app().request(defaultPath(), {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ mode: "inherit" }),
+  });
+  expect(resetRes.status).toBe(200);
+  expect(((await resetRes.json()) as { defaultModel: { mode: string } }).defaultModel.mode).toBe("inherit");
+
+  profiles.deleteProfile(second.id);
+  expect(profiles.getProfile(second.id)?.deletedAt).not.toBeNull();
 });
 
 test("Main prompt injects <task_roles> only when enabled roles exist and task prompt supports reserved rolePrompt", () => {

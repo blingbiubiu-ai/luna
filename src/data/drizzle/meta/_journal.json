@@ -183,6 +183,13 @@
       "when": 1797379200000,
       "tag": "0026_agent_memory_core_scopes",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797552000000,
+      "tag": "0027_agent_task_default_model",
+      "breakpoints": true
     }
   ]
 }

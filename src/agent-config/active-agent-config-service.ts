@@ -1,6 +1,7 @@
 import {executionReference, executionReferenceSchema, type AgentExecutionReference} from "./execution-reference";
 import { ModelProviderReference } from "@luna/runner-protocol";
 import {AgentError, AgentStore} from "@/agents/agent-store";
+import {AgentTaskDefaultModelStore} from "@/agents/agent-task-default-model-store";
 import {ShadowModelSelectionStore} from "@/agents/shadow-model-selection-store";
 import {TaskScopeResolver} from "@/agents/task-scope";
 import type {AgentScope} from "@/agents/agent-store";
@@ -133,6 +134,22 @@ export class ActiveAgentConfigService {
         }
         return snapshot;
       }
+    }
+    const taskDefault = new AgentTaskDefaultModelStore(this.db).get(scope.agentId);
+    if (taskDefault.mode === "fixed") {
+      const revision = this.db
+        .select()
+        .from(agentProfileRevisions)
+        .where(eq(agentProfileRevisions.id, taskDefault.revisionId))
+        .get();
+      if (!revision || revision.validation_state !== "validated") {
+        throw new AgentError("task_default_model_not_validated", 409);
+      }
+      const snapshot = this.resolveRevisionSnapshot(scope.agentId, taskDefault.revisionId);
+      if (snapshot.profileId !== taskDefault.profileId) {
+        throw new AgentError("task_default_model_unavailable", 409);
+      }
+      return snapshot;
     }
     return this.resolveShadowExecutionSnapshot(scope);
   }
