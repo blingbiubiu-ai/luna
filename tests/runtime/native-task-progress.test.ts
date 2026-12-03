@@ -143,8 +143,16 @@ test("known provider rejection retries; ambiguous append can still close with er
   const lost=new NativeTaskProgress(connection.db,"test",async()=>{throw Error("timeout");});
   await expect(lost.send(inbound,update)).rejects.toThrow("timeout");
   await expect(adapter().send(inbound,update)).rejects.toThrow("outcome is unknown");
-  await adapter().send(inbound,{...update,statusCardState:"terminal",statusCard:{taskId:"task",status:"cancelled"}});
+  await adapter().send(inbound,{...update,statusCardState:"terminal",statusCard:{taskId:"task",status:"failed"}});
   expect(calls.at(-1)?.params?.reason).toBe("error");
+});
+test("cancelled native progress closes as done with terminal note instead of error",async()=>{
+  const first=await adapter().send(inbound,operation);
+  await adapter().send(inbound,{...operation,replyMode:"update_status_card",targetMessageId:first.id,idempotencyKey:"cancel",
+    statusCardState:"terminal",statusCard:{taskId:"task",status:"cancelled"},content:"收到新的补充信息，已切换至新的一轮继续执行。"});
+  expect(events().some(e=>e.event_type==="REASONING_MESSAGE_CONTENT" && e.content.includes("收到新的补充信息，已切换至新的一轮继续执行。"))).toBe(true);
+  expect(events().filter(e=>e.event_type==="RUN_FINISHED")).toHaveLength(1);
+  expect(calls.filter(c=>c.url.includes("/complete/"))).toHaveLength(0);
 });
 test("native projection excludes historical thinking and arguments; tool IDs remain stable",()=>{
   const entries=nativeProgressEntries([

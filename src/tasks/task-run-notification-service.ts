@@ -190,10 +190,14 @@ export class TaskRunNotificationService {
   }
 
   async onRunCancelled(input: OnTaskRunCancelledInput): Promise<void> {
+    const reason = input.reason.trim();
+    const customReason = reason && reason !== "Task Run superseded by restart." ? reason : "";
     await this._updateTerminalCards({
       taskRunId: input.taskRunId,
       status: "cancelled",
-      content: input.cancelledByRunId ? `收到新的补充信息，已中断本轮执行。${input.reason}` : `任务已取消。${input.reason}`,
+      content: input.cancelledByRunId
+        ? `收到新的补充信息，已切换至新的一轮继续执行。${customReason}`
+        : `任务已取消。${reason}`,
     });
   }
 

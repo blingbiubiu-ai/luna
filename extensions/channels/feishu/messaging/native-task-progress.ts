@@ -175,6 +175,7 @@ export class NativeTaskProgress {
         await flush();
       }
       if (terminal) {
+        const done = operation.statusCard?.status === "completed" || operation.statusCard?.status === "waiting" || operation.statusCard?.status === "cancelled";
         if (!state.pending && !state.ended) {
           // Close unfinished nodes honestly; a missing result does not imply success.
           for (const [callId, toolNodeId] of Object.entries(state.openTools ?? {})) {
@@ -183,14 +184,13 @@ export class NativeTaskProgress {
             if ((state.progressBudget?.bytes ?? 0) + eventBytes(events) > MAX_BYTES - 512) break;
             await append(events, {...state, openTools:remaining});
           }
-          const done = operation.statusCard?.status === "completed" || operation.statusCard?.status === "waiting";
           await append([
             event("REASONING_END", {messageId:state.lastReasoningId ?? `reason-${messageId}`}),
             ...(done ? [event("RUN_FINISHED", {threadId:operation.sessionId ?? inbound.surface.externalId,runId:id,status:"done"})] : []),
           ], {...state, openTools:{}, ended:true, ...(done ? {terminal:true} : {})});
         }
         if (!state.terminal) await call({method:"POST",url:`/open-apis/im/v1/message_cot/complete/${encodeURIComponent(state.cotId!)}`,
-          params:{message_id:messageId,reason:operation.statusCard?.status === "completed" || operation.statusCard?.status === "waiting" ? "done" : "error"}},true);
+          params:{message_id:messageId,reason:done ? "done" : "error"}},true);
         save({...state,terminal:true,pending:undefined});
       }
     }

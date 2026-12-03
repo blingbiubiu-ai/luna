@@ -440,9 +440,10 @@ category icon/title, and sends `TOOL_CALL_RESULT` for completion. Each tool grou
 between text nodes displays at most 10 tool calls followed by a single `...`
 node, resetting when the next public text node arrives. Open tools and
 the latest parent node are checkpointed across restarts. Terminal transitions
-close unresolved tool nodes without claiming success. Successful runs send
-`REASONING_END` then `RUN_FINISHED`; failed/cancelled runs use explicit error
-completion (never `RUN_FINISHED`, which Feishu treats as success). Ambiguous
+close unresolved tool nodes without claiming success. Successful, waiting, and cancelled runs send
+`REASONING_END` then `RUN_FINISHED` (non-completed runs append a terminal note
+before closing so interruptions do not display as failures); failed runs use
+explicit error completion (never `RUN_FINISHED`, which Feishu treats as success). Ambiguous
 terminal appends retain the existing explicit completion recovery path. Native
 headings and disclosure controls remain managed by the Feishu client.
 
