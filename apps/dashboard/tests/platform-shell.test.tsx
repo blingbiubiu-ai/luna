@@ -94,8 +94,103 @@ test("platform administrators can open the settings workspace", () => {
   const html = settingsShell(client);
   expect(html).toContain("对整个平台生效");
   expect(html).not.toContain("平台管理需要平台管理员权限");
-  // The console menu groups plugins, accounts and settings, marking the open section.
+  // The console menu groups overview, plugins, hosted, accounts and settings, marking the open section.
   expect(html).toContain("platform-console-nav");
-  for (const href of ["/platform/plugins", "/platform/accounts"]) expect(html).toContain(`href="${href}"`);
+  for (const href of ["/platform/overview", "/platform/plugins", "/platform/hosted", "/platform/accounts"]) expect(html).toContain(`href="${href}"`);
   expect(html).toMatch(/href="\/platform\/settings" aria-current="page"/);
+});
+
+test("platform overview renders global KPIs, attention alerts, and active agents for administrators", async () => {
+  const { PLATFORM_OVERVIEW_KEY } = await import("../src/app/platform-overview");
+  const client = new QueryClient();
+  client.setQueryData(["luna", "auth", "me"], { isPlatformAdmin: true });
+  client.setQueryData(PLATFORM_OVERVIEW_KEY, {
+    generatedAt: 1_750_000_000_000,
+    runtime: {
+      uptimeSeconds: 3660,
+      activeJobs: 2,
+      activeInvocations: 2,
+      channels: { total: 3, connected: 2, disconnected: 1 },
+      workers: { total: 2, connected: 2, ready: 2, drained: 0, hostedTotal: 1, hostedConnected: 1 },
+      auth: { feishuOAuthEnabled: true, inviteOnlyRegistration: false, publicBaseUrlConfigured: true },
+    },
+    scale: {
+      accounts: { total: 5, active: 5, disabled: 0, admins: 2 },
+      agents: { total: 4, active: 4, disabled: 0 },
+      shadows: { total: 6, active: 6, disabled: 0 },
+      sessions: { total: 20, active24h: 7, active7d: 15 },
+      messages: { last24h: 128, last7d: 640 },
+      tasks: { total: 30, running: 2, waiting: 1, completed: 25, failed: 1, cancelled: 1, created24h: 4, failed24h: 0 },
+      schedules: { total: 3, active: 2, paused: 1 },
+    },
+    hosted: {
+      pendingApprovals: 1,
+      activeInstances: 3,
+      releasingInstances: 0,
+      specsTotal: 2,
+      specsActive: 2,
+      workersTotal: 1,
+      workersConnected: 1,
+      workersAccepting: 1,
+      capacity: {
+        allocatedCpus: 4,
+        totalCpus: 16,
+        allocatedMemoryMib: 8192,
+        totalMemoryMib: 32768,
+        allocatedDiskGib: 60,
+        totalDiskGib: 500,
+      },
+    },
+    plugins: { marketplaceConfigured: true, installedTotal: 2, runningCount: 2, pendingRestartCount: 0, errorCount: 0 },
+    attention: [
+      {
+        id: "hosted-pending-approvals",
+        severity: "warning",
+        title: "1 条托管容器申请待审批",
+        detail: "前往托管容器控制台查看并审批待分配实例。",
+        href: "/platform/hosted",
+      },
+    ],
+    topAgents: [
+      {
+        id: "agent-1",
+        name: "Alpha Agent",
+        status: "active",
+        ownerAccountId: "acc-1",
+        ownerDisplayName: "Alice",
+        shadowCount: 2,
+        sessionCount: 9,
+        activeTaskCount: 1,
+        totalTaskCount: 12,
+        lastActivityAt: 1_749_999_940_000,
+      },
+    ],
+    workerPool: [
+      {
+        workerId: "wk-hosted-1",
+        kind: "hosted",
+        connected: true,
+        ready: true,
+        drained: false,
+        workerVersion: "1.2.3",
+        lastHeartbeatAt: 1_749_999_990_000,
+        hosted: {
+          accepting: true,
+          instances: 3,
+          cpus: 16,
+          memoryMib: 32768,
+          diskGib: 500,
+          allocatedCpus: 4,
+          allocatedMemoryMib: 8192,
+          allocatedDiskGib: 60,
+        },
+      },
+    ],
+  });
+  const html = settingsShell(client, "/platform/overview");
+  expect(html).toContain("平台全局概览");
+  expect(html).toContain("1 条托管容器申请待审批");
+  expect(html).toContain("Alpha Agent");
+  expect(html).toContain("wk-hosted-1");
+  expect(html).toMatch(/href="\/platform\/overview" aria-current="page"/);
 });
