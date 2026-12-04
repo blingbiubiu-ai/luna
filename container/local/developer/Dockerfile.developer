@@ -1,0 +1,84 @@
+# Both runner variants inherit the same runtime base. The separately cached
+# Android toolchain image supplies SDK/NDK and Gradle archives only.
+ARG RUNNER_BASE_IMAGE=luna-runner-base:latest
+ARG ANDROID_BASE_IMAGE=luna-android-base:jdk17-ndk25
+FROM ${ANDROID_BASE_IMAGE} AS android-toolchain
+FROM ${RUNNER_BASE_IMAGE}
+
+USER root
+RUN test "$(dpkg --print-architecture)" = amd64 \
+    && sed -i 's|http://deb.debian.org|https://mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || true \
+    && apt-get update && apt-get install -y --no-install-recommends \
+      openjdk-17-jdk-headless clang libncurses6 libstdc++6 \
+      ninja-build xz-utils zip zlib1g \
+      bzip2 ffmpeg libusb-1.0-0 p7zip-full tree vim zstd \
+      pkg-config protobuf-compiler lsof strace netcat-openbsd dnsutils iproute2 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Go toolchain for server-side development (supports go 1.22–1.24+ repos and GOTOOLCHAIN=auto).
+ARG GO_VERSION=1.24.2
+ARG GOLANGCI_LINT_VERSION=v1.64.8
+RUN (curl -fsSL --retry 3 "https://mirrors.aliyun.com/golang/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tar.gz \
+      || curl -fsSL --retry 3 "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tar.gz) \
+    && rm -rf /usr/local/go \
+    && tar -C /usr/local -xzf /tmp/go.tar.gz \
+    && rm -f /tmp/go.tar.gz \
+    && /usr/local/go/bin/go version \
+    && PATH="/usr/local/go/bin:${PATH}" GOBIN=/usr/local/bin GOPROXY="https://goproxy.cn,https://proxy.golang.org,direct" \
+      go install golang.org/x/tools/cmd/goimports@latest \
+    && PATH="/usr/local/go/bin:${PATH}" GOBIN=/usr/local/bin GOPROXY="https://goproxy.cn,https://proxy.golang.org,direct" \
+      go install "github.com/golangci/golangci-lint/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}" \
+    && PATH="/usr/local/go/bin:${PATH}" GOBIN=/usr/local/bin GOPROXY="https://goproxy.cn,https://proxy.golang.org,direct" \
+      go install github.com/cloudwego/thriftgo@latest \
+    && PATH="/usr/local/go/bin:${PATH}" GOBIN=/usr/local/bin GOPROXY="https://goproxy.cn,https://proxy.golang.org,direct" \
+      go install github.com/cloudwego/kitex/tool/cmd/kitex@latest \
+    && rm -rf /root/go /root/.cache/go-build \
+    && command -v goimports \
+    && golangci-lint --version \
+    && thriftgo --version \
+    && kitex --version
+
+# Install BDC (ByteDance Device Control) Linux Go binary for remote iOS cloud devices.
+# Pre-fetched on the host (luban-source.byted.org is IPv6-only) into container/local/developer/assets/bdc_linux.
+COPY container/local/developer/assets/bdc_linux /usr/local/bin/bdc
+RUN chmod 0755 /usr/local/bin/bdc && bdc --help >/dev/null
+
+# Install OpenHarmony Linux hdc when pre-staged in container/local/developer/assets/ohos-toolchains/.
+COPY container/local/developer/assets /tmp/local-assets
+RUN if [ -f /tmp/local-assets/ohos-toolchains/hdc ]; then \
+      mkdir -p /opt/ohos-toolchains \
+      && cp -a /tmp/local-assets/ohos-toolchains/. /opt/ohos-toolchains/ \
+      && chmod 0755 /opt/ohos-toolchains/hdc \
+      && printf '%s\n' '/opt/ohos-toolchains' > /etc/ld.so.conf.d/ohos-toolchains.conf \
+      && ldconfig \
+      && ln -sf /opt/ohos-toolchains/hdc /usr/local/bin/hdc \
+      && hdc -v; \
+    fi \
+    && rm -rf /tmp/local-assets
+
+COPY --from=android-toolchain /opt/android-sdk /opt/android-sdk
+COPY --from=android-toolchain /opt/luna-cache /opt/luna-cache
+
+ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
+    GOROOT=/usr/local/go \
+    GOTOOLCHAIN=auto \
+    GOPROXY="https://go-mod-proxy.byted.org,https://goproxy.cn,direct" \
+    GOPRIVATE="code.byted.org,*.byted.org" \
+    GONOSUMDB="code.byted.org,*.byted.org" \
+    GONOPROXY="code.byted.org,*.byted.org" \
+    ANDROID_HOME=/opt/android-sdk \
+    ANDROID_SDK_ROOT=/opt/android-sdk \
+    ANDROID_NDK_HOME=/opt/android-sdk/ndk/25.2.9519653 \
+    ANDROID_NDK_ROOT=/opt/android-sdk/ndk/25.2.9519653 \
+    ANDROID_CMAKE=/opt/android-sdk/cmake/3.22.1 \
+    JAVA_TOOL_OPTIONS="-Djava.net.preferIPv4Stack=true"
+ENV PATH="/usr/local/go/bin:/opt/ohos-toolchains:${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${ANDROID_HOME}/build-tools/30.0.3:${ANDROID_HOME}/cmake/3.22.1/bin:${PATH}"
+RUN mkdir -p /Users/wanghuajie/Library/Android \
+    && ln -s "${ANDROID_HOME}" /Users/wanghuajie/Library/Android/sdk \
+    && mkdir -p /home/runner/.android /home/runner/.gradle /home/runner/.konan \
+    && chown -R runner:runner /home/runner \
+    && printf '%s\n' \
+      'export PATH="$HOME/.luna-resources/commands:$HOME/.local/bin:$HOME/go/bin:/usr/local/go/bin:/opt/ohos-toolchains:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools:/opt/android-sdk/build-tools/30.0.3:/opt/android-sdk/cmake/3.22.1/bin:$PATH"' \
+      > /etc/profile.d/luna-path.sh
+
+USER runner

@@ -1,0 +1,93 @@
+# ============================================================
+# Luna Android/KMP Base Image
+#
+# Built and tagged as:
+#   luna-android-base:jdk17-ndk25
+#
+# This image changes only when the Android/JVM toolchain changes. The runner
+# shared runtime and agent CLIs belong in Dockerfile.base. Dockerfile.android
+# copies SDK/NDK and Gradle assets from this image without inheriting its runtime.
+# ============================================================
+
+ARG NODE_IMAGE=node:22-slim
+FROM ${NODE_IMAGE}
+
+ARG ANDROID_COMMAND_LINE_TOOLS_VERSION=11076708
+ARG ANDROID_COMPILE_SDK=34
+ARG ANDROID_BUILD_TOOLS_VERSION=30.0.2
+ARG ANDROID_BUILD_TOOLS_FALLBACK_VERSION=30.0.3
+ARG ANDROID_NDK_VERSION=25.2.9519653
+ARG ANDROID_CMAKE_VERSION=3.22.1
+ARG XBROWSER_GRADLE_DISTRIBUTION_URL=https://voffline.byted.org/download/tos/schedule/ttclient-android/gradle/gradle-7.6.3-all.zip
+ARG TOUTIAO_GRADLE_DISTRIBUTION_URL=https://voffline.byted.org/download/tos/schedule/gradle/gradle-7.6.3-1.2.3-RC9.zip
+
+ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
+    ANDROID_HOME=/opt/android-sdk \
+    ANDROID_SDK_ROOT=/opt/android-sdk \
+    ANDROID_NDK_HOME=/opt/android-sdk/ndk/25.2.9519653 \
+    ANDROID_NDK_ROOT=/opt/android-sdk/ndk/25.2.9519653 \
+    ANDROID_CMAKE=/opt/android-sdk/cmake/3.22.1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    build-essential \
+    clang \
+    curl \
+    libncurses6 \
+    libstdc++6 \
+    openjdk-17-jdk-headless \
+    make \
+    ninja-build \
+    python3 \
+    unzip \
+    xz-utils \
+    zip \
+    zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+
+# Google's Linux Android NDK host tools are x86_64. The build scripts select
+# linux/amd64 so the image also works through emulation on Apple Silicon.
+RUN test "$(dpkg --print-architecture)" = "amd64" \
+    || (echo "Build luna-android-base with --platform=linux/amd64" >&2; exit 1)
+
+RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" \
+    && curl -fsSL \
+      "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_COMMAND_LINE_TOOLS_VERSION}_latest.zip" \
+      -o /tmp/android-command-line-tools.zip \
+    && unzip -q /tmp/android-command-line-tools.zip -d /tmp/android-command-line-tools \
+    && mv /tmp/android-command-line-tools/cmdline-tools "${ANDROID_HOME}/cmdline-tools/latest" \
+    && rm -rf /tmp/android-command-line-tools /tmp/android-command-line-tools.zip \
+    && yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null \
+    && "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+      "platform-tools" \
+      "platforms;android-25" \
+      "platforms;android-30" \
+      "platforms;android-33" \
+      "platforms;android-${ANDROID_COMPILE_SDK}" \
+      "build-tools;${ANDROID_BUILD_TOOLS_VERSION}" \
+      "build-tools;${ANDROID_BUILD_TOOLS_FALLBACK_VERSION}" \
+      "ndk;${ANDROID_NDK_VERSION}" \
+      "cmake;${ANDROID_CMAKE_VERSION}" \
+    && rm -rf /root/.android /root/.cache \
+    && mkdir -p /Users/wanghuajie/Library/Android \
+    && ln -s "${ANDROID_HOME}" /Users/wanghuajie/Library/Android/sdk
+
+ENV PATH="${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${ANDROID_HOME}/build-tools/30.0.3:${ANDROID_HOME}/cmake/3.22.1/bin:${PATH}"
+
+# Seed the exact Gradle Wrapper distributions used by the two target projects.
+RUN mkdir -p \
+      /opt/luna-cache/gradle-wrapper/dists/gradle-7.6.3-all/pg6m5ekptetatomzxo7mz3fh \
+      /opt/luna-cache/gradle-wrapper/dists/gradle-7.6.3-1.2.3-RC9/8zl7x97lulz2onboq6o014zge \
+    && curl -fsSL "${XBROWSER_GRADLE_DISTRIBUTION_URL}" \
+      -o /opt/luna-cache/gradle-wrapper/dists/gradle-7.6.3-all/pg6m5ekptetatomzxo7mz3fh/gradle-7.6.3-all.zip \
+    && curl -fsSL "${TOUTIAO_GRADLE_DISTRIBUTION_URL}" \
+      -o /opt/luna-cache/gradle-wrapper/dists/gradle-7.6.3-1.2.3-RC9/8zl7x97lulz2onboq6o014zge/gradle-7.6.3-1.2.3-RC9.zip
+
+ARG TOUTIAO_KMP_GRADLE_DISTRIBUTION_URL=https://tosv.byted.org/obj/ttbuild-android/gradle-8.2-bin.zip
+RUN mkdir -p \
+      /opt/luna-cache/gradle-wrapper/dists/gradle-8.2-bin/ectwm6q8tc3mcov8rkhorls2s \
+    && curl -fsSL "${TOUTIAO_KMP_GRADLE_DISTRIBUTION_URL}" \
+      -o /opt/luna-cache/gradle-wrapper/dists/gradle-8.2-bin/ectwm6q8tc3mcov8rkhorls2s/gradle-8.2-bin.zip
+
+ENV LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8

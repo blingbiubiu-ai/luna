@@ -27,5 +27,3 @@ __pycache__/
 coverage/
 
 # Private, machine-specific container variants
-/container/local/
-/docs/local/
