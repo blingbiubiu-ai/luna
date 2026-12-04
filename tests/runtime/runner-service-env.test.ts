@@ -89,7 +89,7 @@ test("Runner env accepts an injected issuer and issues one access token per invo
   const tokenIssuer = {
     issueRunnerToken(input: {
       userId: string;
-      runnerKind: "main" | "work" | "task";
+      runnerKind: "main" | "task";
       runnerContextId: string;
       ttlMs: number;
     }) {

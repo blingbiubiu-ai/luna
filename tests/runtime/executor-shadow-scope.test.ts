@@ -10,7 +10,7 @@ let root:string,db:ReturnType<typeof openExecutionDatabase>,executor:ReturnType<
 const scopedTest=test.skipIf(process.platform!=="linux" || process.getuid?.()!==0);
 const fixed=fixtureJobScope(),scope=fixed.scope,foreign={...scope,shadowId:"foreign"};
 function configuration(){return {scope,runnerLayout:{home:root,runners:join(root,"runners")},instanceId:"instance",runtimeId:"runtime",workerId:"worker",dataRoot:root,runnerEntry:"unused",runtimeEndpoint:"http://127.0.0.1:1",capacity:1,runnerUid:process.getuid!(),runnerGid:process.getgid!()};}
-function job(){return {version:2,...fixed,jobId:"job",invocationId:"inv",environmentId:"environment",runnerContextId:"ctx",scopeKey:"session:ctx",runnerKind:"work",sessionId:"session",input:{runnerType:"codex",prompt:"test"},credentialsRevision:1,timeoutMs:10000};}
+function job(){return {version:2,...fixed,jobId:"job",invocationId:"inv",environmentId:"environment",runnerContextId:"ctx",scopeKey:"session:ctx",runnerKind:"main",sessionId:"session",input:{runnerType:"codex",prompt:"test"},credentialsRevision:1,timeoutMs:10000};}
 function binding(request=job()){return {scope:request.scope,jobId:request.jobId,assignmentId:"assignment",reservationId:"reservation",instanceId:"instance",workerId:"worker",executionEnvironmentId:"environment",contextId:"ctx",scopeKey:request.scopeKey,requestHash:contentHash(request)};}
 beforeEach(async()=>{
  root=mkdtempSync(join(tmpdir(),"executor-shadow-"));db=openExecutionDatabase(join(root,"control.sqlite"));

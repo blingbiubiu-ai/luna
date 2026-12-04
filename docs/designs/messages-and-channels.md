@@ -117,7 +117,7 @@ Outbound rendering chooses a presentation based on surface operations:
 
 The same artifact can appear as a Dashboard preview, a signed Feishu link, and an internal runner `artifact:<id>` or materialized path.
 
-Work-session status-card updates keep the provider-neutral message fact authoritative:
+Status-card updates keep the provider-neutral message fact authoritative:
 
 - When updating an existing status card, Luna persists the new card body and terminal
   state before attempting the provider update. A provider outage must not leave

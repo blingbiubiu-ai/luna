@@ -341,15 +341,15 @@ test("pty-sessions resolves Feishu group names, topic titles, and P2P user names
       updated_at: nowMs,
     },
     {
-      id: "sess-p2p-work",
+      id: "sess-p2p-thread",
       ...ownership,
       channel_type: "feishu",
       channel_id: "feishu-default",
       group_id: "oc_p2p_zhangsan",
-      thread_key: "omt_work_1",
+      thread_key: "omt_p2p_1",
       title: null,
       status: "active",
-      kind: "work",
+      kind: "main",
       created_at: nowMs,
       updated_at: nowMs,
     },
@@ -408,11 +408,11 @@ test("pty-sessions resolves Feishu group names, topic titles, and P2P user names
       updated_at: nowMs,
     },
     {
-      id: "ctx-p2p-work",
+      id: "ctx-p2p-thread",
       agent_id: ownership.agent_id,
       shadow_id: ownership.shadow_id,
       owner_type: "session",
-      owner_id: "sess-p2p-work",
+      owner_id: "sess-p2p-thread",
       runner_type: "codex",
       runner_session_id: "rs-3",
       runner_root_path: "/tmp/r3",
@@ -466,7 +466,7 @@ test("pty-sessions resolves Feishu group names, topic titles, and P2P user names
         {
           environmentId: "env_shadow",
           shadowId: ownership.shadow_id,
-          contextId: "ctx-p2p-work",
+          contextId: "ctx-p2p-thread",
           runnerType: "codex",
           sessionId: "rs-3",
           busy: false,
@@ -489,7 +489,7 @@ test("pty-sessions resolves Feishu group names, topic titles, and P2P user names
   expect(body.sessions.map(item => [item.contextId, item.runnerKind, item.title])).toEqual([
     ["ctx-group-main", "main", "【广州】支付值班群"],
     ["ctx-group-topic", "main", "【广州】支付值班群 · # 排查 OOM"],
-    ["ctx-p2p-work", "work", "张三"],
+    ["ctx-p2p-thread", "main", "张三"],
   ]);
   expect(body.dormantContexts.map(item => [item.contextId, item.runnerKind, item.title])).toEqual([
     ["ctx-p2p-dormant", "main", "张三"],

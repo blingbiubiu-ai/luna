@@ -147,7 +147,7 @@ An optional `core_scopes` (`core_scopes_json`) field narrows which execution
 contexts receive a core entry as standing memory: `null` (default) injects into
 all contexts, while a non-empty subset of `["main", "task", "heartbeat"]`
 restricts standing injection and resumed-turn core updates to those runner
-contexts (`main` for Main/Work sessions, `task` for Task Runs, `heartbeat` for
+contexts (`main` for Main sessions, `task` for Task Runs, `heartbeat` for
 the Shadow's dedicated heartbeat session). Selecting all three scopes normalizes
 to `null`, and disabling `core` clears `core_scopes` to `null`. `core_scopes`
 only controls standing injection — it never hides an entry from `luna memory
@@ -172,7 +172,7 @@ Service applies these rules to every Runner read, search, recall and injection:
    participants of its primary session.
 4. `chat` entries are always Shadow-private and visible only in Main sessions
    whose `group_id` is their `subject_id`: the chat's main conversation and
-   every topic thread in it. Work and Dashboard sessions see none, so a role
+   every topic thread in it. Dashboard sessions see none, so a role
    set for one group never steers work elsewhere.
 5. Untrusted entries are visible only when their author (`origin_user_id`)
    participates in the current session. What an untrusted writer said can
@@ -248,7 +248,7 @@ not change.
 
 ## What a conversation is shown
 
-Service appends memory to the turn prompt of Main, Work and Task Runners:
+Service appends memory to the turn prompt of Main and Task Runners:
 
 | When | What |
 | --- | --- |
@@ -256,10 +256,10 @@ Service appends memory to the turn prompt of Main, Work and Task Runners:
 | Every turn that carries a message | Up to `memory.recall_limit` (8) active entries whose title or description shares at least two terms with the message, and that this session has not been shown |
 | Later turns | Changes made by other Runner contexts to entries this session was shown, and to persona, core, `chat` and `person` entries; `person` entries about people who joined since; removals of entries it was shown, including ones no longer visible to it |
 
-The message is the user messages of a Main turn, the messages of a Work turn,
+The message is the user messages of a Main turn
 or a Task Run's new input (its title and summary when there is none).
 Maintenance turns recall nothing. Only id, type, title, description and
-attribution are injected; bodies are fetched with `luna memory get`. Work
+attribution are injected; bodies are fetched with `luna memory get`. Main
 computes the injection after preparing the Runner directory, so a provider
 session that starts afresh is told standing memory again.
 
@@ -318,7 +318,7 @@ is "revert".
 | Moment | Trigger | Mechanism |
 | --- | --- | --- |
 | Inline | The user asks to remember, corrects the Agent, or states a durable fact | The Runner searches first, then updates an existing entry or adds one |
-| Reflection | The latest reflectable human message of a Main or Work session is older than `memory.reflection_idle_ms` (30 minutes) and has not been reflected on | Service queues a silent `session.invoke` turn in the same session, so the provider context already holds the conversation |
+| Reflection | The latest reflectable human message of a Main session is older than `memory.reflection_idle_ms` (30 minutes) and has not been reflected on | Service queues a silent `session.invoke` turn in the same session, so the provider context already holds the conversation |
 | Consolidation | An Agent's memory was changed by something other than consolidation, at most once per `memory.consolidation_interval_ms` (24 hours) | Silent turn in a dedicated Dashboard session of the default Shadow |
 
 The session command worker runs one maintenance pass a minute: forget, then
@@ -419,7 +419,7 @@ the Executor (shipped with the Worker) must be upgraded together.
 - A Task whose result is not handled in any session (no primary session)
   leaves no episode.
 - Participants leave out system users, such as a Shadow's own reply identity.
-- A Work session whose provider context was reset (changed instructions or
+- A session whose provider context was reset (changed instructions or
   model) before its reflection ran is skipped, so that stretch of work leaves
   no episode.
 - Old episodes are archived one by one; they are not condensed into digests.

@@ -24,7 +24,7 @@ export function SessionListeningSwitch({
   });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  // A private chat, Work or Dashboard session has no group chat to listen to.
+  // A private chat or Dashboard session has no group chat to listen to.
   if (query.data?.listening === null || query.data === undefined) return null;
   const set = async (enabled: boolean) => {
     setSaving(true);

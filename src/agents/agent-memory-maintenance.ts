@@ -197,7 +197,7 @@ export function createMemoryReflectionRoutine(idleMs: number): SelfRoutine<Refle
 }
 
 /**
- * Queues one silent reflection turn for each Main or Work session whose latest
+ * Queues one silent reflection turn for each Main session whose latest
  * reflectable human message or handled Task result is older than `idleMs` and
  * has not been reflected on.
  */

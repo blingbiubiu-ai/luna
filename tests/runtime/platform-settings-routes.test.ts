@@ -357,3 +357,74 @@ test("Feishu outbound artifact preview links use general.publicBaseUrl from Plat
     sqlite.close();
   }
 });
+
+test("PlatformSettingsStore.patch preserves omitted sibling fields instead of resetting them to defaults", () => {
+  const sqlite = new Database(":memory:");
+  try {
+    const db = drizzle(sqlite, { schema });
+    migrate(db, { migrationsFolder: "src/data/drizzle" });
+    const store = new PlatformSettingsStore(db);
+
+    store.patch({
+      general: {
+        publicBaseUrl: "http://10.37.108.127:8090",
+        timezone: "Asia/Singapore",
+        artifactSignedUrlTtlMs: 604_800_000,
+      },
+      execution: {
+        containerTimeoutMs: 3_600_000,
+        taskTimeoutMs: 72_000_000,
+        maxTransientRetries: 8,
+      },
+      retention: {
+        enabled: false,
+        retentionDays: 90,
+        intervalMinutes: 120,
+      },
+    });
+
+    // Toggling inviteOnlyRegistration alone must not reset publicBaseUrl, timezone, or TTL.
+    const afterInviteToggle = store.patch({
+      general: { inviteOnlyRegistration: true },
+    });
+    expect(afterInviteToggle.general).toEqual({
+      publicBaseUrl: "http://10.37.108.127:8090",
+      timezone: "Asia/Singapore",
+      artifactSignedUrlTtlMs: 604_800_000,
+      inviteOnlyRegistration: true,
+    });
+
+    // Saving the General form without inviteOnlyRegistration must preserve inviteOnlyRegistration.
+    const afterGeneralSave = store.patch({
+      general: {
+        publicBaseUrl: "https://luna.example.com",
+        timezone: "UTC",
+        artifactSignedUrlTtlMs: 86_400_000,
+      },
+    });
+    expect(afterGeneralSave.general).toEqual({
+      publicBaseUrl: "https://luna.example.com",
+      timezone: "UTC",
+      artifactSignedUrlTtlMs: 86_400_000,
+      inviteOnlyRegistration: true,
+    });
+
+    // Partial updates in other sections also preserve omitted sibling fields.
+    const afterPartialOthers = store.patch({
+      execution: { maxTransientRetries: 3 },
+      retention: { retentionDays: 45 },
+    });
+    expect(afterPartialOthers.execution).toEqual({
+      containerTimeoutMs: 3_600_000,
+      taskTimeoutMs: 72_000_000,
+      maxTransientRetries: 3,
+    });
+    expect(afterPartialOthers.retention).toEqual({
+      enabled: false,
+      retentionDays: 45,
+      intervalMinutes: 120,
+    });
+  } finally {
+    sqlite.close();
+  }
+});

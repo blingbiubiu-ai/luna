@@ -37,9 +37,9 @@ are account-level and need no Agent. The
 former Agent addresses (`settings/agents`, `settings/workers`, `plugins`) open the account
 page for that Agent, keeping query parameters such as a model login callback.
 
-平台管理 is an administrator-only console with its own menu: 托管容器 (`/platform/hosted`, see [Hosted Containers](hosted-containers.md)), 插件管理
-(`/platform/plugins`), 账号管理 (`/platform/accounts`) and 平台设置
-(`/platform/settings`); `/platform` opens the first. The console checks the
+平台管理 is an administrator-only console with its own menu: 全局概览 (`/platform/overview`, backed by `GET /api/platform/overview` for cross-account runtime health, active jobs, channels, accounts/Agents/Shadows, global tasks/sessions/messages, hosted container capacity and pending approvals, plugin status, attention alerts, recent active Agents, and Worker pool state), 插件管理
+(`/platform/plugins`), 托管容器 (`/platform/hosted`, see [Hosted Containers](hosted-containers.md)), 账号管理 (`/platform/accounts`) and 平台设置
+(`/platform/settings`); `/platform` opens the first (`/platform/overview`). The console checks the
 administrator flag before mounting any section.
 The rail stays mounted across all pages and the Agent router and platform pages share
 one browser history, so rail and sidebar navigation switch content without a page load. Platform pages

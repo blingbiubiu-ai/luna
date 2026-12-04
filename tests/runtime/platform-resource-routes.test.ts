@@ -27,7 +27,7 @@ beforeEach(()=>{
  taskB=tasks.resolvePersistentTask({...base,creatorUserId:"bob"}).persistentTask.id;
 });
 afterEach(()=>{db.close();rmSync(home,{recursive:true,force:true});});
-function app(userId?:string,runner?:{sessionId:string;taskId?:string;runnerKind?:"main"|"work"|"task"}){
+function app(userId?:string,runner?:{sessionId:string;taskId?:string;runnerKind?:"main"|"task"}){
  return new Hono().use("*",async(c,next)=>{
   if(userId){
    // A runner token has no account and acts as the account's user in the Agent.

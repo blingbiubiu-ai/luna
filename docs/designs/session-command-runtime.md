@@ -57,12 +57,12 @@ Workers track execution separately from their periodic scan, so a long-running
 Main does not block progress-message delivery or another session's work.
 Cancellation stops new runner commands immediately; already accepted messages
 remain independently deliverable. Queue cancellation does not retract delivered
-messages. Task and Work status cards have their own operational notification
+messages. Task status cards have their own operational notification
 records, independent of Runner message commands.
 
 ## Authentication and targets
 
-Runner APIs require a verified Main, Work, or Task token plus an active process-local invocation.
+Runner APIs require a verified Main or Task token plus an active process-local invocation.
 Completion, abort and restart invalidate that capability. Actor and source IDs
 come from the invocation, never request JSON. Cross-session messages, requests,
 schedules and group operations do not require an `authority-id`. Acceptance and
@@ -133,7 +133,7 @@ expire. One-shot schedules disable after acceptance. Edits affect future
 occurrences; disabling cancels pending occurrences but does not implicitly abort
 an already running turn.
 
-An active Main or Work may create current-session or cross-session schedules without an
+An active Main may create current-session or cross-session schedules without an
 extra grant. The worker rechecks actor and target availability at execution.
 Administrative endpoints manage schedules, occurrences and command retries.
 
@@ -236,7 +236,7 @@ existing cadence.
 ## Runner recipient directory and first contact
 
 The runner directory is separate from the Agent-scoped Dashboard directory at
-`/api/users?agentId=...`. Runner queries require an active Main or Work
+`/api/users?agentId=...`. Runner queries require an active Main
 invocation and active actor. They expose local identities in the current channel
 or enabled configured channels with a runtime adapter. They return canonical
 user IDs, display names and channel-scoped recipient IDs, never raw profiles,
@@ -390,7 +390,7 @@ packages/service-client/src/schedule-input.ts for the same recurrence schema, ti
 timing exclusivity, bounds and initial nextAt calculation. Both persist the same
 CalendarRule JSON and use SessionCommandService.materializeSchedules and
 calendarOccurrence for subsequent occurrences. No runner-mediated rescheduling
-or extra timer loop is used. The Runner still requires an active Main or Work invocation,
+or extra timer loop is used. The Runner still requires an active Main invocation,
 valid actor and target authorization; calendar options do not change those checks.
 
 Runner nextAt is optional for calendar rules (server computed) and fixed intervals
@@ -490,8 +490,3 @@ share per-adapter in-flight deduplication and a bounded recent completion cache
 retry. Adapters must still tolerate repeated cleanup after a process restart or
 cache eviction. Marker failures never downgrade an already delivered reply.
 
-Work derives its actor first from the persisted canonical message sender when
-that user exists, then legacy channel identity links, then the session creator.
-Command authorization still rejects inactive users; an inactive sender is not
-replaced with an active owner. Final output is accepted as a durable answer and
-status cards report operational completion, rather than swallowing final text.

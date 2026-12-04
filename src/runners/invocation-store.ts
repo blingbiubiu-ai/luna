@@ -183,7 +183,7 @@ export class InvocationStore {
     });
   }
 
-  /** Existing Main/Work/Task business settlement runs in this same transaction. */
+  /** Existing Main/Task business settlement runs in this same transaction. */
   settle(id: string, settleBusiness: (job: RunnerJobRecord, invocation: InvocationRecord) => void): number {
     return this.db.transaction(() => {
       const job = this.job(id);

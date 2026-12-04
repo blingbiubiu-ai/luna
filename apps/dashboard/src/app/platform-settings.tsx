@@ -823,7 +823,7 @@ export function ExecutionSettingsForm({
           运行与重试
         </h2>
         <p className="text-sm text-muted-foreground">
-          统一控制全平台 Main / Work 会话单轮执行超时、后台 Task 单次运行时长上限，以及模型提供方瞬时错误自动重试次数。
+          统一控制全平台 Main 会话单轮执行超时、后台 Task 单次运行时长上限，以及模型提供方瞬时错误自动重试次数。
         </p>
       </div>
       <div className="grid gap-4 sm:grid-cols-3">
@@ -841,7 +841,7 @@ export function ExecutionSettingsForm({
             onChange={(event) => edit(setTimeoutMin)(event.target.value)}
           />
           <span className="block text-xs text-muted-foreground">
-            Main / Work，1～10080 分钟，默认 30。
+            Main，1～10080 分钟，默认 30。
           </span>
         </label>
         <label className="space-y-1 text-sm">

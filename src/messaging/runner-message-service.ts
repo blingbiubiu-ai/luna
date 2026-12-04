@@ -357,7 +357,7 @@ export class RunnerMessageService {
   }
 
   /**
-   * Soft non-disruptive message from Main/Work Runner to a Task (`say --to task:<id>`).
+   * Soft non-disruptive message from Main Runner to a Task (`say --to task:<id>`).
    * Appends to `task_inbox_events` without aborting any active container run.
    */
   sendToTask(

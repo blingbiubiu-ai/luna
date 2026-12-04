@@ -968,7 +968,7 @@ function StyleChoice({
   return (
     <div
       role="radiogroup"
-      aria-label={name === "work-style" ? "Work 进度卡样式" : "Main 进度卡默认样式"}
+      aria-label="Main 进度卡默认样式"
       className="flex gap-2"
     >
       {STYLES.map(style => (

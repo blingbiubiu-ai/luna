@@ -40,7 +40,7 @@ const wrong = await cli(['register',path,'--scope-type',input.scopeType,'--scope
 console.log(JSON.stringify({artifactId:artifact.artifactId,sha256:crypto.createHash('sha256').update(fs.readFileSync('/tmp/remote-download')).digest('hex'),wrongScopeDenied:wrong.code!==0 && wrong.output.includes('HTTP 403')}));
 `;
 
-test.skipIf(process.env.LUNA_DOCKER_INTEGRATION !== "1")("Runner CLI artifacts cross HTTP without a shared filesystem for Main, Work and Task identities", async () => {
+test.skipIf(process.env.LUNA_DOCKER_INTEGRATION !== "1")("Runner CLI artifacts cross HTTP without a shared filesystem for Main and Task identities", async () => {
   const root = mkdtempSync(join(tmpdir(), "luna-remote-artifact-")); const oldHome = config.paths.home;
   const descriptor = Object.getOwnPropertyDescriptor(config, "sandbox")!; const sandbox = config.sandbox;
   const secret = process.env.LUNA_ACCESS_TOKEN_SECRET; process.env.LUNA_ACCESS_TOKEN_SECRET = "artifact-integration-secret";

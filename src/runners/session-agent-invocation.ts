@@ -35,7 +35,7 @@ export interface SessionAgentInvocationResult {
 /**
  * Runs one session-scoped agent invocation.
  *
- * Main and Work supply their prompt and event policy; this module owns the
+ * Main supplies its prompt and event policy; this module owns the
  * shared stream, resume-id, invalidation, and final-text lifecycle.
  */
 export async function invokeSessionAgent(

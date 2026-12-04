@@ -28,7 +28,7 @@ import { RunnerOutputState, _containerProtocolError, _containerProtocolErrorCode
 import { RuntimeDetachedError } from "./runtime-detach";
 import { ModelJobGrants } from "@/model-providers/job-grants";
 export { RuntimeDetachedError } from "./runtime-detach";
-/** Platform-wide execution timeout: Task runs use `taskTimeoutMs`, Main and Work turns use `containerTimeoutMs`. */
+/** Platform-wide execution timeout: Task runs use `taskTimeoutMs`, Main turns use `containerTimeoutMs`. */
 export function jobTimeoutMs(db: DrizzleDB, invocation: { readonly runnerKind: string; readonly agentId?: string }): number {
   const execution = new PlatformSettingsStore(db).get().execution;
   return invocation.runnerKind === "task"
@@ -40,7 +40,7 @@ export interface AgentAttemptTransport {
   stream(message: UserMessage, options: AgentRunOptions, runnerType: string, model: string | undefined, hooks: RunnerOutputHooks): AsyncIterableIterator<SystemMessage | AssistantMessage | ToolMessage>;
 }
 
-/** Transport-only adapter; existing Main/Work/Task callers still own business completion. */
+/** Transport-only adapter; existing Main/Task callers still own business completion. */
 export class RuntimeAgentTransport implements AgentAttemptTransport {
   readonly client: ExecutionRuntime;
   readonly store: InvocationStore;

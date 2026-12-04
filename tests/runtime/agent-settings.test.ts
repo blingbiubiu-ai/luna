@@ -87,12 +87,12 @@ test("the settings API is the owner's: read, save, reject others and invalid inp
   expect((await call("other", "PUT", {})).status).not.toBe(200);
 });
 
-test("Task runs and Main/Work turns both read platform-level execution timeouts; legacy Agent task rows still parse", () => {
+test("Task runs and Main turns both read platform-level execution timeouts; legacy Agent task rows still parse", () => {
   const platform = new PlatformSettingsStore(connection.db);
   expect(jobTimeoutMs(connection.db, { runnerKind: "task", agentId })).toBe(600 * 60_000);
   platform.patch({ execution: { taskTimeoutMs: 180 * 60_000, containerTimeoutMs: 25 * 60_000 } });
   expect(jobTimeoutMs(connection.db, { runnerKind: "task", agentId })).toBe(180 * 60_000);
-  for (const runnerKind of ["main", "work"]) expect(jobTimeoutMs(connection.db, { runnerKind, agentId })).toBe(25 * 60_000);
+  expect(jobTimeoutMs(connection.db, { runnerKind: "main", agentId })).toBe(25 * 60_000);
   for (const taskTimeoutMs of [0, 59_999, 7 * 24 * 3_600_000 + 1, "600"]) {
     expect(() => platform.patch({ execution: { taskTimeoutMs: taskTimeoutMs as number } })).toThrow();
   }

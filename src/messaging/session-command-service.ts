@@ -381,7 +381,6 @@ export class SessionCommandService {
             this.running.set(command.id, controller);
             const finish = (status: string, error: string | null = null, providerMessageId?: string) => {
                 db.transaction(tx => {
-                    // A Work session runs its trigger on the Work Runner, so its invocation is not Main's.
                     if (command.kind === "session.invoke") new InvocationStore(db).finishOrigin({ originId: command.id, sessionId: command.sessionId }, () => {});
                     tx.update(sessionCommands).set({ status, error, claim: null, updatedAt: Date.now(), ...(providerMessageId ? { providerMessageId } : {}) }).where(and(eq(sessionCommands.id, command.id), eq(sessionCommands.claim, claim))).run();
                     if (command.messageId) {

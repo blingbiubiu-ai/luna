@@ -8,6 +8,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import { PluginDetailDashboard, PluginsDashboard } from "@/app/plugins/plugins-dashboard";
 import { PlatformAccountsPage } from "@/app/platform-accounts";
+import { PlatformOverviewPage } from "@/app/platform-overview";
 import { PlatformSettingsPage } from "@/app/platform-settings";
 import { PlatformHostedPage } from "@/app/platform-hosted";
 import { LineageInvitePage } from "@/app/lineage-invite";
@@ -22,6 +23,7 @@ import type { DashboardAgentChoice } from "@/lib/api/hooks";
 
 /** Platform administration sections, in the order of the console menu. */
 export const PLATFORM_CONSOLE_SECTIONS = [
+  { title: "全局概览", href: "/platform/overview" },
   { title: "插件管理", href: "/platform/plugins" },
   { title: "托管容器", href: "/platform/hosted" },
   { title: "账号管理", href: "/platform/accounts" },
@@ -61,7 +63,8 @@ function PlatformConsole({ path }: { readonly path: string }) {
   if (me.isError) return <p role="alert" className="p-6 text-sm text-muted-foreground">无法验证平台管理员权限，请刷新后重试。</p>;
   if (me.data?.isPlatformAdmin !== true) return <p role="alert" className="p-6 text-sm text-muted-foreground">平台管理需要平台管理员权限。</p>;
   const detail = /^\/platform\/plugins\/([^/]+)$/.exec(path);
-  const page = path === "/platform/settings" ? <PlatformSettingsPage />
+  const page = path === "/platform" || path === "/platform/overview" ? <PlatformOverviewPage />
+    : path === "/platform/settings" ? <PlatformSettingsPage />
     : path === "/platform/accounts" ? <PlatformAccountsPage currentAccountId={me.data?.account?.id} />
     : path === "/platform/hosted" ? <PlatformHostedPage />
     : detail ? <PlatformPluginDetail pluginId={decodeURIComponent(detail[1]!)} />
@@ -71,7 +74,7 @@ function PlatformConsole({ path }: { readonly path: string }) {
     <div className="flex min-h-0 flex-1">
       <nav aria-label="平台管理" className="w-44 shrink-0 space-y-1 border-r p-3" data-testid="platform-console-nav">
         {PLATFORM_CONSOLE_SECTIONS.map(section => {
-          const active = path === section.href || path.startsWith(`${section.href}/`);
+          const active = path === section.href || path.startsWith(`${section.href}/`) || (path === "/platform" && section.href === "/platform/overview");
           return (
             <a key={section.href} href={section.href} aria-current={active ? "page" : undefined}
               onClick={event => navigateInApp(event, section.href)}

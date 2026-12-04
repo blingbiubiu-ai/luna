@@ -179,7 +179,7 @@ export function createRunnerMessageRoutes(
         );
       }
 
-      // 2) Main / Work Runner soft note to a Task (`luna say --to task:<id>`)
+      // 2) Main Runner soft note to a Task (`luna say --to task:<id>`)
       const targetTaskId = parsed.data.to ? parseTaskAddress(parsed.data.to) : null;
       if (targetTaskId) {
         if (parsed.data.viaMain) {

@@ -36,7 +36,7 @@ export function memoryParticipants(db: DrizzleDB, invocation: Pick<MemoryInvocat
   return [...participants];
 }
 
-/** Provider chat of a Main conversation; Work, Task-only and Dashboard conversations have none, so `chat` entries stay out of them. */
+/** Provider chat of a Main conversation; Task-only and Dashboard conversations have none, so `chat` entries stay out of them. */
 export function memoryChat(db: DrizzleDB, sessionId: string | null): string | null {
   if (!sessionId) return null;
   const row = db.select({kind: sessions.kind, chatId: sessions.group_id}).from(sessions).where(eq(sessions.id, sessionId)).get();

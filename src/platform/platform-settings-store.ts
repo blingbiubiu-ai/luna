@@ -219,15 +219,44 @@ export const PlatformRuntimeSettings = z
   .strict();
 export type PlatformRuntimeSettings = z.infer<typeof PlatformRuntimeSettings>;
 
+type StripDefault<T extends z.ZodTypeAny> = T extends z.ZodDefault<infer Inner> ? Inner : T;
+
+/**
+ * Zod's `.partial()` preserves field `.default(...)` wrappers, so omitted keys
+ * in a patch would still be filled with defaults and overwrite saved settings.
+ */
+function partialWithoutDefaults<Shape extends Record<string, z.ZodTypeAny>>(
+  schema: z.ZodObject<Shape>,
+) {
+  const nextShape = Object.fromEntries(
+    Object.entries(schema.shape).map(([key, field]) => {
+      const inner = (field instanceof z.ZodDefault ? field.unwrap() : field) as z.ZodTypeAny;
+      return [key, inner.optional()];
+    }),
+  ) as { [K in keyof Shape]: z.ZodOptional<StripDefault<Shape[K]>> };
+  return z.object(nextShape).strict();
+}
+
+function mergeSection<T extends Record<string, unknown>>(
+  current: T,
+  patch: { [K in keyof T]?: T[K] | undefined } | undefined,
+): T {
+  if (!patch) return current;
+  const definedEntries = Object.entries(patch).filter(([, value]) => value !== undefined);
+  return definedEntries.length === 0
+    ? current
+    : { ...current, ...Object.fromEntries(definedEntries) };
+}
+
 export const PlatformRuntimeSettingsPatch = z
   .object({
-    general: PlatformGeneralSettings.partial().strict().optional(),
-    execution: PlatformExecutionSettings.partial().strict().optional(),
-    memory: PlatformMemorySettings.partial().strict().optional(),
-    marketplace: PlatformMarketplaceSettings.partial().strict().optional(),
-    messaging: PlatformMessagingSettings.partial().strict().optional(),
-    proactivity: PlatformProactivitySettings.partial().strict().optional(),
-    retention: PlatformRetentionSettings.partial().strict().optional(),
+    general: partialWithoutDefaults(PlatformGeneralSettings).optional(),
+    execution: partialWithoutDefaults(PlatformExecutionSettings).optional(),
+    memory: partialWithoutDefaults(PlatformMemorySettings).optional(),
+    marketplace: partialWithoutDefaults(PlatformMarketplaceSettings).optional(),
+    messaging: partialWithoutDefaults(PlatformMessagingSettings).optional(),
+    proactivity: partialWithoutDefaults(PlatformProactivitySettings).optional(),
+    retention: partialWithoutDefaults(PlatformRetentionSettings).optional(),
   })
   .strict()
   .refine(
@@ -291,13 +320,13 @@ export class PlatformSettingsStore {
     return this.db.transaction(() => {
       const current = this.get();
       const merged = PlatformRuntimeSettings.parse({
-        general: { ...current.general, ...patch.general },
-        execution: { ...current.execution, ...patch.execution },
-        memory: { ...current.memory, ...patch.memory },
-        marketplace: { ...current.marketplace, ...patch.marketplace },
-        messaging: { ...current.messaging, ...patch.messaging },
-        proactivity: { ...current.proactivity, ...patch.proactivity },
-        retention: { ...current.retention, ...patch.retention },
+        general: mergeSection(current.general, patch.general),
+        execution: mergeSection(current.execution, patch.execution),
+        memory: mergeSection(current.memory, patch.memory),
+        marketplace: mergeSection(current.marketplace, patch.marketplace),
+        messaging: mergeSection(current.messaging, patch.messaging),
+        proactivity: mergeSection(current.proactivity, patch.proactivity),
+        retention: mergeSection(current.retention, patch.retention),
       });
       const values = {
         id: PLATFORM_SETTINGS_ID,

@@ -671,7 +671,7 @@ function subjectFor(writer: MemoryWriter, type: MemoryType, requested: string | 
   if (requested !== undefined && requested !== (current?.type === "chat" ? current.subjectId : null)) throw new AgentError("invalid_memory_subject", 400);
   if (current?.type === "chat") return current.subjectId;
   if (!writer.chatId) throw new MemoryTypeFactsError("memory_chat_unavailable",
-    "A chat entry is about the group or direct chat this conversation happens in, and this conversation has none (a Work, Task or Dashboard conversation). "
+    "A chat entry is about the group or direct chat this conversation happens in, and this conversation has none (a Task or Dashboard conversation). "
     + "Save it from the chat it is about, or choose another type with --type.");
   return writer.chatId;
 }

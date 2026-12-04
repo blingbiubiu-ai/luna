@@ -6,8 +6,8 @@ import type { RunnerContextFile } from "./runner-context-file";
 import type { ResolvedRunnerContext, RunnerContextStore } from "./runner-context-store";
 
 /*
- * Steps every session Runner turn (Main and Work) takes around its provider call. What a turn
- * puts in its prompt, and how it answers, stays with each Runner.
+ * Steps every session Runner turn (Main) takes around its provider call. What a turn
+ * puts in its prompt, and how it answers, stays with the Runner.
  */
 
 /** Follow the Agent's provider and model; a change may drop the context's provider session. */

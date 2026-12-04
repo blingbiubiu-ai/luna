@@ -365,7 +365,7 @@ test("unprepared jobs cannot fall back to the unscoped context router",async()=>
 });
 
 test("prepared context cannot be reused with another owner key or Runner role",async()=>{
- for(const changed of [{scopeKey:"session:other"},{runnerKind:"work" as const}]){
+ for(const changed of [{scopeKey:"session:other"},{runnerKind:"task" as const,taskId:"task",taskRunId:"run"}]){
   const f=fixture();
   try{
    f.attach("old",()=>prepared);await f.scheduler.preparation.prepare(input);

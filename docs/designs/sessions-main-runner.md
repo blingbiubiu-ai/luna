@@ -20,7 +20,7 @@ Task status reads stay in Main; project/file operations, external research,
 diagnosis, tests and artifact production are dispatched through Task commands,
 even when a single command would be quick. Main can read its memory and Luna
 context and perform orchestration commands. Shared filesystem/tool availability
-does not change this role boundary; Work sessions still execute directly.
+does not change this role boundary.
 
 For private user-message turns (including Dashboard), Main must provide an answer,
 including for unclear or batched short input. Service accepts successful terminal
@@ -116,8 +116,8 @@ Agent 设置 → 旁听.
 
 In a listened chat, a person's message that does not address the Agent is
 *overheard*: it enters `session_inbox` with `lane='ambient'` instead of getting
-a skip turn, and gets no processing reaction. Messages from other bots, Work
-sessions and topic threads the Agent has not yet spoken in are not listened to.
+a skip turn, and gets no processing reaction. Messages from other bots
+and topic threads the Agent has not yet spoken in are not listened to.
 
 `SessionQueue` keeps the two lanes apart:
 
@@ -316,7 +316,7 @@ Main Runner attempts are persisted in `session_runner_attempts`. Each attempt re
 
 ## Container Execution Notes
 
-Main Runner Jobs use `session:<runner-context-id>` as their execution scope. Work Jobs use the same execution path with the `work` runner kind. Provider credentials and the Service token are supplied per Job.
+Main Runner Jobs use `session:<runner-context-id>` as their execution scope. Provider credentials and the Service token are supplied per Job.
 
 Service submits a Job to Runtime. Worker prepares the Docker environment, and Runtime calls the container Executor directly. Executor uses stdio for the Runner subprocess and posts events to Runtime. Service consumes the embedded Runtime's async event iterator. The shared HOME and session working directory persist on the host across container reaping. See [Execution Runtime](execution-runtime-foundation.md).
 
@@ -324,7 +324,7 @@ Service submits a Job to Runtime. Worker prepares the Docker environment, and Ru
 
 Root sessions and thread sessions are different conversation views. True messages are not moved. A thread session references the root anchor, parent message, and selected context through reference entries.
 
-When Runtime creates a thread work session:
+When Runtime creates a thread session:
 
 - the root session keeps the original user message.
 - the thread session receives a `thread_launch` context pack.
@@ -465,10 +465,6 @@ sending user messages. Unrelated group follow-ups may end with the sentinel with
 a message; private user-message turns require an accepted answer or a successful final reply. Main terminal JSON is reply content or a luna.reply presentation document; it never executes business actions. User answers enter Main, which selects
 whether to forward supplemental context to a Task.
 
-Work may send an early answer during execution, or return a final reply. It
-registers generated files explicitly before including artifact references in either
-path. Runtime status cards remain operational progress, not a second final answer.
-
 Command-mode root decisions keep clarification state and new task ownership in
 the conversation that received the command reply. They do not silently create a
 thread handoff after delivery; subsequent user messages must reach the same Main
@@ -522,7 +518,7 @@ prepared operations, including asynchronous card delivery.
 
 ## Final reply and CLI presentation protocol
 
-Main (user input, task result and session trigger) and Work share
+Main (user input, task result and session trigger) finishes through
 `finalizeRunnerReply`. On successful execution, a final reply is accepted with
 the stable key `service-final-answer` before business settlement. Existing
 answer commands in pending/running/sent/unknown retain delivery ownership;

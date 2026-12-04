@@ -8,6 +8,7 @@ import {ModelProviderService} from "@/model-providers/service";
 import {createModelProviderRoutes,createModelProviderCallbackRoutes} from "./routes/model-providers";
 import { createAccountWorkerRoutes } from "./routes/account-workers";
 import { createHostedAdminRoutes } from "./routes/hosted-containers";
+import { createPlatformOverviewRoutes } from "./routes/platform-overview";
 import { createAccountPluginRoutes } from "./routes/account-plugins";
 import type { WorkerSocketData, WorkerStreamSocketData } from "@/runtime/worker-gateway";
 import type { ContainerConsoleSocketData } from "./container-console";
@@ -224,6 +225,7 @@ function createApp(
         .route("/", pluginRegistry ? createAccountPluginRoutes(db, pluginRegistry, modelProviders) : new Hono()))
       .route("/api/platform-settings", db === undefined ? new Hono() : createPlatformSettingsRoutes(db))
       .route("/api/platform/hosted", db === undefined ? new Hono() : createHostedAdminRoutes(db))
+      .route("/api/platform/overview", db === undefined ? new Hono() : createPlatformOverviewRoutes(db))
       .route("/api/agents",db === undefined ? new Hono() : createPlatformAgentRoutes(db,resumeChannels))
       .route("/api/lineages", db === undefined ? new Hono() : createLineageInvitePublicRoutes(db))
       .route("/",modelProviders ? createModelProviderCallbackRoutes(modelProviders) : new Hono())

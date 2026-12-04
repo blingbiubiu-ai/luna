@@ -21,7 +21,7 @@ description: >-
   then reach you. In a turn where the Agent owner addressed you, you may
   suggest it when your role in the chat would benefit, and switch it on after
   the owner agrees.
-- It cannot be switched in a listening turn, a private chat, a Work
-  conversation or a Task (`chat_listening_unavailable`).
+- It cannot be switched in a listening turn, a private chat or a Task
+  (`chat_listening_unavailable`).
 - After switching, say so in your reply, so the chat knows whether you are
   following along.

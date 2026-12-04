@@ -3,7 +3,7 @@
 Runner Protocol v2 (`RUNNER_PROTOCOL_VERSION = 2`) defines the turn input
 envelope, speaking rules, unified cross-session & Main⇄Task communication
 protocol (`luna say` + `luna ask`), command ledger, derived idempotency,
-CLI naming, and capability discovery between Luna Service and Main, Work, and
+CLI naming, and capability discovery between Luna Service and Main and
 Task Runners. Legacy commands (`luna asks`, `luna requests`, `luna handoff`, `luna handoffs`),
 `luna sessions create-thread --handoff`, `luna tasks report --waiting`, legacy
 v1 prompt blocks (`<messages>`, `<trigger>`, `<task_result>`), per-domain

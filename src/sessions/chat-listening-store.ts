@@ -58,7 +58,7 @@ export class ChatListeningStore {
 
   /**
    * Listening for the group chat a session is a Main conversation of, for the Agent owner's session page.
-   * Undefined when the session has none: a private chat, a Work or Dashboard session, or another Agent's.
+   * Undefined when the session has none: a private chat, a Dashboard session, or another Agent's.
    */
   forSession(agentId: string, sessionId: string): { shadowId: string; chatId: string; listening: boolean } | undefined {
     const session = this.db.select().from(sessions).where(and(eq(sessions.id, sessionId), eq(sessions.agent_id, agentId))).get();

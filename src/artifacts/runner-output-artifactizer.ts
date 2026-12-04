@@ -93,7 +93,7 @@ export function artifactizeRunnerOutputLocalFileReferencesInValue<T>(input: {
 /**
  * Converts runner-local output references into durable artifact facts.
  *
- * This is the shared seam for Main, Work, and Task Runner output. Callers
+ * This is the shared seam for Main and Task Runner output. Callers
  * provide ownership; this module owns secure workspace snapshots, MIME/kind
  * inference, deduplication, and artifact registration.
  */

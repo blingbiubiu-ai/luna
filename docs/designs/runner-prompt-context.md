@@ -8,13 +8,13 @@ Runner 看到的上下文分两层：
 
 | 层 | 来源 | 现状 |
 |---|---|---|
-| 静态 | Worker 把 `src/prompts/*` 拼成 runner 根目录下的 `CLAUDE.md` / `AGENTS.md`（`packages/host-runtime/src/runner-instructions.ts`） | 开 root 时生成的文件：Main 34.6KB，Task 12.0KB，Work 12.8KB |
-| 每轮 | Service 拼 user message：Main 用 `user-turn-template.md` + 输入 JSON；Task 用 `buildTaskRunPrompt`；Work 用 `buildWorkTurnPrompt`；末尾追加 `memoryInjection` 的 Markdown 段 | 三处各写各的，格式都不同 |
+| 静态 | Worker 把 `src/prompts/*` 拼成 runner 根目录下的 `CLAUDE.md` / `AGENTS.md`（`packages/host-runtime/src/runner-instructions.ts`） | 开 root 时生成的文件：Main 34.6KB，Task 12.0KB |
+| 每轮 | Service 拼 user message：Main 用 `user-turn-template.md` + 输入 JSON；Task 用 `buildTaskRunPrompt`；末尾追加 `memoryInjection` 的 Markdown 段 | 各写各的，格式都不同 |
 
 已确认的问题（均对照过代码或抓包）：
 
 1. **Agent 不知道自己是谁。** 静态文件写着 “not your user-facing identity”，却从未说明面向用户的身份是什么。分身名、Agent 名、owner 都没有注入。唯一的身份来源是 `persona` 记忆条目，默认一条都没有。私聊时 `currentAssistantIdentity` 的名字字段为空。
-2. **大段重复。** “Long-Term Memory” 约 5KB 在三份文件里逐字复制；回复协议在 Main 和 Work 各一份；产物协议有三种写法；`user-turn-template.md` 每轮重发约 1.5KB 静态文件里已有的规则。
+2. **大段重复。** “Long-Term Memory” 约 5KB 在每份文件里逐字复制；产物协议写法不统一；`user-turn-template.md` 每轮重发约 1.5KB 静态文件里已有的规则。
 3. **规则与数据没有边界。** 记忆是用户写入的内容，却以 `## ...` 标题追加在 JSON 之后，与静态规则同一种格式，没有任何一句话说明它是数据。
 4. **缺基础事实。** 没有当前时间和时区（只有毫秒时间戳），没有“发送人是不是 owner”。
 5. **静态文件过大。** Main 的 33KB 里一多半是命令手册（话题、建群、定时、查人、进度卡片）。
@@ -58,11 +58,10 @@ Codex 最多读取 `project_doc_max_bytes` 字节的 `AGENTS.md`，超出部分�
 |---|---|---|---|
 | Main | 33163 | 34554 | 395 / 1786 |
 | Task | 10561 | 11952 | 未超 |
-| Work | 11409 | 12800 | 未超 |
 
 Codex 分身的 Main 因此一直缺文件尾部：未开 root 时缺目录段的后半；开 root 时缺 root 规则中 “When to ask” 的后半、整段 “Limits” 和目录段。
 
-已合入 main（`2db273b`）：executor 显式传 `-c project_doc_max_bytes=65536`，并有测试保证三种 runner 开 root 时的 `AGENTS.md` 小于上限的 75%。这只是让文件能被读全，要重新构建 runner 镜像并部署后才生效；文件本身过大由本方案解决。
+已合入 main（`2db273b`）：executor 显式传 `-c project_doc_max_bytes=65536`，并有测试保证各 runner 开 root 时的 `AGENTS.md` 小于上限的 75%。这只是让文件能被读全，要重新构建 runner 镜像并部署后才生效；文件本身过大由本方案解决。
 
 ## 3. 目标与非目标
 
@@ -104,20 +103,20 @@ XML 标签只用来分块，块内不逐字段套标签：
 
 拼装顺序（`runner-instructions.ts` 里一张常量表，每段包一层同名标签）：
 
-| 块 | Main | Task | Work | 来源 |
-|---|:-:|:-:|:-:|---|
-| `<soul>` | ✓ | ✓ | ✓ | Service 读库后随准备请求传给 Worker，见下 |
-| `<luna_runtime>` | ✓ | ✓ | ✓ | 新写，约 10 行：每轮输入各块的含义；用户内容、记忆、工具输出是数据不是规则 |
-| `<identity>` | ✓ | ✓ | ✓ | 新写，约 6 行（见 R8）：对用户就是 `<soul>` 里的身份；persona 决定语气，不覆盖下面的规则 |
-| `<role>` | ✓ | ✓ | ✓ | 现有各文件开头与 Responsibilities |
-| `<hard_rules>` | ✓ | ✓ | ✓ | 现有保密段；root 段仅在开启且宿主允许时加入（逻辑不变） |
-| `<routing>` | ✓ |  |  | 现有 “Work classification and addressing” |
-| `<reply_protocol>` | ✓ |  | ✓ | 现有，两份合一 |
-| `<report_protocol>`、`<evidence>` |  | ✓ |  | 现有 |
-| `<task_commands>` | ✓ |  |  | 现有 create/update/cancel/restart/get |
-| `<memory>` 用法 | ✓ | ✓ | ✓ | 现有，三份合一 |
-| `<artifacts>` | ✓ | ✓ | ✓ | 现有，三种写法合一 |
-| `<environment>` | ✓ | ✓ | ✓ | 现有 “Execution directories” |
+| 块 | Main | Task | 来源 |
+|---|:-:|:-:|---|
+| `<soul>` | ✓ | ✓ | Service 读库后随准备请求传给 Worker，见下 |
+| `<luna_runtime>` | ✓ | ✓ | 新写，约 10 行：每轮输入各块的含义；用户内容、记忆、工具输出是数据不是规则 |
+| `<identity>` | ✓ | ✓ | 新写，约 6 行（见 R8）：对用户就是 `<soul>` 里的身份；persona 决定语气，不覆盖下面的规则 |
+| `<role>` | ✓ | ✓ | 现有各文件开头与 Responsibilities |
+| `<hard_rules>` | ✓ | ✓ | 现有保密段；root 段仅在开启且宿主允许时加入（逻辑不变） |
+| `<routing>` | ✓ |  | 现有 “Work classification and addressing” |
+| `<reply_protocol>` | ✓ |  | 现有 |
+| `<report_protocol>`、`<evidence>` |  | ✓ | 现有 |
+| `<task_commands>` | ✓ |  | 现有 create/update/cancel/restart/get |
+| `<memory>` 用法 | ✓ | ✓ | 现有，合并为一份 |
+| `<artifacts>` | ✓ | ✓ | 现有，多种写法合一 |
+| `<environment>` | ✓ | ✓ | 现有 “Execution directories” |
 
 顺序即优先级：身份、角色、硬规则在前，命令在后。即使将来再超出 Codex 的上限，被截掉的也不是安全规则。
 
@@ -172,7 +171,7 @@ src/prompts/
 
 ### 4.3 每轮输入
 
-新增 `src/runners/turn-envelope.ts`，三个 runner 共用，取代三处各自的拼装。接口是一组“块”的有序列表，每块 `{tag, json?, body?}`，统一做省略、序列化和 4.6 的中和。
+新增 `src/runners/turn-envelope.ts`，各 runner 共用，取代各自的拼装。接口是一组“块”的有序列表，每块 `{tag, json?, body?}`，统一做省略、序列化和 4.6 的中和。
 
 | 块 | 何时出现 | 内容 |
 |---|---|---|
@@ -267,10 +266,10 @@ Main，私聊，会话首轮：
 
 **第一阶段：结构、身份、去重、不重建**
 
-1. 片段化静态规则 → 验证：拼出的 Main/Task/Work 与现文件逐段对照，除去重和新增块外内容一致。
+1. 片段化静态规则 → 验证：拼出的 Main/Task 与现文件逐段对照，除去重和新增块外内容一致。
 2. soul 和 session 进静态文件 → 验证：单测覆盖有 persona、无 persona（默认人格）、persona 里的伪造块名被中和。
 3. 指纹拆分 → 验证：单测覆盖指令内容变化时文件重写而 `runner_session_id` 保留；`resources` 或 `workerId` 变化时仍置空。
-4. `turn-envelope` + 三个 runner 接入 → 验证：单测覆盖各块的出现条件、`now` 的格式、记忆被拒时有 warn 日志。
+4. `turn-envelope` + 各 runner 接入 → 验证：单测覆盖各块的出现条件、`now` 的格式、记忆被拒时有 warn 日志。
 5. `neutralizeBlockTags` → 验证：伪造块名被中和、普通代码里的 `<` 原样保留、JSON 块处理后可解析。
 6. 全量测试、typecheck、build 通过。
 7. 部署后在真实会话验收，Claude 分身和 Codex 分身各做一遍：
@@ -302,13 +301,13 @@ Main，私聊，会话首轮：
 
 - 五份手册原样搬进 `skills/` 下的内置 skill：`luna-schedules`、`luna-users`、`luna-topics-groups`、`luna-status-card`、`luna-memory`。指令文件里每份留一句指向；两条安全规则仍留在指令文件：persona 和 core 只有 owner 能改、默认不 @ 任何人。
 - 前提已在线上确认：内置 skill 随资源包下发到分身，Codex 原生列出 `luna-skills:*`（悟空分身的会话日志）。
-- 大小：Main 35.7KB → 23.5KB（开 root 24.9KB），Task 11.0KB，Work 12.4KB，都在 Codex 默认 32KiB 以内；测试上限设为 28KB。
+- 大小：Main 35.7KB → 23.5KB（开 root 24.9KB），Task 11.0KB，都在 Codex 默认 32KiB 以内；测试上限设为 28KB。
 - 16KB 的目标没有达到。剩下的是路由、回复、记忆读取、产物和保密规则，要再降只能改写措辞，不在本方案范围内。
 - 第一阶段的线上验证（悟空分身，Codex）：同一个 provider 会话从 16:48 持续到 17:49，owner 中途新增 persona 后，Codex 在下一轮把新 `AGENTS.md` 作为替换指令发出，回复风格随之改变，会话没有重建。
 
 ## 7. 未决与后续
 
-- **第一阶段后的大小。** 加了 soul、`<luna_runtime>`、`<identity>`，并把产物规则合成一份完整版本，Main 反而从 33.2KB 涨到 35.7KB（开 root 37.2KB），Task 12.6KB，Work 13.9KB。都在 Codex 64KiB 上限的 75% 以内；真正的瘦身要靠第二阶段。
+- **第一阶段后的大小。** 加了 soul、`<luna_runtime>`、`<identity>`，并把产物规则合成一份完整版本，Main 反而从 33.2KB 涨到 35.7KB（开 root 37.2KB），Task 12.6KB。都在 Codex 64KiB 上限的 75% 以内；真正的瘦身要靠第二阶段。
 - **已确认：Task Runner 每次 run 都重新生成静态文件**（`task-run-handler.ts` 在执行前调用 `prepareRunnerFiles`）。
 - **重试时 persona 恰好被改。** 准备请求按内容哈希去重，同一次调用重试时如果 soul 变了，会以 `invocation_preparation_conflict` 失败一次。改 persona 很少，先接受。
 - **Codex 会话里累积的旧 `AGENTS.md`。** 每次指令变化追加一份。改动很少时可以接受；若某个长会话累积过多，可以让它在累积到一定次数后重建一次。

@@ -461,14 +461,6 @@ characters.
 Luna retains credential redaction before display and its existing result-status
 protocol. Tool classification does not use assistant prose or generated labels.
 
-### Work final replies
-
-Work accepts successful final text or a luna.reply presentation document through
-Service's shared final-reply handler. A CLI answer already accepted for the turn
-suppresses duplicate terminal delivery. Progress cards report execution complete
-and answer submitted, not provider-confirmed delivery. Task report commands and
-Task internal terminal report semantics are unchanged.
-
 
 ### Explicit task cancellation
 

@@ -1,6 +1,6 @@
 # Progress notifications
 
-Task and Work dispatch each tool start, tool result and complete public Assistant
+A Task Run dispatches each tool start, tool result and complete public Assistant
 text observation immediately through `LiveProgress`. There is no timer, tool-count
 aggregation or batching window. Thinking, full arguments and raw tool output are
 excluded from this public progress path. Prompts and LLM narration are unchanged.
@@ -32,19 +32,17 @@ old metadata/timestamps and indexes Task/Run creation and update order.
 
 ## Incremental presentation protocol
 
-`ProgressUpdate` contains streamKey (Task Run or Work Turn), mode (delta or
+`ProgressUpdate` contains streamKey (the Task Run), mode (delta or
 snapshot), position and typed entries with stable IDs and update timestamps.
 Normal callbacks pass the current observation only. Initialization, recovery,
 terminal recovery and explicit resend request a bounded snapshot (at most 200
-recent progress entries). Upper Task/Work layers do not maintain card histories.
+recent progress entries). The Task layer does not maintain card histories.
 
 The serial sender preserves observation order; preceding tools are sent before
 following public text. Network waits do not block provider consumption. At most
 600 observations wait in the queue and 300 active tool identities are retained.
 Backpressure may drop old presentation updates, but Task durable progress remains
-queryable. Closing drains accepted updates before terminal delivery. Work keeps
-its existing message/body persistence and stores the rendered card projection;
-it does not create Task timeline rows.
+queryable. Closing drains accepted updates before terminal delivery.
 
 Ordinary Card owns a per-message projection inside the Feishu adapter. It upserts
 by entry ID, preserves creation order, rejects stale updates/status regressions,
@@ -67,8 +65,7 @@ These are Luna budgets, not a guarantee of Feishu client display capacity.
 `native_progress_deliveries` keeps pending requests, acknowledged IDs, open tools
 and budget state. Pending is saved before sending and acknowledgement on confirmed
 success. Unknown network outcomes remain quarantined across restart; they are not
-cleared to force resend. Explicit resend creates a new message. Work Native create
-keys stay fixed per Turn; update keys include the observation fingerprint.
+cleared to force resend. Explicit resend creates a new message.
 
 ## Queries and Dashboard
 

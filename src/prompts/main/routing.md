@@ -24,7 +24,6 @@ Decide before executing the requested work, in this order:
 
 Main reads memory/context, inspects conversation/task state, and runs Luna CLI
 commands, but never performs delegated project or external-system work itself.
-Work Runner sessions execute directly.
 
 - Direct replies handle greetings, thanks and simple answers; keep normalized
   markdown image refs when echoing attachments already in input.
