@@ -1,6 +1,6 @@
 import {AgentError,AgentStore,type AgentScope} from "@/agents/agent-store";
 import {TaskScopeResolver} from "@/agents/task-scope";
-import {AgentPluginStore} from "./agent-plugin-store";
+import {AccountPluginStore} from "./account-plugin-store";
 import { GatewayError } from "@/server/gateway-error";
 import { realpathSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -101,8 +101,8 @@ export class OperationDispatcher {
     }
     if(!input.scope) return errorResult("agent_scope_required","Plugin invocation requires Agent/Shadow scope");
     const scope=input.scope;
-    let scopedConfig:ReturnType<AgentPluginStore["requireEnabled"]>;
-    const configurations=new AgentPluginStore(this._input.db,this._input.registry);
+    let scopedConfig:ReturnType<AccountPluginStore["requireEnabled"]>;
+    const configurations=new AccountPluginStore(this._input.db,this._input.registry);
     const validateScope=()=>{
       input.validateInvocation?.();
       new AgentStore(this._input.db).requireScope(input.subject.userId!,scope);
@@ -321,8 +321,9 @@ function resolvePluginExecutionRoot(
   let physicalRoot: string;
   let expectedRoot: string;
   try {
-    physicalRoot = realpathSync(prepared?.cwd ?? context.runner_root_path);
-    expectedRoot = prepared?.cwd ?? join(realpathSync(runnerRootBase), relative(runnerRootBase, context.runner_root_path));
+    // A Worker on this host reports where the directory is here as well as in its container.
+    physicalRoot = realpathSync(prepared?.hostCwd ?? prepared?.cwd ?? context.runner_root_path);
+    expectedRoot = prepared?.hostCwd ?? prepared?.cwd ?? join(realpathSync(runnerRootBase), relative(runnerRootBase, context.runner_root_path));
     if (!statSync(physicalRoot).isDirectory()) {
       throw new Error("not a directory");
     }

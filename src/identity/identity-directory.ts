@@ -4,11 +4,14 @@ import { and, eq, ne } from "drizzle-orm";
 import type { ChannelIdentity, ChannelRef } from "@/channels";
 import { trustedChannelIdentityProfile } from "@/channels/identity-profile-trust";
 import type { DrizzleDB } from "@/data";
-import { channelUserBindings, identityObservations, userIdentityLinks, users } from "@/data/schema";
-import { usableDisplayName } from "./display-name";
+import { accountIdentityClaims, accounts, channelConfigs, channelUserBindings, identityObservations, lunaAgents, userIdentityLinks, users, type UserKind } from "@/data/schema";
+import { validateIdentityClaim } from "./claim-validation";
+import { cleanDisplayName, usableDisplayName } from "./display-name";
+import { followShadowBotName } from "./shadow-name";
+import { mergeAgentUser } from "./user-merge";
 import { createLogger, uuid } from "@/shared";
 
-export type UserKind = "human" | "bot" | "service" | "system";
+export type { UserKind } from "@/data/schema";
 export type IdentityConfidence = "verified" | "inferred" | "manual";
 
 export interface IdentityClaim {
@@ -45,7 +48,7 @@ export class IdentityDirectory {
         .where(eq(channelUserBindings.channelIdentityId, channelIdentityId)).get();
       const previous = binding && tx.select().from(users).where(eq(users.id, binding.userId)).get();
       const target = tx.select().from(users).where(eq(users.id, userId)).get();
-      if (target?.kind !== "system" || !previous || !["bot", "system"].includes(previous.kind)) {
+      if (target?.kind !== "shadow" || !previous || previous.agentId !== target.agentId || !["bot", "shadow"].includes(previous.kind)) {
         throw new Error("bot_identity_conflict");
       }
       if (previous.id === userId) return;
@@ -80,12 +83,14 @@ export class IdentityDirectory {
     readonly channelIdentityId: string;
     readonly identity: ChannelIdentity;
     readonly authenticatedUserId?: string | undefined;
+    readonly agentId?: string;
   }): MaterializedUser | null {
     const userKind = inferUserKindForChannelIdentity(input.identity);
     if (userKind === null) {
       return null;
     }
     const trustedProfile = trustedChannelIdentityProfile(input.identity);
+    const agentId = input.agentId ?? this.agentIdForChannel(input.channel, input.authenticatedUserId);
 
     const claims = identityClaimsForChannelIdentity(
       input.channel,
@@ -94,6 +99,7 @@ export class IdentityDirectory {
     let user: MaterializedUser;
     try {
       user = this.materializeIdentityClaims({
+        agentId,
         kind: userKind,
         displayName: trustedProfile.displayName ?? input.identity.externalId,
         ...(trustedProfile.avatarUrl === undefined
@@ -121,18 +127,43 @@ export class IdentityDirectory {
     return { ...user, displayName: refreshed.displayName };
   }
 
+  /**
+   * The Agent a channel belongs to: a configured channel belongs to one Agent;
+   * the Dashboard channel is shared, so its identity names the user it is.
+   */
+  agentIdForChannel(channel: ChannelRef, authenticatedUserId?: string): string {
+    if (authenticatedUserId !== undefined) {
+      const user = this._db.select({ agentId: users.agentId }).from(users).where(eq(users.id, authenticatedUserId)).get();
+      if (!user) throw new IdentityConflictError("authenticated user is unknown");
+      return user.agentId;
+    }
+    const config = this._db.select({ agentId: channelConfigs.agentId }).from(channelConfigs).where(eq(channelConfigs.id, channel.id)).get();
+    if (!config) throw new Error(`channel_agent_unknown: ${channel.type}:${channel.id}`);
+    return config.agentId;
+  }
+
+  /**
+   * The name an `@` shows. A bot's label is its current name and its Shadow
+   * follows it. For a person it fills in a missing name only, since their own
+   * profile, which comes with their messages, is authoritative. A name set in
+   * Luna (Dashboard, manual) is kept.
+   */
   applyMentionDisplayName(channelIdentityId: string, label: string | undefined): void {
     const user = this.resolveUserByChannelIdentityId(channelIdentityId);
+    if (user?.kind === "shadow") return followShadowBotName(this._db, user.id, label?.trim().replace(/^@\s*/, ""));
     if (!user || (user.profileSource !== "channel" && user.profileSource !== "mention")) return;
     const links = this._db.select().from(userIdentityLinks).where(eq(userIdentityLinks.userId, user.id)).all();
     const ids = new Set([user.id, ...links.map(link => link.identityValue)]);
-    const name = usableDisplayName(label, ids);
+    const name = usableDisplayName(cleanDisplayName(label), ids);
+    // A person's own profile name outranks an @ label, which may be a group nickname; the label only fills a missing name.
     if (!name || (user.profileSource === "channel" && usableDisplayName(user.displayName, ids))) return;
     if (name === user.displayName && user.profileSource === "mention") return;
     this._db.update(users).set({ displayName: name, profileSource: "mention", updatedAt: String(Date.now()) }).where(eq(users.id, user.id)).run();
   }
 
+  /** Resolves or creates the user of `agentId` that this evidence names; evidence never crosses Agents. */
   materializeIdentityClaims(input: {
+    readonly agentId: string;
     readonly kind: UserKind;
     readonly displayName: string;
     readonly avatarUrl?: string;
@@ -143,20 +174,38 @@ export class IdentityDirectory {
     for (const claim of input.claims) validateIdentityClaim(claim);
     return this._db.transaction(tx => {
       const directory = new IdentityDirectory(tx as unknown as DrizzleDB);
+      const matchedOwnerUser =
+        input.kind === "human" && input.authenticatedUserId === undefined
+          ? directory.resolveMatchingOwnerUserByClaims(input.agentId, input.claims)
+          : undefined;
+      if (matchedOwnerUser !== undefined) {
+        directory.reconcileUnlinkedUsersIntoOwner(input, matchedOwnerUser);
+      }
+
       let existingUser = directory.resolveUserForMaterialization(input);
       if (input.authenticatedUserId !== undefined) {
         const authenticated = tx.select().from(users).where(eq(users.id, input.authenticatedUserId)).get();
-        if (authenticated?.status !== "active" || (existingUser && existingUser.id !== authenticated.id)) {
+        if (authenticated?.status !== "active" || authenticated.agentId !== input.agentId || (existingUser && existingUser.id !== authenticated.id)) {
           throw new IdentityConflictError("authenticated user differs from channel identity");
         }
         existingUser = authenticated;
       }
-      if (existingUser && existingUser.kind !== input.kind && !(existingUser.kind === "system" && input.kind === "bot")) {
+      if (existingUser && existingUser.kind !== input.kind && !(existingUser.kind === "shadow" && input.kind === "bot")) {
         throw new IdentityConflictError("identity kind differs from canonical user");
       }
+      // Someone removed from the Agent's list is back once they write again; a blocked user stays blocked.
+      if (existingUser?.status === "removed") {
+        tx.update(users).set({ status: "active", updatedAt: String(Date.now()) }).where(eq(users.id, existingUser.id)).run();
+        existingUser = { ...existingUser, status: "active" };
+      }
+      if (matchedOwnerUser !== undefined && existingUser === null) {
+        existingUser = matchedOwnerUser;
+      }
+
       const user = directory.refreshChannelProfile(
         existingUser ??
           directory.createUser({
+            agentId: input.agentId,
             kind: input.kind,
             displayName: input.displayName,
             ...(input.avatarUrl === undefined ? {} : { avatarUrl: input.avatarUrl }),
@@ -168,6 +217,7 @@ export class IdentityDirectory {
         },
       );
       directory.ensureLinks({
+        agentId: input.agentId,
         userId: user.id,
         ...(input.channelIdentityId === undefined
           ? {}
@@ -175,36 +225,51 @@ export class IdentityDirectory {
         claims: input.claims,
       });
 
+      if (matchedOwnerUser !== undefined && user.id === matchedOwnerUser.id) {
+        const adopted = directory.adoptOwnerChannelProfile(user, {
+          displayName: input.displayName,
+          ...(input.avatarUrl === undefined ? {} : { avatarUrl: input.avatarUrl }),
+        });
+        return {
+          id: adopted.id,
+          kind: adopted.kind,
+          displayName: adopted.displayName,
+        };
+      }
+
       return {
         id: user.id,
-        kind: user.kind as UserKind,
+        kind: user.kind,
         displayName: user.displayName,
       };
     });
   }
 
-  resolveUserIdForIdentity(claim: {
+  /** The user of `agentId` that verified evidence names, whatever their status; undefined when unknown. */
+  resolveUserIdForIdentity(agentId: string, claim: {
     readonly namespace: string;
     readonly kind: string;
     readonly value: string;
     readonly scope: string;
   }): string | undefined {
-    const link = this.findLinkByClaim({
+    const link = this.findLinkByClaim(agentId, {
       ...claim,
       confidence: "verified",
     });
-    if (link === undefined) {
-      return undefined;
+    return link === undefined ? undefined : this.current(link.userId)?.id;
+  }
+
+  /** A user as it stands now: a merged user is followed to the user it became. */
+  private current(userId: string): UserRow | undefined {
+    let user = this._db.select().from(users).where(eq(users.id, userId)).get();
+    for (let hops = 0; user?.status === "merged" && user.mergedIntoUserId && hops < 8; hops++) {
+      user = this._db.select().from(users).where(eq(users.id, user.mergedIntoUserId)).get();
     }
-    const user = this._db
-      .select()
-      .from(users)
-      .where(eq(users.id, link.userId))
-      .get();
-    return user === undefined || user.status !== "active" ? undefined : user.id;
+    return user?.status === "merged" ? undefined : user;
   }
 
   private resolveUserForMaterialization(input: {
+    readonly agentId: string;
     readonly channelIdentityId?: string;
     readonly claims: readonly IdentityClaim[];
   }): UserRow | null {
@@ -212,7 +277,10 @@ export class IdentityDirectory {
       input.channelIdentityId === undefined
         ? null
         : this.resolveUserByChannelIdentityId(input.channelIdentityId);
-    const claimUser = this.resolveUserByClaims(input.claims);
+    if (channelUser !== null && channelUser.agentId !== input.agentId) {
+      throw new IdentityConflictError("channel identity belongs to another Agent");
+    }
+    const claimUser = this.resolveUserByClaims(input.agentId, input.claims);
     if (
       channelUser !== null &&
       claimUser !== null &&
@@ -233,12 +301,8 @@ export class IdentityDirectory {
       .where(eq(channelUserBindings.channelIdentityId, channelIdentityId))
       .all();
     for (const link of links) {
-      const user = this._db
-        .select()
-        .from(users)
-        .where(eq(users.id, link.userId))
-        .get();
-      if (user !== undefined && user.status === "active") {
+      const user = this.current(link.userId);
+      if (user !== undefined) {
         usersById.set(user.id, user);
       }
     }
@@ -250,30 +314,15 @@ export class IdentityDirectory {
     return usersById.values().next().value ?? null;
   }
 
-  private resolveUserByClaims(claims: readonly IdentityClaim[]): UserRow | null {
+  private resolveUserByClaims(agentId: string, claims: readonly IdentityClaim[]): UserRow | null {
     const usersById = new Map<string, UserRow>();
     for (const claim of claims) {
-      const link = this._db
-        .select()
-        .from(userIdentityLinks)
-        .where(
-          and(
-            eq(userIdentityLinks.identityNamespace, claim.namespace),
-            eq(userIdentityLinks.identityKind, claim.kind),
-            eq(userIdentityLinks.identityValue, claim.value),
-            eq(userIdentityLinks.identityScope, claim.scope),
-          ),
-        )
-        .get();
+      const link = this.findLinkByClaim(agentId, claim);
       if (link === undefined) {
         continue;
       }
-      const user = this._db
-        .select()
-        .from(users)
-        .where(eq(users.id, link.userId))
-        .get();
-      if (user !== undefined && user.status === "active") {
+      const user = this.current(link.userId);
+      if (user !== undefined) {
         usersById.set(user.id, user);
       }
     }
@@ -284,6 +333,7 @@ export class IdentityDirectory {
   }
 
   private createUser(input: {
+    readonly agentId: string;
     readonly kind: UserKind;
     readonly displayName: string;
     readonly avatarUrl?: string;
@@ -294,6 +344,7 @@ export class IdentityDirectory {
       .insert(users)
       .values({
         id,
+        agentId: input.agentId,
         kind: input.kind,
         displayName: input.displayName,
         avatarUrl: input.avatarUrl ?? null,
@@ -312,6 +363,7 @@ export class IdentityDirectory {
   }
 
   private ensureLinks(input: {
+    readonly agentId: string;
     readonly userId: string;
     readonly channelIdentityId?: string;
     readonly claims: readonly IdentityClaim[];
@@ -336,7 +388,7 @@ export class IdentityDirectory {
       .get();
 
     input.claims.forEach((claim, index) => {
-      const existingLink = this.findLinkByClaim(claim);
+      const existingLink = this.findLinkByClaim(input.agentId, claim);
       if (existingLink !== undefined && existingLink.userId !== input.userId) {
         throw new Error("Identity claim already belongs to a different user");
       }
@@ -357,7 +409,8 @@ export class IdentityDirectory {
       this._db
         .insert(userIdentityLinks)
         .values({
-          id: makeStableRowId("user_identity_link", identityClaimKey(claim)),
+          id: makeStableRowId("user_identity_link", JSON.stringify([input.agentId, identityClaimKey(claim)])),
+          agentId: input.agentId,
           userId: input.userId,
           identityNamespace: claim.namespace,
           identityKind: claim.kind,
@@ -372,7 +425,7 @@ export class IdentityDirectory {
     });
     this.ensureSinglePrimaryLink(input.userId);
     for (const claim of input.claims) {
-      this.observeClaim(this.findLinkByClaim(claim)!.id, input.channelIdentityId ?? null, claim.confidence);
+      this.observeClaim(this.findLinkByClaim(input.agentId, claim)!.id, input.channelIdentityId ?? null, claim.confidence);
     }
   }
 
@@ -386,7 +439,7 @@ export class IdentityDirectory {
         set: {confidence: effective, observedAt: Date.now()}}).run();
   }
 
-  private findLinkByClaim(claim: IdentityClaim):
+  private findLinkByClaim(agentId: string, claim: IdentityClaim):
     | typeof userIdentityLinks.$inferSelect
     | undefined {
     return this._db
@@ -394,6 +447,7 @@ export class IdentityDirectory {
       .from(userIdentityLinks)
       .where(
         and(
+          eq(userIdentityLinks.agentId, agentId),
           eq(userIdentityLinks.identityNamespace, claim.namespace),
           eq(userIdentityLinks.identityKind, claim.kind),
           eq(userIdentityLinks.identityValue, claim.value),
@@ -411,6 +465,11 @@ export class IdentityDirectory {
       readonly avatarUrl?: string;
     },
   ): UserRow {
+    if (user.kind === "shadow") {
+      // A Shadow's own bot, seen as a sender or through its profile, carries the bot's current name.
+      followShadowBotName(this._db, user.id, input.displayName);
+      return this._db.select().from(users).where(eq(users.id, user.id)).get() ?? user;
+    }
     if (user.kind === "system" || (user.profileSource !== "channel" && user.profileSource !== "mention")) {
       return user;
     }
@@ -418,12 +477,13 @@ export class IdentityDirectory {
     if (input.kind !== undefined && input.kind !== user.kind) {
       updates.kind = input.kind;
     }
+    const displayName = cleanDisplayName(input.displayName);
     if (
-      input.displayName !== undefined &&
-      usableDisplayName(input.displayName, new Set(this._db.select().from(userIdentityLinks).where(eq(userIdentityLinks.userId, user.id)).all().map(link => link.identityValue))) &&
-      (input.displayName !== user.displayName || user.profileSource === "mention")
+      displayName !== undefined &&
+      usableDisplayName(displayName, new Set(this._db.select().from(userIdentityLinks).where(eq(userIdentityLinks.userId, user.id)).all().map(link => link.identityValue))) &&
+      (displayName !== user.displayName || user.profileSource === "mention")
     ) {
-      updates.displayName = input.displayName;
+      updates.displayName = displayName;
       updates.profileSource = "channel";
     }
     if (input.avatarUrl !== undefined && input.avatarUrl !== user.avatarUrl) {
@@ -480,6 +540,137 @@ export class IdentityDirectory {
         .where(eq(userIdentityLinks.id, link.id))
         .run();
     }
+  }
+
+  /**
+   * Resolves the Agent's owner user when any verified `IdentityClaim` on the
+   * incoming sender matches a verified `account_identity_claims` record of the
+   * Agent's active owner account. Completely channel-agnostic.
+   */
+  private resolveMatchingOwnerUserByClaims(
+    agentId: string,
+    claims: readonly IdentityClaim[],
+  ): UserRow | undefined {
+    const verifiedClaims = claims.filter((claim) => claim.confidence === "verified");
+    if (verifiedClaims.length === 0) return undefined;
+    const agent = this._db.select().from(lunaAgents).where(eq(lunaAgents.id, agentId)).get();
+    if (!agent || agent.status !== "active") return undefined;
+    const account = this._db.select().from(accounts).where(eq(accounts.id, agent.ownerAccountId)).get();
+    if (!account || account.status !== "active") return undefined;
+    const matched = verifiedClaims.some((claim) =>
+      Boolean(
+        this._db
+          .select({ accountId: accountIdentityClaims.accountId })
+          .from(accountIdentityClaims)
+          .where(
+            and(
+              eq(accountIdentityClaims.accountId, account.id),
+              eq(accountIdentityClaims.identityNamespace, claim.namespace),
+              eq(accountIdentityClaims.identityKind, claim.kind),
+              eq(accountIdentityClaims.identityValue, claim.value),
+              eq(accountIdentityClaims.identityScope, claim.scope),
+            ),
+          )
+          .get(),
+      ),
+    );
+    if (!matched) return undefined;
+    return this._db
+      .select()
+      .from(users)
+      .where(
+        and(
+          eq(users.agentId, agentId),
+          eq(users.accountId, account.id),
+          eq(users.status, "active"),
+          eq(users.kind, "human"),
+        ),
+      )
+      .get();
+  }
+
+  private reconcileUnlinkedUsersIntoOwner(
+    input: {
+      readonly agentId: string;
+      readonly channelIdentityId?: string;
+      readonly claims: readonly IdentityClaim[];
+    },
+    ownerUser: UserRow,
+  ): void {
+    const referenced = new Map<string, UserRow>();
+    if (input.channelIdentityId !== undefined) {
+      const bindings = this._db
+        .select()
+        .from(channelUserBindings)
+        .where(eq(channelUserBindings.channelIdentityId, input.channelIdentityId))
+        .all();
+      for (const binding of bindings) {
+        const user = this.current(binding.userId);
+        if (user !== undefined) referenced.set(user.id, user);
+      }
+    }
+    for (const claim of input.claims) {
+      const link = this.findLinkByClaim(input.agentId, claim);
+      if (link === undefined) continue;
+      const user = this.current(link.userId);
+      if (user !== undefined) referenced.set(user.id, user);
+    }
+
+    const candidates = [...referenced.values()].filter((user) => user.id !== ownerUser.id);
+    if (candidates.length === 0) return;
+    const allMergeable = candidates.every(
+      (user) =>
+        user.agentId === input.agentId &&
+        user.kind === "human" &&
+        user.accountId === null &&
+        (user.status === "active" || user.status === "removed"),
+    );
+    if (!allMergeable) return;
+
+    const now = Date.now();
+    for (const candidate of candidates) {
+      mergeAgentUser(this._db, input.agentId, candidate.id, ownerUser.id, now);
+    }
+    this.ensureSinglePrimaryLink(ownerUser.id);
+  }
+
+  private adoptOwnerChannelProfile(
+    owner: UserRow,
+    input: { readonly displayName?: string; readonly avatarUrl?: string },
+  ): UserRow {
+    if (owner.profileSource === "manual") {
+      return owner;
+    }
+    const ids = new Set([
+      owner.id,
+      ...this._db
+        .select()
+        .from(userIdentityLinks)
+        .where(eq(userIdentityLinks.userId, owner.id))
+        .all()
+        .map((link) => link.identityValue),
+    ]);
+    const displayName = usableDisplayName(cleanDisplayName(input.displayName), ids);
+    const updates: Partial<typeof users.$inferInsert> = {};
+    if (
+      displayName !== undefined &&
+      (displayName !== owner.displayName || owner.profileSource !== "channel")
+    ) {
+      updates.displayName = displayName;
+      updates.profileSource = "channel";
+    }
+    if (input.avatarUrl !== undefined && input.avatarUrl !== owner.avatarUrl) {
+      updates.avatarUrl = input.avatarUrl;
+    }
+    if (Object.keys(updates).length === 0) {
+      return owner;
+    }
+    this._db
+      .update(users)
+      .set({ ...updates, updatedAt: String(Date.now()) })
+      .where(eq(users.id, owner.id))
+      .run();
+    return this._db.select().from(users).where(eq(users.id, owner.id)).get() ?? owner;
   }
 
 }
@@ -552,15 +743,4 @@ function identityClaimKey(claim: IdentityClaim): string {
 
 function makeStableRowId(prefix: string, stableKey: string): string {
   return `${prefix}_${createHash("sha256").update(stableKey).digest("hex")}`;
-}
-
-
-/** Reject provider evidence that lacks the namespace required for canonical matching. */
-function validateIdentityClaim(claim: IdentityClaim): void {
-  if (!claim.namespace.trim() || !claim.kind.trim() || !claim.value.trim()) throw new Error("identity_claim_invalid");
-  if (claim.namespace !== "feishu" && claim.namespace !== "lark") return;
-  const prefix = ({open_id: "app:", user_id: "tenant:", union_id: "developer:", external_id: "channel:"} as Record<string, string>)[claim.kind];
-  if (!prefix || !claim.scope.startsWith(prefix) || claim.scope.length === prefix.length) {
-    throw new Error("identity_scope_required");
-  }
 }

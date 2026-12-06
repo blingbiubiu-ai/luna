@@ -21,7 +21,7 @@ export class RuntimeFiles {
     if(inputScope.scopeKey!==request.scopeKey || inputScope.projectId!==request.projectId)throw new ExecutionError(409,"context_preparation_mismatch");
     this.scheduler.placements.require(prepared.scope,prepared.workerId,prepared.scope.placementGeneration,request.contextId);
     const route=this.scheduler.placements.bindContext(prepared.scope,request.contextId,request.scopeKey,
-      this.scheduler.allowedWorkers?.(prepared.scope, {includePaused: true})??[],request.projectId,request.operation.kind!=="provision");
+      this.scheduler.resolver?.allowedWorkers(prepared.scope, {includePaused: true})??[],request.projectId,request.operation.kind!=="provision");
     // Worker context preparation already created these directories. Provision is
     // a path lookup; the Job reservation owns container creation/resource changes.
     if(request.operation.kind==="provision")return {home:prepared.home,cwd:prepared.cwd};
@@ -32,7 +32,7 @@ export class RuntimeFiles {
       return await this.scheduler.workers.client(route.workerId).call("POST", "/v1/files", {
         ...request, spec: { protocolVersion:2,scope:prepared.scope,resourceSelection:prepared.resources,environmentId: this.scheduler.config.environmentId, scopeKey: request.scopeKey,
           mode: this.scheduler.config.mode, imageDigest: this.scheduler.workers.imageDigest(route.workerId),
-          callbackRuntimeId: this.scheduler.config.runtimeId, resources: this.scheduler.config.resources },
+          callbackRuntimeId: this.scheduler.config.runtimeId, resources: this.scheduler.resources(prepared.scope) },
       });
     } finally {
       if (--active.count === 0) this.active.delete(request.contextId);

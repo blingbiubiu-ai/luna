@@ -1,5 +1,5 @@
 import {AgentError, AgentStore} from "@/agents/agent-store";
-import {dashboardRequesterUserIdFromContext} from "@/server/auth";
+import {requesterAccountIdFromContext} from "@/server/auth";
 import { loadDashboardUserRows } from "@/dashboard-api/user-display";
 import { grantInputFromBody } from "./authorization-rule-input";
 import { Hono, type Context } from "hono";
@@ -24,8 +24,8 @@ import {
   AuthorizationRuleStore,
   type AuthorizationRuleRecord,
 } from "../policy/authorization-rule-store";
-import { isGuardResponse, requireAdmin, requireDashboardOnly } from "../auth/guards";
-import { isPlatformAdministrator } from "../policy/platform-administrator";
+import { isGuardResponse, requireDashboardOnly } from "../auth/guards";
+import { requireAgentUser } from "./users";
 import { getKernel } from "./kernel";
 
 export interface GroupsRouteOptions {
@@ -63,7 +63,8 @@ export function createGroupsRoutes(options: GroupsRouteOptions = {}) {
       throw error;
     })
     .use("*", async (c, next) => {
-      const auth = c.req.method === "GET" ? requireDashboardOnly(c) : requireAdmin(c);
+      // Groups belong to an Agent; every write route checks that the requester owns it.
+      const auth = requireDashboardOnly(c);
       if (isGuardResponse(auth)) return auth;
       await next();
     })
@@ -71,12 +72,26 @@ export function createGroupsRoutes(options: GroupsRouteOptions = {}) {
       const db = getDb();
       const agent = requireGroupDirectoryAgent(c, db);
       const agentId = agent.id;
+      const allGroupGrants = new AuthorizationRuleStore(db, {
+        kind: "agent",
+        agentId,
+      }).listGrants({ subjectType: "group" });
+      const grantsByGroupId = new Map<string, AuthorizationRuleRecord[]>();
+      for (const grant of allGroupGrants) {
+        const list = grantsByGroupId.get(grant.subjectId) ?? [];
+        list.push(grant);
+        grantsByGroupId.set(grant.subjectId, list);
+      }
       return c.json({
         status: "ok",
-        canManageGroups: isPlatformAdministrator(db, agent.ownerUserId),
-        groups: new GroupStore(db).listGroups(agentId).map((group) =>
-          toDashboardGroup(db, group),
-        ),
+        canManageGroups: true,
+        groups: new GroupStore(db).listGroups(agentId).map((group) => ({
+          ...group,
+          description: group.description ?? null,
+          avatarUrl: group.avatarUrl ?? null,
+          members: [],
+          directGrants: grantsByGroupId.get(group.id) ?? [],
+        })),
       });
     })
     .post("/", async (c) => {
@@ -85,7 +100,7 @@ export function createGroupsRoutes(options: GroupsRouteOptions = {}) {
       const description = stringValue(body.description);
       const avatarUrl = stringValue(body.avatarUrl);
       const agentId = requiredString(body.agentId, "agentId");
-      new AgentStore(db).requireOwner(dashboardRequesterUserIdFromContext(c)!, agentId);
+      new AgentStore(db).requireOwner(requesterAccountIdFromContext(c)!, agentId);
       const group = new GroupStore(db).createGroup({
         agentId,
         slug: requiredString(body.slug, "slug"),
@@ -101,7 +116,7 @@ export function createGroupsRoutes(options: GroupsRouteOptions = {}) {
       const group = new GroupStore(db).requireGroup(c.req.param("id"), agent.id);
       return c.json({
         status: "ok",
-        canManageGroups: isPlatformAdministrator(db, agent.ownerUserId),
+        canManageGroups: true,
         group: toDashboardGroup(db, group),
       });
     })
@@ -135,9 +150,12 @@ export function createGroupsRoutes(options: GroupsRouteOptions = {}) {
       const db = getDb();
       const body = await readBody(c.req.raw);
       const group = requireOwnedGroup(c, db);
+      const agent = new AgentStore(db).requireOwner(requesterAccountIdFromContext(c)!, group.agentId);
+      const userId = requiredString(body.userId, "userId");
+      requireAgentUser(db, agent.id, userId);
       const membership = new GroupStore(db).addMember({
         groupId: group.id,
-        userId: requiredString(body.userId, "userId"),
+        userId,
         role: parseGroupRole(body.role),
       });
       return c.json({
@@ -212,12 +230,12 @@ export const groupsRoutes = createGroupsRoutes();
 function requireGroupDirectoryAgent(c: Context, db: DrizzleDB) {
   const agentId = c.req.query("agentId")?.trim();
   if (!agentId) throw new AgentError("agent_scope_required", 400);
-  return new AgentStore(db).requireOwner(dashboardRequesterUserIdFromContext(c)!, agentId);
+  return new AgentStore(db).requireOwner(requesterAccountIdFromContext(c)!, agentId);
 }
 
 function requireOwnedGroup(c: Context, db: DrizzleDB) {
   const group = new GroupStore(db).requireGroup(c.req.param("id")!);
-  new AgentStore(db).requireOwner(dashboardRequesterUserIdFromContext(c)!, group.agentId);
+  new AgentStore(db).requireOwner(requesterAccountIdFromContext(c)!, group.agentId);
   return group;
 }
 

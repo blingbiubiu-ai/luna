@@ -4,7 +4,7 @@ import type {
   MessageContentKind,
   MessagePresentationKind,
 } from "../sessions/types";
-import type { WorkReplyChannel } from "../work/types";
+import type { ReplyChannel } from "./outbound";
 import type { DrizzleDB } from "@/data";
 
 // Channel identities are provider-neutral actors visible to Luna runtime.
@@ -140,14 +140,45 @@ export interface RegisteredChannelRuntimeStatus
   readonly type: string;
 }
 
+export interface ChannelCardAction {
+  readonly channel: ChannelRef;
+  readonly providerMessageId?: string | undefined;
+  readonly chatId?: string | undefined;
+  readonly actionValue: Record<string, unknown>;
+  readonly operatorIdentity: ChannelIdentity;
+}
+
+export interface SettledActionCard {
+  readonly title?: string | undefined;
+  readonly bodyMarkdown: string;
+  readonly options: readonly string[];
+  readonly selectedOption?: string | undefined;
+  readonly actorLabel?: string | undefined;
+  readonly statusText?: string | undefined;
+  readonly isNegative: boolean;
+}
+
+export interface ChannelCardActionResult {
+  readonly toast?: {
+    readonly type: "info" | "success" | "warning" | "error";
+    readonly content: string;
+  } | undefined;
+  readonly updatedMarkdown?: string | undefined;
+  readonly updatedTitle?: string | undefined;
+  readonly settledCard?: SettledActionCard | undefined;
+}
+
 // Adapters isolate provider SDK lifecycle from Luna's provider-neutral runtime.
-export interface ChannelAdapter extends WorkReplyChannel {
+export interface ChannelAdapter extends ReplyChannel {
   readonly id: string;
   readonly type: string;
   start(): Promise<void>;
   stop?(): Promise<void>;
   getStatus?(): ChannelAdapterRuntimeStatus;
   subscribeInbound(handler: (message: NormalizedInboundMessage) => Promise<void>): Promise<void>;
+  subscribeCardActions?(
+    handler: (action: ChannelCardAction) => Promise<ChannelCardActionResult | undefined>,
+  ): Promise<void>;
 }
 
 export interface ChannelAdapterFactory {

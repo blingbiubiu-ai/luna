@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { SessionInboxStore } from "../../src/sessions/session-inbox-store";
 import { SessionQueue } from "../../src/sessions/session-queue";
+import { AgentSettingsStore } from "../../src/agents/agent-settings-store";
+import { eq } from "drizzle-orm";
 import { SessionStore } from "../../src/sessions/session-store";
 import { MessageStore } from "../../src/sessions/message-store";
 import { SessionTurnStore } from "../../src/sessions/session-turn-store";
@@ -21,7 +23,7 @@ import {
 } from "../../src/data/schema";
 import * as lunaSchema from "../../src/data/schema";
 import { type SessionConfig, setLunaHome } from "../../src/shared";
-import { fixtureSessionOwnership } from "../helpers/platform-fixtures";
+import { fixtureOwnerUserId, fixtureSessionOwnership } from "../helpers/platform-fixtures";
 
 let testHome: string;
 let database: DataConnection<typeof lunaSchema>;
@@ -370,6 +372,23 @@ describe("SessionQueue", () => {
     ]);
   });
 
+  test("batches by the session's Agent message settings, read when the turn starts", async () => {
+    const session = createSession();
+    const rows = [1, 2, 3].map(n => enqueueUserMessage(session.id, {
+      channelMessageKey: `message-agent-batch-${n}`, senderUserId: "user-a", text: `A${n}`, receivedAt: n }));
+    const owner = database.db.select().from(lunaSchema.lunaAgents).where(eq(lunaSchema.lunaAgents.id, session.agent_id)).get()!.ownerAccountId;
+    new AgentSettingsStore(database.db).save(owner, session.agent_id, { messages: { maxBatchSize: 2 } });
+    const batches: string[][] = [];
+    const queue = new SessionQueue({
+      db: database.db,
+      config: createSessionQueueConfig({ coalesce_idle_ms: 1, max_batch_size: 8 }),
+      executeTurn: async (input) => { batches.push(input.messageRows.map((message) => message.id)); },
+    });
+    queue.schedule(session.id);
+    await queue.waitForIdle();
+    expect(batches).toEqual([[rows[0]!.message.id, rows[1]!.message.id], [rows[2]!.message.id]]);
+  });
+
   test("does not batch across max batch size", async () => {
     const session = createSession();
     const firstA = enqueueUserMessage(session.id, {
@@ -578,6 +597,37 @@ describe("SessionQueue", () => {
       [firstA.message.id],
       [secondA!.message.id],
       [thirdA!.message.id],
+    ]);
+  });
+
+  test("messages queued during a turn go together into the next one however far apart they arrived", async () => {
+    const session = createSession();
+    const firstA = enqueueUserMessage(session.id, { channelMessageKey: "backlog-a-1", senderUserId: "user-a", text: "A1", receivedAt: Date.now() });
+    const queued: string[] = [];
+    const batches: string[][] = [];
+    let queue!: SessionQueue;
+    queue = new SessionQueue({
+      db: database.db,
+      config: createSessionQueueConfig({ coalesce_idle_ms: 10, coalesce_max_wait_ms: 30 }),
+      executeTurn: async (input) => {
+        batches.push(input.messageRows.map((message) => message.id));
+        if (input.messageRows[0]?.id !== firstA.message.id) return;
+        // While A1 runs, user A sends two messages well apart, then user B writes.
+        for (const [key, sender] of [["backlog-a-2", "user-a"], ["backlog-a-3", "user-a"], ["backlog-b-1", "user-b"]] as const) {
+          queued.push(enqueueUserMessage(session.id, { channelMessageKey: key, senderUserId: sender, text: key, receivedAt: Date.now() }).message.id);
+          queue.schedule(session.id);
+          await sleep(60);
+        }
+      },
+    });
+
+    queue.schedule(session.id);
+    await queue.waitForIdle();
+
+    expect(batches).toEqual([
+      [firstA.message.id],
+      [queued[0]!, queued[1]!],
+      [queued[2]!],
     ]);
   });
 
@@ -820,16 +870,11 @@ function createSessionQueueConfig(
     coalesce_idle_ms: 1200,
     coalesce_max_wait_ms: 5000,
     max_batch_size: 8,
-    max_task_actions_per_batch: 3,
-    processing_notice_after_ms: 1500,
     stale_claim_ms: 120000,
-    turn_warn_after_ms: 120000,
-    max_queue_depth: 50,
     activation_context_window_ms: 300000,
     activation_context_max_messages: 12,
     activation_context_max_chars: 6000,
     activation_context_recent_unprocessed_messages: 10,
-    activation_context_max_cc_reporters: 1,
     group_bot_aliases: [],
     group_activation_followup_window_ms: 300000,
     group_activation_followup_senders: "requester_and_reporters",
@@ -948,8 +993,8 @@ test("Runtime recovery retains the claimed turn and session lane instead of requ
     inboxStore.claimBatch({ turnId: turn.id, inboxIds: inboxRows.map(row => row.id) });
     database.db.run(sql`UPDATE session_inbox SET claimed_at = 1 WHERE turn_id = ${turn.id}`);
     const context = new RunnerContextStore(database.db).resolveForSession(session.id, "mock");
-    new InvocationStore(database.db).register({ id: "inv_resume", runnerKind: "work", actorUserId: "fixture-owner", runnerContextId: context.id, sessionId: session.id, taskId: null, taskRunId: null, originId: turn.id,
-      inputSnapshot: { version: 1, kind: "work", input: { sessionId: session.id, turnId: turn.id, runnerContextId: context.id } } as never, contextPackIds: [] });
+    new InvocationStore(database.db).register({ id: "inv_resume", runnerKind: "main", actorUserId: fixtureOwnerUserId("fixture-owner"), runnerContextId: context.id, sessionId: session.id, taskId: null, taskRunId: null, originId: turn.id,
+      inputSnapshot: { version: 1, kind: "main", input: { input: { type: "session_trigger", triggerId: turn.id, instruction: "resume", requesterUserId: fixtureOwnerUserId("fixture-owner"), context: { sessionId: session.id, candidateOpenTasks: [] }, artifactRefs: [], sourceSessionId: session.id, correlationId: "corr", hops: 0 }, runnerContext: context, turnId: turn.id } } as never, contextPackIds: [] });
     const turns: string[] = [];
     const queue = new SessionQueue({ db: database.db, config: createSessionQueueConfig({ stale_claim_ms: 1 }), executeTurn: async input => { turns.push(input.turn.id); await gate.promise; } });
     await queue.recoverPending();

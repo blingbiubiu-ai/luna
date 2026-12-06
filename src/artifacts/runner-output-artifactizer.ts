@@ -93,7 +93,7 @@ export function artifactizeRunnerOutputLocalFileReferencesInValue<T>(input: {
 /**
  * Converts runner-local output references into durable artifact facts.
  *
- * This is the shared seam for Main, Work, and Task Runner output. Callers
+ * This is the shared seam for Main and Task Runner output. Callers
  * provide ownership; this module owns secure workspace snapshots, MIME/kind
  * inference, deduplication, and artifact registration.
  */
@@ -116,7 +116,7 @@ export function artifactizeRunnerOutputValue<T>(input: {
       // A same-named Service file is never evidence of a remote Runner output.
       return markUnuploadedRemoteFiles(input.value);
     }
-    if (prepared?.local) runnerWorkspacePath = join(prepared.cwd, "workspace");
+    if (prepared?.local) runnerWorkspacePath = join(prepared.hostCwd ?? prepared.cwd, "workspace");
   }
   const registry = new ArtifactRegistry(input.db);
   return artifactizeRunnerOutputLocalFileReferencesInValue({

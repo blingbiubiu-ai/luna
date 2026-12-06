@@ -52,12 +52,14 @@ export async function logoutDashboard(): Promise<void> {
   }
 }
 
-export function agentConfigPath(agentId: string, path: string): string {
-  return `/agent-config/${path}?agentId=${encodeURIComponent(agentId)}`;
+export function agentConfigPath(agentId: string | undefined, path: string): string {
+  return agentId
+    ? `/agent-config/${path}?agentId=${encodeURIComponent(agentId)}`
+    : `/agent-config/${path}`;
 }
 
 /** Connection tests return diagnostic details on both 200 and 422. */
-export async function testAgentProfileConnection(agentId: string, revisionId: string): Promise<void> {
+export async function testAgentProfileConnection(agentId: string | undefined, revisionId: string): Promise<void> {
   const response = await fetch(BASE_URL + agentConfigPath(agentId, `revisions/${encodeURIComponent(revisionId)}/test`), { method: "POST" });
   const body = await response.json().catch(() => null);
   if (!response.ok || body?.result?.success !== true) {

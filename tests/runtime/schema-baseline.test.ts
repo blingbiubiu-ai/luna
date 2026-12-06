@@ -15,6 +15,8 @@ import { runServerCli } from "../../src/cli/server-main";
 import { DataConnection } from "../../src/data";
 import * as schema from "../../src/data/schema";
 import { readMigrationFiles } from "drizzle-orm/migrator";
+import { eq } from "drizzle-orm";
+import { fixtureAgent } from "../helpers/platform-fixtures";
 
 let homes: string[] = [];
 
@@ -24,12 +26,7 @@ function makeHome(): string {
   mkdirSync(join(home, "data"), { recursive: true });
   writeFileSync(
     join(home, "config.yaml"),
-    [
-      "messaging:",
-      "  default_channel_id: fake",
-      "  channels: []",
-      "",
-    ].join("\n"),
+    "{}\n",
   );
   return home;
 }
@@ -52,20 +49,25 @@ describe("Luna schema baseline", () => {
     const home = makeHome();
     await useHome(home);
     const first = new DataConnection(schema);
+    const agent = fixtureAgent(first.db, "baseline-account");
     first.close();
     const sqlite = new Database(join(home, "data", "luna.db"));
     const baseline = readMigrationFiles({ migrationsFolder: "src/data/drizzle" });
-    expect(baseline).toHaveLength(1);
-    expect(baseline[0]!.sql.length).toBeGreaterThan(0);
-    expect(sqlite.query("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != '__drizzle_migrations'").get()).toEqual({n:76});
+    // One squashed baseline first; databases from before it are refused rather than upgraded,
+    // and later migrations apply on top of it.
+    expect(baseline).toHaveLength(2);
+    expect(baseline[0]!.sql.join("\n")).toContain("luna_agents");
+    expect(baseline.map(migration => migration.folderMillis)).toEqual([...baseline.map(migration => migration.folderMillis)].sort((a, b) => a - b));
+    expect(sqlite.query("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != '__drizzle_migrations'").get()).toEqual({n:118});
     expect(sqlite.query("SELECT hash, created_at FROM __drizzle_migrations").all()).toEqual([
       ...baseline.map(migration => ({ hash: migration.hash, created_at: migration.folderMillis })),
     ]);
     expect(sqlite.query("SELECT name FROM sqlite_master WHERE name IN ('runtime_generations','platform_migration_state','capability_grants','session_authorities')").all()).toEqual([]);
-    sqlite.run("INSERT INTO users(id,kind,display_name,status,created_at,updated_at) VALUES('baseline-user','human','Preserved','active','1','1')");
+    sqlite.run("INSERT INTO users(id,agent_id,kind,display_name,status,created_at,updated_at) VALUES('baseline-user',?,'human','Preserved','active','1','1')", [agent.id]);
     sqlite.close();
     const second = new DataConnection(schema);
-    expect(second.db.select().from(schema.users).all()).toHaveLength(1);
+    expect(second.db.select({displayName: schema.users.displayName, agentId: schema.users.agentId}).from(schema.users)
+      .where(eq(schema.users.id, "baseline-user")).all()).toEqual([{displayName: "Preserved", agentId: agent.id}]);
     second.close();
     const reopened = new Database(join(home, "data", "luna.db"), { readonly: true });
     try {
@@ -130,5 +132,41 @@ describe("Luna schema baseline", () => {
     expect(existsSync(join(home, "data", "luna.db"))).toBe(false);
     expect(existsSync(join(home, "data", "luna.db-shm"))).toBe(false);
     expect(existsSync(join(home, "data", "luna.db-wal"))).toBe(false);
+  });
+
+  test("reopens an existing database already at the pre-squash 0028 timestamp without replaying 0002_luna_v2", async () => {
+    const home = makeHome();
+    await useHome(home);
+    const first = new DataConnection(schema);
+    first.close();
+
+    const path = join(home, "data", "luna.db");
+    const sqlite = new Database(path);
+    const migrations = readMigrationFiles({ migrationsFolder: "src/data/drizzle" });
+    // Simulate a database migrated through 0001..0028 where row 1 is 0001_luna_baseline
+    // and the latest applied migration has created_at = 1797552000000.
+    sqlite.run("DELETE FROM __drizzle_migrations WHERE created_at > ?", [migrations[0]!.folderMillis]);
+    sqlite.run(
+      "INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)",
+      ["legacy-0028-hash", migrations[1]!.folderMillis],
+    );
+    sqlite.close();
+
+    const reopened = new DataConnection(schema);
+    reopened.close();
+
+    const check = new Database(path, { readonly: true });
+    try {
+      const rows = check
+        .query("SELECT hash, created_at FROM __drizzle_migrations ORDER BY created_at")
+        .all() as Array<{ hash: string; created_at: number }>;
+      expect(rows).toEqual([
+        { hash: migrations[0]!.hash, created_at: migrations[0]!.folderMillis },
+        { hash: "legacy-0028-hash", created_at: migrations[1]!.folderMillis },
+      ]);
+      expect(check.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+    } finally {
+      check.close();
+    }
   });
 });

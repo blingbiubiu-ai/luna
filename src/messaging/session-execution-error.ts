@@ -1,5 +1,5 @@
 import type { DrizzleDB } from "@/data";
-import type { WorkReplyChannel } from "@/work/types";
+import type { ReplyChannel } from "@/channels/outbound";
 import { runnerAnswers } from "./runner-answer";
 import { sessionCommandsFor } from "./session-command-service";
 
@@ -23,6 +23,15 @@ function failureText(error: unknown): string {
     case "worker_not_ready":
     case "worker_disconnected":
       return "消息已收到，但此会话的 Worker 当前不可用。请检查 Worker 的连接、执行环境和负载，恢复后重新发送。";
+    case "environment_mount_pending":
+      return "消息已收到，但当前有其他任务正在此执行环境中运行，环境更新需等待其完成后生效。请稍后重新发送。";
+    case "docker_operation_failed":
+    case "docker_object_missing":
+    case "prepare_conflict":
+    case "environment_configuration_conflict":
+    case "executor_ports_exhausted":
+    case "execution_connection_failed":
+      return "消息已收到，但 Worker 未能启动执行环境，本轮未能执行。请检查 Worker 的 Docker 状态和容器资源配置，恢复后重新发送。";
     case "agent_not_configured":
       return "消息已收到，但此 Agent 尚未启用模型。请在模型配置中测试连接并激活配置后重新发送。";
     case "runtime_draining":
@@ -36,7 +45,7 @@ function failureText(error: unknown): string {
 /** A failed turn stays failed; its diagnostic is a normal durable session reply. */
 export function reportSessionExecutionError(db: DrizzleDB, input: {
   sessionId: string; turnId: string; actorUserId: string; error: unknown;
-  channelFor: (id: string) => WorkReplyChannel | undefined;
+  channelFor: (id: string) => ReplyChannel | undefined;
 }): void {
   // Accepted replies own delivery even when the provider outcome is ambiguous.
   if (runnerAnswers(db, input.sessionId, input.turnId).length) return;

@@ -19,14 +19,19 @@ import { Route as KnowledgeIndexRouteImport } from './app/knowledge/index'
 import { Route as SettingsTokensRouteImport } from './app/settings/tokens'
 import { Route as SettingsAgentsRouteImport } from './app/settings/agents'
 import { Route as SettingsWorkersRouteImport } from './app/settings/workers'
+import { Route as SettingsGeneralRouteImport } from './app/settings/general'
+import { Route as SettingsContainersRouteImport } from './app/settings/containers'
 import { Route as SettingsChannelsRouteImport } from './app/settings/channels'
 import { Route as SkillsIndexRouteImport } from './app/skills/index'
 import { Route as MemoryIndexRouteImport } from './app/memory/index'
+import { Route as OnboardingRouteImport } from './app/onboarding'
 import { Route as PluginsIndexRouteImport } from './app/plugins/index'
-import { Route as PluginsPluginIdRouteImport } from './app/plugins/$pluginId'
 import { Route as SessionsIndexRouteImport } from './app/sessions/index'
+import { Route as TerminalsIndexRouteImport } from './app/terminals/index'
 import { Route as TasksIndexRouteImport } from './app/tasks/index'
+import { Route as TaskRolesIndexRouteImport } from './app/task-roles/index'
 import { Route as SchedulesIndexRouteImport } from './app/schedules/index'
+import { Route as ProactivityIndexRouteImport } from './app/proactivity/index'
 import { Route as SessionsSessionIdRouteImport } from './app/sessions/$sessionId'
 import { Route as TasksTaskIdRouteImport } from './app/tasks/$taskId'
 
@@ -38,6 +43,11 @@ const AgentIdRoute = AgentIdRouteImport.update({
 const UsersIndexRoute = UsersIndexRouteImport.update({
   id: '/users/',
   path: '/users/',
+  getParentRoute: () => AgentIdRoute,
+} as any)
+const TaskRolesIndexRoute = TaskRolesIndexRouteImport.update({
+  id: '/task-roles/',
+  path: '/task-roles/',
   getParentRoute: () => AgentIdRoute,
 } as any)
 const UsersUserIdRoute = UsersUserIdRouteImport.update({
@@ -75,6 +85,16 @@ const SettingsWorkersRoute = SettingsWorkersRouteImport.update({
   path: '/settings/workers/',
   getParentRoute: () => AgentIdRoute,
 } as any)
+const SettingsGeneralRoute = SettingsGeneralRouteImport.update({
+  id: '/settings/general/',
+  path: '/settings/general/',
+  getParentRoute: () => AgentIdRoute,
+} as any)
+const SettingsContainersRoute = SettingsContainersRouteImport.update({
+  id: '/settings/containers/',
+  path: '/settings/containers/',
+  getParentRoute: () => AgentIdRoute,
+} as any)
 const SettingsChannelsRoute = SettingsChannelsRouteImport.update({
   id: '/settings/channels/',
   path: '/settings/channels/',
@@ -90,19 +110,24 @@ const MemoryIndexRoute = MemoryIndexRouteImport.update({
   path: '/memory/',
   getParentRoute: () => AgentIdRoute,
 } as any)
+const OnboardingRoute = OnboardingRouteImport.update({
+  id: '/onboarding/',
+  path: '/onboarding/',
+  getParentRoute: () => AgentIdRoute,
+} as any)
 const PluginsIndexRoute = PluginsIndexRouteImport.update({
   id: '/plugins/',
   path: '/plugins/',
   getParentRoute: () => AgentIdRoute,
 } as any)
-const PluginsPluginIdRoute = PluginsPluginIdRouteImport.update({
-  id: '/plugins/$pluginId',
-  path: '/plugins/$pluginId',
-  getParentRoute: () => AgentIdRoute,
-} as any)
 const SessionsIndexRoute = SessionsIndexRouteImport.update({
   id: '/sessions/',
   path: '/sessions/',
+  getParentRoute: () => AgentIdRoute,
+} as any)
+const TerminalsIndexRoute = TerminalsIndexRouteImport.update({
+  id: '/terminals/',
+  path: '/terminals/',
   getParentRoute: () => AgentIdRoute,
 } as any)
 const TasksIndexRoute = TasksIndexRouteImport.update({
@@ -113,6 +138,11 @@ const TasksIndexRoute = TasksIndexRouteImport.update({
 const SchedulesIndexRoute = SchedulesIndexRouteImport.update({
   id: '/schedules/',
   path: '/schedules/',
+  getParentRoute: () => AgentIdRoute,
+} as any)
+const ProactivityIndexRoute = ProactivityIndexRouteImport.update({
+  id: '/proactivity/',
+  path: '/proactivity/',
   getParentRoute: () => AgentIdRoute,
 } as any)
 const SessionsSessionIdRoute = SessionsSessionIdRouteImport.update({
@@ -138,16 +168,21 @@ export interface FileRoutesByFullPath {
   '/$agentId/tasks/$taskId': typeof TasksTaskIdRoute
   '/$agentId/sessions/$sessionId': typeof SessionsSessionIdRoute
   '/$agentId/tasks/': typeof TasksIndexRoute
+  '/$agentId/task-roles/': typeof TaskRolesIndexRoute
   '/$agentId/schedules/': typeof SchedulesIndexRoute
+  '/$agentId/proactivity/': typeof ProactivityIndexRoute
   '/$agentId/sessions/': typeof SessionsIndexRoute
+  '/$agentId/terminals/': typeof TerminalsIndexRoute
   '/$agentId/memory/': typeof MemoryIndexRoute
+  '/$agentId/onboarding/': typeof OnboardingRoute
   '/$agentId/plugins/': typeof PluginsIndexRoute
-  '/$agentId/plugins/$pluginId': typeof PluginsPluginIdRoute
   '/$agentId/skills/': typeof SkillsIndexRoute
   '/$agentId/knowledge/': typeof KnowledgeIndexRoute
   '/$agentId/settings/tokens/': typeof SettingsTokensRoute
   '/$agentId/settings/agents/': typeof SettingsAgentsRoute
   '/$agentId/settings/workers/': typeof SettingsWorkersRoute
+  '/$agentId/settings/general/': typeof SettingsGeneralRoute
+  '/$agentId/settings/containers/': typeof SettingsContainersRoute
   '/$agentId/settings/channels/': typeof SettingsChannelsRoute
   '/$agentId/groups/': typeof GroupsIndexRoute
   '/$agentId/groups/$groupId': typeof GroupsGroupIdRoute
@@ -159,16 +194,20 @@ export interface FileRoutesByTo {
   '/$agentId/tasks/$taskId': typeof TasksTaskIdRoute
   '/$agentId/sessions/$sessionId': typeof SessionsSessionIdRoute
   '/$agentId/tasks': typeof TasksIndexRoute
+  '/$agentId/task-roles': typeof TaskRolesIndexRoute
   '/$agentId/schedules': typeof SchedulesIndexRoute
+  '/$agentId/proactivity': typeof ProactivityIndexRoute
   '/$agentId/sessions': typeof SessionsIndexRoute
+  '/$agentId/terminals': typeof TerminalsIndexRoute
   '/$agentId/memory': typeof MemoryIndexRoute
   '/$agentId/plugins': typeof PluginsIndexRoute
-  '/$agentId/plugins/$pluginId': typeof PluginsPluginIdRoute
   '/$agentId/skills': typeof SkillsIndexRoute
   '/$agentId/knowledge': typeof KnowledgeIndexRoute
   '/$agentId/settings/tokens': typeof SettingsTokensRoute
   '/$agentId/settings/agents': typeof SettingsAgentsRoute
   '/$agentId/settings/workers': typeof SettingsWorkersRoute
+  '/$agentId/settings/general': typeof SettingsGeneralRoute
+  '/$agentId/settings/containers': typeof SettingsContainersRoute
   '/$agentId/settings/channels': typeof SettingsChannelsRoute
   '/$agentId/groups': typeof GroupsIndexRoute
   '/$agentId/groups/$groupId': typeof GroupsGroupIdRoute
@@ -182,16 +221,21 @@ export interface FileRoutesById {
   '/$agentId/tasks/$taskId': typeof TasksTaskIdRoute
   '/$agentId/sessions/$sessionId': typeof SessionsSessionIdRoute
   '/$agentId/tasks/': typeof TasksIndexRoute
+  '/$agentId/task-roles/': typeof TaskRolesIndexRoute
   '/$agentId/schedules/': typeof SchedulesIndexRoute
+  '/$agentId/proactivity/': typeof ProactivityIndexRoute
   '/$agentId/sessions/': typeof SessionsIndexRoute
+  '/$agentId/terminals/': typeof TerminalsIndexRoute
   '/$agentId/memory/': typeof MemoryIndexRoute
+  '/$agentId/onboarding/': typeof OnboardingRoute
   '/$agentId/plugins/': typeof PluginsIndexRoute
-  '/$agentId/plugins/$pluginId': typeof PluginsPluginIdRoute
   '/$agentId/skills/': typeof SkillsIndexRoute
   '/$agentId/knowledge/': typeof KnowledgeIndexRoute
   '/$agentId/settings/tokens/': typeof SettingsTokensRoute
   '/$agentId/settings/agents/': typeof SettingsAgentsRoute
   '/$agentId/settings/workers/': typeof SettingsWorkersRoute
+  '/$agentId/settings/general/': typeof SettingsGeneralRoute
+  '/$agentId/settings/containers/': typeof SettingsContainersRoute
   '/$agentId/settings/channels/': typeof SettingsChannelsRoute
   '/$agentId/groups/': typeof GroupsIndexRoute
   '/$agentId/groups/$groupId': typeof GroupsGroupIdRoute
@@ -206,16 +250,21 @@ export interface FileRouteTypes {
     | '/$agentId/tasks/$taskId'
     | '/$agentId/sessions/$sessionId'
     | '/$agentId/tasks/'
+    | '/$agentId/task-roles/'
     | '/$agentId/schedules/'
+    | '/$agentId/proactivity/'
     | '/$agentId/sessions/'
+    | '/$agentId/terminals/'
     | '/$agentId/memory/'
+    | '/$agentId/onboarding/'
     | '/$agentId/plugins/'
-    | '/$agentId/plugins/$pluginId'
     | '/$agentId/skills/'
     | '/$agentId/knowledge/'
     | '/$agentId/settings/tokens/'
     | '/$agentId/settings/agents/'
     | '/$agentId/settings/workers/'
+    | '/$agentId/settings/general/'
+    | '/$agentId/settings/containers/'
     | '/$agentId/settings/channels/'
     | '/$agentId/groups/'
     | '/$agentId/groups/$groupId'
@@ -227,16 +276,21 @@ export interface FileRouteTypes {
     | '/$agentId/tasks/$taskId'
     | '/$agentId/sessions/$sessionId'
     | '/$agentId/tasks'
+    | '/$agentId/task-roles'
     | '/$agentId/schedules'
+    | '/$agentId/proactivity'
     | '/$agentId/sessions'
+    | '/$agentId/terminals'
     | '/$agentId/memory'
+    | '/$agentId/onboarding'
     | '/$agentId/plugins'
-    | '/$agentId/plugins/$pluginId'
     | '/$agentId/skills'
     | '/$agentId/knowledge'
     | '/$agentId/settings/tokens'
     | '/$agentId/settings/agents'
     | '/$agentId/settings/workers'
+    | '/$agentId/settings/general'
+    | '/$agentId/settings/containers'
     | '/$agentId/settings/channels'
     | '/$agentId/groups'
     | '/$agentId/groups/$groupId'
@@ -249,16 +303,21 @@ export interface FileRouteTypes {
     | '/$agentId/tasks/$taskId'
     | '/$agentId/sessions/$sessionId'
     | '/$agentId/tasks/'
+    | '/$agentId/task-roles/'
     | '/$agentId/schedules/'
+    | '/$agentId/proactivity/'
     | '/$agentId/sessions/'
+    | '/$agentId/terminals/'
     | '/$agentId/memory/'
+    | '/$agentId/onboarding/'
     | '/$agentId/plugins/'
-    | '/$agentId/plugins/$pluginId'
     | '/$agentId/skills/'
     | '/$agentId/knowledge/'
     | '/$agentId/settings/tokens/'
     | '/$agentId/settings/agents/'
     | '/$agentId/settings/workers/'
+    | '/$agentId/settings/general/'
+    | '/$agentId/settings/containers/'
     | '/$agentId/settings/channels/'
     | '/$agentId/groups/'
     | '/$agentId/groups/$groupId'
@@ -271,16 +330,21 @@ interface AgentRouteChildren {
   TasksTaskIdRoute: typeof TasksTaskIdRoute
   SessionsSessionIdRoute: typeof SessionsSessionIdRoute
   TasksIndexRoute: typeof TasksIndexRoute
+  TaskRolesIndexRoute: typeof TaskRolesIndexRoute
   SchedulesIndexRoute: typeof SchedulesIndexRoute
+  ProactivityIndexRoute: typeof ProactivityIndexRoute
   SessionsIndexRoute: typeof SessionsIndexRoute
+  TerminalsIndexRoute: typeof TerminalsIndexRoute
   MemoryIndexRoute: typeof MemoryIndexRoute
+  OnboardingRoute: typeof OnboardingRoute
   PluginsIndexRoute: typeof PluginsIndexRoute
-  PluginsPluginIdRoute: typeof PluginsPluginIdRoute
   SkillsIndexRoute: typeof SkillsIndexRoute
   KnowledgeIndexRoute: typeof KnowledgeIndexRoute
   SettingsTokensRoute: typeof SettingsTokensRoute
   SettingsAgentsRoute: typeof SettingsAgentsRoute
   SettingsWorkersRoute: typeof SettingsWorkersRoute
+  SettingsGeneralRoute: typeof SettingsGeneralRoute
+  SettingsContainersRoute: typeof SettingsContainersRoute
   SettingsChannelsRoute: typeof SettingsChannelsRoute
   GroupsIndexRoute: typeof GroupsIndexRoute
   GroupsGroupIdRoute: typeof GroupsGroupIdRoute
@@ -332,6 +396,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SchedulesIndexRouteImport
       parentRoute: typeof AgentIdRoute
     }
+    '/$agentId/proactivity/': {
+      id: '/$agentId/proactivity/'
+      path: '/proactivity'
+      fullPath: '/$agentId/proactivity/'
+      preLoaderRoute: typeof ProactivityIndexRouteImport
+      parentRoute: typeof AgentIdRoute
+    }
     '/$agentId/sessions/': {
       id: '/$agentId/sessions/'
       path: '/sessions'
@@ -339,18 +410,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SessionsIndexRouteImport
       parentRoute: typeof AgentIdRoute
     }
+    '/$agentId/terminals/': {
+      id: '/$agentId/terminals/'
+      path: '/terminals'
+      fullPath: '/$agentId/terminals/'
+      preLoaderRoute: typeof TerminalsIndexRouteImport
+      parentRoute: typeof AgentIdRoute
+    }
     '/$agentId/plugins/': {
       id: '/$agentId/plugins/'
       path: '/plugins'
       fullPath: '/$agentId/plugins/'
       preLoaderRoute: typeof PluginsIndexRouteImport
-      parentRoute: typeof AgentIdRoute
-    }
-    '/$agentId/plugins/$pluginId': {
-      id: '/$agentId/plugins/$pluginId'
-      path: '/plugins/$pluginId'
-      fullPath: '/$agentId/plugins/$pluginId'
-      preLoaderRoute: typeof PluginsPluginIdRouteImport
       parentRoute: typeof AgentIdRoute
     }
     '/$agentId/knowledge/': {
@@ -381,6 +452,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsWorkersRouteImport
       parentRoute: typeof AgentIdRoute
     }
+    '/$agentId/settings/general/': {
+      id: '/$agentId/settings/general/'
+      path: '/settings/general'
+      fullPath: '/$agentId/settings/general/'
+      preLoaderRoute: typeof SettingsGeneralRouteImport
+      parentRoute: typeof AgentIdRoute
+    }
+    '/$agentId/settings/containers/': {
+      id: '/$agentId/settings/containers/'
+      path: '/settings/containers'
+      fullPath: '/$agentId/settings/containers/'
+      preLoaderRoute: typeof SettingsContainersRouteImport
+      parentRoute: typeof AgentIdRoute
+    }
     '/$agentId/settings/channels/': {
       id: '/$agentId/settings/channels/'
       path: '/settings/channels'
@@ -409,6 +494,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof UsersIndexRouteImport
       parentRoute: typeof AgentIdRoute
     }
+    '/$agentId/task-roles/': {
+      id: '/$agentId/task-roles/'
+      path: '/task-roles'
+      fullPath: '/$agentId/task-roles/'
+      preLoaderRoute: typeof TaskRolesIndexRouteImport
+      parentRoute: typeof AgentIdRoute
+    }
     '/$agentId/users/$userId': {
       id: '/$agentId/users/$userId'
       path: '/users/$userId'
@@ -430,6 +522,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MemoryIndexRouteImport
       parentRoute: typeof AgentIdRoute
     }
+    '/$agentId/onboarding/': {
+      id: '/$agentId/onboarding/'
+      path: '/onboarding'
+      fullPath: '/$agentId/onboarding/'
+      preLoaderRoute: typeof OnboardingRouteImport
+      parentRoute: typeof AgentIdRoute
+    }
   }
 }
 
@@ -438,16 +537,21 @@ const agentRouteChildren: AgentRouteChildren = {
   TasksTaskIdRoute: TasksTaskIdRoute,
   SessionsSessionIdRoute: SessionsSessionIdRoute,
   TasksIndexRoute: TasksIndexRoute,
+  TaskRolesIndexRoute: TaskRolesIndexRoute,
   SchedulesIndexRoute: SchedulesIndexRoute,
+  ProactivityIndexRoute: ProactivityIndexRoute,
   SessionsIndexRoute: SessionsIndexRoute,
+  TerminalsIndexRoute: TerminalsIndexRoute,
   MemoryIndexRoute: MemoryIndexRoute,
+  OnboardingRoute: OnboardingRoute,
   PluginsIndexRoute: PluginsIndexRoute,
-  PluginsPluginIdRoute: PluginsPluginIdRoute,
   SkillsIndexRoute: SkillsIndexRoute,
   KnowledgeIndexRoute: KnowledgeIndexRoute,
   SettingsTokensRoute: SettingsTokensRoute,
   SettingsAgentsRoute: SettingsAgentsRoute,
   SettingsWorkersRoute: SettingsWorkersRoute,
+  SettingsGeneralRoute: SettingsGeneralRoute,
+  SettingsContainersRoute: SettingsContainersRoute,
   SettingsChannelsRoute: SettingsChannelsRoute,
   GroupsIndexRoute: GroupsIndexRoute,
   GroupsGroupIdRoute: GroupsGroupIdRoute,

@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   agentTypeDescriptors,
+  buildConnectionTestDockerArgs,
+  materializeConnectionTestHome,
   validateAgentProfileInput,
 } from "../../src/agent-config";
 
@@ -44,11 +49,31 @@ describe("agent profile validation", () => {
     ).toEqual({
       agentType: "claude",
       model: "claude-sonnet-4-6",
+      executionDriver: "stdio",
       resumeOnModelChange: true,
       env: { ANTHROPIC_BASE_URL: "https://example.test" },
+      configFiles: {},
       secrets: { ANTHROPIC_API_KEY: { set: "secret" } },
       customSensitiveKeys: [],
     });
+  });
+
+  test("validates executionDriver and rejects unsupported values", () => {
+    expect(
+      validateAgentProfileInput({
+        agentType: "codex",
+        model: "gpt-5",
+        executionDriver: "pty",
+      }).executionDriver,
+    ).toBe("pty");
+
+    expect(() =>
+      validateAgentProfileInput({
+        agentType: "codex",
+        model: "gpt-5",
+        executionDriver: "tmux",
+      }),
+    ).toThrow("Unsupported execution driver");
   });
 
   test("accepts Claude API timeout without allowing unrelated prefixes", () => {
@@ -103,5 +128,57 @@ describe("agent profile validation", () => {
         customSensitiveKeys: ["CODEX_VENDOR_TOKEN"],
       }).customSensitiveKeys,
     ).toEqual(["CODEX_VENDOR_TOKEN"]);
+  });
+
+  test("validates optional test configFiles and materializes them under an ephemeral HOME mount", () => {
+    const validated = validateAgentProfileInput({
+      agentType: "claude",
+      model: "claude-sonnet-4-6",
+      configFiles: {
+        ".claude.json": '{"hasCompletedOnboarding":true}',
+        ".claude/settings.json": '{"env":{"FOO":"bar"}}',
+      },
+    });
+    expect(validated.configFiles).toEqual({
+      ".claude.json": '{"hasCompletedOnboarding":true}',
+      ".claude/settings.json": '{"env":{"FOO":"bar"}}',
+    });
+
+    expect(() =>
+      validateAgentProfileInput({
+        agentType: "claude",
+        model: "claude-sonnet-4-6",
+        configFiles: { "../escape.json": "{}" },
+      }),
+    ).toThrow("Invalid config file path");
+
+    expect(() =>
+      validateAgentProfileInput({
+        agentType: "claude",
+        model: "claude-sonnet-4-6",
+        configFiles: { ".claude.json": "{invalid json" },
+      }),
+    ).toThrow("not valid JSON");
+
+    const base = mkdtempSync(join(tmpdir(), "luna-test-home-"));
+    try {
+      const homeDir = materializeConnectionTestHome(validated.configFiles, base);
+      expect(readFileSync(join(homeDir, ".claude.json"), "utf8")).toBe('{"hasCompletedOnboarding":true}');
+      expect(readFileSync(join(homeDir, ".claude/settings.json"), "utf8")).toBe('{"env":{"FOO":"bar"}}');
+      const args = buildConnectionTestDockerArgs("test-1", {
+        image: "luna-runner:latest",
+        runnerType: "claude",
+        model: "claude-sonnet-4-6",
+        prompt: "hi",
+        env: {},
+        configFiles: validated.configFiles,
+        timeoutMs: 60_000,
+      }, undefined, homeDir);
+      expect(args).toContain(`type=bind,src=${homeDir},dst=/opt/luna-test-seed,readonly`);
+      expect(args).toContain("--tmpfs");
+      expect(args).toContain("sh");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

@@ -1,26 +1,66 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useRuntimeStatus, useSessions, useTasks } from "@/lib/api";
-import { useAgentBasePath } from "@/lib/agent-route";
+import { useState } from "react";
+
 import { ShadowPicker, useShadowScope } from "@/components/shadow-picker";
+import { useAgentBasePath, useRouteAgent } from "@/lib/agent-route";
+import {
+  useAgentConfigStatus,
+  useProactivityOverview,
+  useRuntimeStatus,
+  useSessions,
+  useTasks,
+} from "@/lib/api";
+import { useAgentOnboarding } from "@/lib/api/lineage";
+
 import { HomeOverview } from "./home-overview";
+import { AgentOnboardingView } from "./onboarding";
 
 export const Route = createFileRoute("/$agentId/")({ component: AgentOverview });
 
 function AgentOverview() {
+  const agent = useRouteAgent();
   const base = useAgentBasePath();
   const selection = useShadowScope();
   const { scope } = selection;
+  const [showRuntimeOverview, setShowRuntimeOverview] = useState(false);
+
+  const onboardingQuery = useAgentOnboarding(agent.id);
+  const onboarding = onboardingQuery.data;
   const { data: tasks = [], isLoading: tasksLoading } = useTasks(scope);
   const { data: sessions = [], isLoading: sessionsLoading } = useSessions(scope);
-  const { data: runtimeStatus, isLoading: runtimeLoading, error: runtimeError } = useRuntimeStatus();
+  const { data: proactivity } = useProactivityOverview(scope);
+  const {
+    data: runtimeStatus,
+    isLoading: runtimeLoading,
+    error: runtimeError,
+  } = useRuntimeStatus(agent.id);
+  const configStatus = useAgentConfigStatus(agent.id);
+  const activeProfile = configStatus.data?.active;
+  const activeModelLabel = activeProfile
+    ? `${activeProfile.agentType} · ${activeProfile.model}`
+    : undefined;
+
+  const hasCoreConfig = Boolean(onboarding?.checks.hasModel && onboarding?.checks.hasWorker);
+  const needsOnboarding = Boolean(onboarding && !hasCoreConfig);
+
+  if (needsOnboarding && !showRuntimeOverview) {
+    return (
+      <AgentOnboardingView
+        embedded
+        onViewOverview={() => setShowRuntimeOverview(true)}
+      />
+    );
+  }
 
   return (
     <HomeOverview
-      scopePicker={<>
-        <a className="text-sm underline" href="/">返回 Agent 首页</a>
-        {selection.availableShadows.length > 1 && <ShadowPicker selection={selection} />}
-        <a className="text-sm underline" href={`${base}/settings/channels`}>数字分身</a>
-      </>}
+      activeModelLabel={activeModelLabel}
+      shadowCount={selection.availableShadows.length}
+      scopePicker={
+        selection.availableShadows.length > 1 ? (
+          <ShadowPicker selection={selection} size="sm" />
+        ) : null
+      }
       scopeError={selection.error}
       tasks={tasks}
       sessions={sessions}
@@ -29,6 +69,8 @@ function AgentOverview() {
       runtimeStatus={runtimeStatus}
       runtimeLoading={runtimeLoading}
       runtimeError={runtimeError}
+      proactivity={proactivity}
+      proactivityHref={`${base}/proactivity`}
     />
   );
 }

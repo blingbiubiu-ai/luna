@@ -1,4 +1,4 @@
-import {fixtureTaskOwnership} from "../helpers/platform-fixtures";
+import {fixtureTaskOwnership, fixtureUser} from "../helpers/platform-fixtures";
 import {fixtureSessionOwnership} from "../helpers/platform-fixtures";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -55,7 +55,7 @@ import { LunaMessageIngress as BaseLunaMessageIngress } from "./support/main-com
 import { ArtifactStore } from "../../src/timeline/artifact-store";
 import type { SessionConfig } from "../../src/shared";
 import { setLunaHome } from "../../src/shared";
-import { normalizedInboundFromDirectCallForTest } from "../../src/work/direct-call-inbound-adapter";
+import { normalizedInboundFromDirectCallForTest } from "./support/direct-call-inbound-adapter";
 import { SessionInboundRouter as BaseSessionInboundRouter } from "./support/main-command-harness";
 
 let testHome: string;
@@ -135,16 +135,11 @@ const fastSessionConfig = {
   coalesce_idle_ms: 1,
   coalesce_max_wait_ms: 25,
   max_batch_size: 8,
-  max_task_actions_per_batch: 3,
-  processing_notice_after_ms: 1500,
   stale_claim_ms: 120000,
-  turn_warn_after_ms: 120000,
-  max_queue_depth: 50,
   activation_context_window_ms: 300000,
   activation_context_max_messages: 12,
   activation_context_max_chars: 6000,
   activation_context_recent_unprocessed_messages: 10,
-  activation_context_max_cc_reporters: 1,
   group_bot_aliases: [],
   group_activation_followup_window_ms: 300000,
   group_activation_followup_senders: "requester_and_reporters",
@@ -382,7 +377,7 @@ describe("session inbound router", () => {
     await router.waitForIdle();
 
     const turn = database.db.select().from(sessionTurns).get();
-    expect(turn?.materialized_prompt).toContain("# Luna Main Runner Turn Input");
+    expect(turn?.materialized_prompt).toContain("<events>\n");
     expect(turn?.materialized_prompt).toContain("广州明天天气怎么样");
     expect(turn?.materialized_prompt).not.toContain("Allowed Action Contract");
   });
@@ -957,7 +952,7 @@ describe("session inbound router", () => {
       attemptKind: "primary",
       attemptIndex: 0,
       status: "parsed",
-      inputPrompt: expect.stringContaining("# Luna Main Runner Turn Input"),
+      inputPrompt: expect.stringContaining("<events>\n"),
       rawOutput: "LUNA_NOTHING_TO_SEND",
       rawOutputTruncated: false,
       parsedActionJson: expect.objectContaining({ status: "completed", followupReleased: false }),
@@ -1073,9 +1068,8 @@ describe("session inbound router", () => {
       sessionRow.id,
       "mock",
     );
-    expect(persistedRunnerContext.instruction_fingerprint).toMatch(
-      /^[0-9a-f]{64}$/,
-    );
+    // Without a Worker the session fingerprint is fixed: instruction content never forces a fresh launch.
+    expect(persistedRunnerContext.instruction_fingerprint).toBe("local-runner-session");
     expect(persistedRunnerContext.instruction_fingerprint).not.toBe(
       "stale-fingerprint",
     );
@@ -1540,7 +1534,8 @@ describe("session inbound router", () => {
         {
           reason: "restart",
           status: "completed",
-          sourceMessageId: expect.any(String),
+          // A run started by a Main command is identified by that command, not by a message.
+          inputSnapshot: expect.objectContaining({ operation: "task.update", operationId: expect.any(String) }),
         },
       ]);
     const statusOutbounds = channel.outbound.filter(
@@ -1894,7 +1889,8 @@ describe("session inbound router", () => {
     });
     const now = Date.now();
     database.db.insert(lunaSchema.users).values({
-      id: "stored-user", kind: "human", displayName: "Stored User", status: "active",
+      id: "stored-user", agentId: fixtureSessionOwnership(database.db,"feishu","stored-channel").agent_id,
+      kind: "human", displayName: "Stored User", status: "active",
       createdAt: String(now), updatedAt: String(now),
     }).run();
 
@@ -2097,12 +2093,15 @@ describe("session inbound router", () => {
     await ingress.waitForIdle();
 
     const sessionRows = database.db.select().from(sessions).all();
-    expect(sessionRows).toHaveLength(1);
+    expect(sessionRows).toHaveLength(2);
+    const rootSession = sessionRows.find((row) => row.thread_key === null)!;
+    const threadSession = sessionRows.find((row) => row.thread_key === "thread-1")!;
+    expect(threadSession.parent_session_id).toBe(rootSession.id);
 
     const timeline = new SessionTimelineReader(database.db);
     expect(
       timeline
-        .listForSession(sessionRows[0]!.id)
+        .listForSession(threadSession.id)
         .filter((item) => item.message.role === "user")
         .map((item) => item.message.externalMessageId),
     ).toEqual(["message-root-1", "message-thread-2"]);
@@ -2146,6 +2145,7 @@ describe("session inbound router", () => {
     expect(threadSession).toMatchObject({
       thread_key: "thread-1",
       root_message_key: "message-root-1",
+      parent_session_id: rootSession!.id,
     });
 
     const timeline = new SessionTimelineReader(database.db);
@@ -2200,10 +2200,13 @@ describe("session inbound router", () => {
     await ingress.waitForIdle();
 
     const sessionRows = database.db.select().from(sessions).all();
-    expect(sessionRows).toHaveLength(1);
-    expect(sessionRows[0]).toMatchObject({
+    expect(sessionRows).toHaveLength(2);
+    const rootSession = sessionRows.find((row) => row.thread_key === null)!;
+    const threadSession = sessionRows.find((row) => row.thread_key === "thread-1")!;
+    expect(threadSession).toMatchObject({
       root_message_key: "message-root-1",
       thread_key: "thread-1",
+      parent_session_id: rootSession.id,
     });
   });
 
@@ -2236,10 +2239,13 @@ describe("session inbound router", () => {
     await ingress.waitForIdle();
 
     const sessionRows = database.db.select().from(sessions).all();
-    expect(sessionRows).toHaveLength(1);
-    expect(sessionRows[0]).toMatchObject({
+    expect(sessionRows).toHaveLength(2);
+    const rootSession = sessionRows.find((row) => row.thread_key === null)!;
+    const threadSession = sessionRows.find((row) => row.thread_key === "thread-1")!;
+    expect(threadSession).toMatchObject({
       root_message_key: "message-root-1",
       thread_key: "thread-1",
+      parent_session_id: rootSession.id,
     });
   });
 
@@ -2432,10 +2438,13 @@ describe("session inbound router", () => {
     expect(rootAndThread.id).toBe(threadOnly.id);
 
     const sessionRows = database.db.select().from(sessions).all();
-    expect(sessionRows).toHaveLength(1);
-    expect(sessionRows[0]).toMatchObject({
+    expect(sessionRows).toHaveLength(2);
+    const rootSession = sessionRows.find((row) => row.thread_key === null)!;
+    const threadSession = sessionRows.find((row) => row.thread_key === "thread-1")!;
+    expect(threadSession).toMatchObject({
       root_message_key: "message-root-1",
       thread_key: "thread-1",
+      parent_session_id: rootSession.id,
     });
 
     const sqlite = new SQLiteDatabase(join(testHome, "data", "luna.db"), {
@@ -2447,7 +2456,7 @@ describe("session inbound router", () => {
           "SELECT COUNT(*) AS count FROM session_surface_aliases",
         )
         .get();
-      expect(aliasCount?.count).toBe(2);
+      expect(aliasCount?.count).toBe(3);
     } finally {
       sqlite.close();
     }
@@ -2619,6 +2628,18 @@ describe("session inbound router", () => {
           title: "canonical",
           created_at: 900,
           updated_at: 900, ...fixtureSessionOwnership(database.db,"feishu","feishu-main")},
+        {
+          id: "session_merge_child",
+          surface_key: "feishu:session-merge-child",
+          channel_type: "feishu",
+          channel_id: "feishu-main",
+          group_id: "group-alpha",
+          thread_key: "thread-child",
+          root_message_key: null,
+          parent_session_id: "session_merge_source",
+          title: "child",
+          created_at: 1100,
+          updated_at: 1100, ...fixtureSessionOwnership(database.db,"feishu","feishu-main")},
       ])
       .run();
     const message = new MessageStore(database.db).append({
@@ -2682,6 +2703,13 @@ describe("session inbound router", () => {
         sourceMessageId: message.id,
       }),
     ]);
+    expect(
+      database.db
+        .select()
+        .from(sessions)
+        .where(eq(sessions.id, "session_merge_child"))
+        .get()?.parent_session_id,
+    ).toBe("session_merge_canonical");
   });
 
   test("current runtime rejects task1 database without compatibility migration", async () => {
@@ -2797,9 +2825,16 @@ function extractMainRunnerTurnInputJson(prompt: string): {
   };
   readonly orderedMessages: readonly { readonly text: string }[];
 } {
-  const match = prompt.match(/```json\n([\s\S]*?)\n```/);
-  expect(match?.[1]).toBeString();
-  return JSON.parse(match![1]!) as {
+  const block = (tag: string) => prompt.match(new RegExp(`<${tag}>\\n([\\s\\S]*?)\\n</${tag}>`))?.[1];
+  const eventsRaw = block("events");
+  expect(eventsRaw).toBeString();
+  const events = JSON.parse(eventsRaw!) as { kind: string; payload: { text?: string } }[];
+  const msgEvents = events.filter(e => e.kind === "message");
+  const history = block("history");
+  return {
+    context: { launchSeed: history ? JSON.parse(history).launchSeed : undefined },
+    orderedMessages: msgEvents.map(e => ({ text: e.payload.text ?? "" })),
+  } as {
     readonly context: {
       readonly launchSeed?: {
         readonly items: readonly { readonly text: string }[];
@@ -3025,6 +3060,9 @@ function seedTaskForSession(input: {
   readonly status: string;
 }): void {
   const now = Date.now();
+  const ownership = fixtureTaskOwnership(database.db, input.sessionId);
+  // The creator is a user of the task's Agent.
+  fixtureUser(database.db, ownership.agent_id, "user-1");
   database.db
     .insert(tasks)
     .values({
@@ -3043,7 +3081,7 @@ function seedTaskForSession(input: {
       },
       created_at: now,
       updated_at: now,
-      last_activity_at: now, ...fixtureTaskOwnership(database.db, input.sessionId)})
+      last_activity_at: now, ...ownership})
     .run();
 }
 

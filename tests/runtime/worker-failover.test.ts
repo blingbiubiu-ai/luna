@@ -19,7 +19,7 @@ function fixture(preparationSettled?:(id:string)=>boolean,capacity=8,boundWorker
   const root = mkdtempSync(join(tmpdir(), "luna-failover-"));
   const db = openExecutionDatabase(join(root, "runtime.sqlite"));
   const config = RuntimeConfig.parse({ runtimeId: "runtime", serviceId: "service", dataRoot: root, homeWorkerId: "old",  serviceToken: "s".repeat(43), adminToken: "a".repeat(43) });
-  const scheduler = new RuntimeScheduler(db, config, new TokenAuthority(db),allowedWorkers,preparationSettled,boundWorker);
+  const scheduler = new RuntimeScheduler(db, config, new TokenAuthority(db), { allowedWorkers, boundWorker: () => boundWorker?.(), resources: () => undefined, onBound: () => {} }, preparationSettled);
   for (const workerId of ["old", "new"]) {
     scheduler.workers.register({ workerId, reverse: true, endpoint: "http://127.0.0.1:1", controlToken: "w".repeat(43), executorHost: "127.0.0.1", executorPortStart: 41000, executorPortEnd: 41100 });
     scheduler.workers.heartbeat(workerId, { workerId, imageDigest: `sha256:${"a".repeat(64)}`, capacity, occupied: workerId==="new" ? 1 : 0, ready: true, capabilities:["shadow-scope-v2"],projects: ["project"] });
@@ -90,6 +90,25 @@ test("changing bound routing never moves a context with a reserved execution", a
   bound="new";
   await expect(f.scheduler.preparation.prepare({...input,invocationId:"next"})).rejects.toMatchObject({code:"context_execution_unknown"});
   expect(f.scheduler.placements.context(scope,"ctx")?.workerId).toBe("old");
+ } finally {f.close();}
+});
+
+test("next invocation on the same Worker waits with context_busy while a superseded execution drains", async () => {
+ const f=fixture(undefined,8,()=>"old");
+ try {
+  f.attach("old",()=>prepared);
+  await f.scheduler.preparation.prepare(input);
+  f.scheduler.submit(job);
+  f.scheduler.jobs.reserve(job.jobId,"old");
+  f.scheduler.cancel(job.jobId);
+  await expect(f.scheduler.preparation.prepare({...input,invocationId:"next"})).rejects.toMatchObject({status:503,code:"context_busy"});
+  const settled=f.scheduler.jobs.require(job.jobId);
+  settled.placementState="terminal";
+  settled.terminalResult={state:"cancelled",reason:"user_cancelled"};
+  f.scheduler.jobs.save(settled);
+  const after=await f.scheduler.preparation.prepare({...input,invocationId:"next"});
+  expect(after.workerId).toBe("old");
+  expect(f.scheduler.preparation.input("ctx")?.invocationId).toBe("next");
  } finally {f.close();}
 });
 
@@ -325,7 +344,7 @@ test("Worker approval is rechecked after async preparation and foreign response 
  const f=fixture();
  try{
   let allowed=["old","new"];
-  const scheduler=new RuntimeScheduler(f.db,f.config,new TokenAuthority(f.db),()=>allowed);
+  const scheduler=new RuntimeScheduler(f.db,f.config,new TokenAuthority(f.db),{allowedWorkers:()=>allowed,boundWorker:()=>undefined,resources:()=>undefined,onBound:()=>{}});
   for(const id of ["old","new"])scheduler.workers.heartbeat(id,{workerId:id,imageDigest:`sha256:${"a".repeat(64)}`,capacity:8,occupied:id==="new" ? 1 : 0,ready:true,capabilities:["shadow-scope-v2"],projects:["project"]});
   scheduler.workers.attach("old",{async call<T>():Promise<T>{allowed=["new"];return prepared as T;}});
   await expect(scheduler.preparation.prepare(input)).rejects.toMatchObject({code:"agent_worker_access_denied"});
@@ -346,7 +365,7 @@ test("unprepared jobs cannot fall back to the unscoped context router",async()=>
 });
 
 test("prepared context cannot be reused with another owner key or Runner role",async()=>{
- for(const changed of [{scopeKey:"session:other"},{runnerKind:"work" as const}]){
+ for(const changed of [{scopeKey:"session:other"},{runnerKind:"task" as const,taskId:"task",taskRunId:"run"}]){
   const f=fixture();
   try{
    f.attach("old",()=>prepared);await f.scheduler.preparation.prepare(input);
@@ -405,7 +424,7 @@ test("preparation cleanup waits for invocation settlement and retries after Runt
   await f.scheduler.tick();expect(calls).toBe(0);
   settled=true;await f.scheduler.tick();expect(calls).toBe(1);
   expect(f.db.prepare("SELECT state,error FROM runtime_preparation_intents WHERE invocation_id='inv'").get()).toEqual({state:"active",error:"worker_disconnected"});
-  const restarted=new RuntimeScheduler(f.db,f.config,new TokenAuthority(f.db),()=>["old"],()=>true);
+  const restarted=new RuntimeScheduler(f.db,f.config,new TokenAuthority(f.db),{allowedWorkers:()=>["old"],boundWorker:()=>undefined,resources:()=>undefined,onBound:()=>{}},()=>true);
   restarted.workers.attach("old",{async call<T>(){calls++;return undefined as T;}});await restarted.tick();
   expect(calls).toBe(2);expect(f.db.prepare("SELECT state,error FROM runtime_preparation_intents WHERE invocation_id='inv'").get()).toEqual({state:"released",error:null});
   await expect(restarted.preparation.prepare(input)).rejects.toMatchObject({code:"invocation_preparation_conflict"});
@@ -423,4 +442,47 @@ test("pre-Job provision returns Worker paths without a maintenance reservation o
   await expect(new RuntimeFiles(f.scheduler).execute({...request,contextId:"unknown"})).rejects.toMatchObject({code:"context_preparation_required"});
   expect(calls).toBe(0);
  }finally{f.close();}
+});
+
+test("persistent environment failure before assignment settles as a reported failure instead of retrying forever", async () => {
+  const f = fixture();
+  try {
+    f.attach("old", () => prepared); await f.scheduler.preparation.prepare(input);
+    f.scheduler.submit({ ...job, resourceRevision: resources.digest });
+    let cancellations = 0;
+    f.attach("old", path => {
+      if (path === "/v2/context-prepare") return prepared;
+      if (path.endsWith("/cancel")) { cancellations++; return { state: "cancelled" }; }
+      throw new ExecutionError(503, "docker_operation_failed");
+    });
+    await f.scheduler.tick();
+    const failing = f.scheduler.jobs.require("job");
+    expect(failing).toMatchObject({ placementState: "reconnecting", lastError: { code: "docker_operation_failed" } });
+    expect(failing.preparationFailingSince).toBeNumber();
+    // Within the deadline, the job keeps retrying.
+    await f.scheduler.tick();
+    expect(f.scheduler.jobs.require("job").placementState).toBe("reconnecting");
+    // Past the deadline, Runtime cancels the Worker reservation and reports the failure code.
+    f.scheduler.jobs.save({ ...f.scheduler.jobs.require("job"), preparationFailingSince: Date.now() - f.config.preparationFailureTimeoutMs });
+    await f.scheduler.tick();
+    expect(f.scheduler.jobs.require("job").cancelRequested).toBe(true);
+    await f.scheduler.tick();
+    expect(cancellations).toBe(1);
+    expect(f.scheduler.jobs.require("job")).toMatchObject({ placementState: "terminal", terminalResult: { state: "failed", reason: "docker_operation_failed" } });
+  } finally { f.close(); }
+});
+
+test("waiting for capacity never counts toward the preparation failure deadline", async () => {
+  const f = fixture();
+  try {
+    f.attach("old", () => prepared); await f.scheduler.preparation.prepare(input);
+    f.scheduler.submit({ ...job, resourceRevision: resources.digest });
+    f.scheduler.jobs.save({ ...f.scheduler.jobs.require("job"), preparationFailingSince: Date.now() - 10 * f.config.preparationFailureTimeoutMs });
+    f.attach("old", path => {
+      if (path === "/v2/context-prepare") return prepared;
+      throw new ExecutionError(503, "context_busy");
+    });
+    await f.scheduler.tick();
+    expect(f.scheduler.jobs.require("job").placementState).not.toBe("terminal");
+  } finally { f.close(); }
 });

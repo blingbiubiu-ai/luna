@@ -1,144 +1,170 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Button } from "@/components/ui/button";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Loader2Icon, ServerIcon } from "lucide-react";
+import { useState } from "react";
+
+import { AccountPageRedirect } from "@/components/account-page-redirect";
 import { BindWorkerDialog } from "@/components/bind-worker-dialog";
-import { useRouteAgent } from "@/lib/agent-route";
+import { WorkerCapacityDialog, WorkerCard } from "@/components/worker-card";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import { apiFetch } from "@/lib/api/client";
+import {
+  IN_PROGRESS_UPGRADE_STATES,
+  listWorkers,
+  releaseManifestQueryKey,
+  unbindWorker,
+  updateWorker,
+  workersQueryKey,
+  type WorkerCapacity,
+  type WorkerInfo,
+  type WorkerReleaseManifest,
+} from "@/lib/workers";
 
-export const Route = createFileRoute("/$agentId/settings/workers/")({ component: WorkersPage });
+/** Workers moved to the account-level page on the platform rail. */
+export const Route = createFileRoute("/$agentId/settings/workers/")({
+  component: () => <AccountPageRedirect page="workers" />,
+});
 
-interface Worker {
-  workerId: string;
-  owned: boolean;
-  local: boolean;
-  connected: boolean;
-  revoked: boolean;
-  draining: boolean;
-  lastHeartbeatAt: number;
-  health: {
-    ready?: boolean;
-    capacity: number;
-    occupied: number;
-    projects?: string[];
-    revision?: string;
-    desiredRevision?: string;
-    error?: string;
-  } | null;
-}
-
-interface Assignment {
-  workerId: string;
-  status: "active" | "disabled";
-  paused: boolean;
-}
-
-interface WorkerList {
-  workers: Worker[];
-  assignments: Assignment[];
-  canManageWorkers: boolean;
-}
-
-function WorkersPage() {
-  const agent = useRouteAgent();
-  return <AgentWorkers key={agent.id} agent={agent} />;
-}
-
-function AgentWorkers({ agent }: { agent: ReturnType<typeof useRouteAgent> }) {
+/** The signed-in account's Workers, which serve all of its Agents. */
+export function AccountWorkers() {
   const client = useQueryClient();
-  const path = `/agents/${encodeURIComponent(agent.id)}/workers`;
+  const [capacityTarget, setCapacityTarget] = useState<WorkerInfo | null>(null);
+  const [unbindTarget, setUnbindTarget] = useState<WorkerInfo | null>(null);
+
   const query = useQuery({
-    queryKey: [path],
-    queryFn: ({ signal }) => apiFetch<WorkerList>(path, { signal }),
-    refetchInterval: 5000,
+    queryKey: workersQueryKey("account"),
+    queryFn: ({ signal }) => listWorkers("account", signal),
+    refetchInterval: queryState => {
+      const hasActiveUpgrade = queryState.state.data?.workers.some(
+        w => w.upgrade && IN_PROGRESS_UPGRADE_STATES.has(w.upgrade.state),
+      );
+      return hasActiveUpgrade ? 2000 : 5000;
+    },
   });
-  const assign = useMutation({
-    mutationFn: (workerId: string) => apiFetch(`${path}/${encodeURIComponent(workerId)}`, {
-      method: "PUT",
-      body: JSON.stringify({ status: "disabled" }),
-    }),
-    onSuccess: () => client.invalidateQueries({ queryKey: [path] }),
-  });
-  const changeAdmission = useMutation({
-    mutationFn: ({workerId, paused}: Assignment) => apiFetch(
-      `${path}/${encodeURIComponent(workerId)}/${paused ? "resume" : "drain"}`,
-      { method: "POST" },
-    ),
-    onSuccess: () => client.invalidateQueries({ queryKey: [path] }),
-  });
-  const assigned = query.data?.assignments.filter(row => row.status === "active") ?? [];
-  const canAssign = agent.status === "active";
 
-  function renderWorker(assignment: Assignment) {
-    const {workerId, paused} = assignment;
-    const worker = query.data?.workers.find(item => item.workerId === workerId);
-    const health = worker?.health;
-    const online = Boolean(worker?.connected && !worker.revoked);
-    const canChangeAdmission = worker && !worker.revoked && (query.data?.canManageWorkers || (worker.local && worker.owned));
-    const canUnassign = worker?.owned && !worker.local;
-    return <TableRow key={workerId}>
-      <TableCell className="max-w-64 px-3 py-3 whitespace-normal">
-        <p className="break-all font-mono">{workerId}</p>
-        {worker && <p className="mt-1 text-xs text-muted-foreground">{worker.local ? "同机 Worker" : worker.owned ? "我的 Worker" : "已有绑定"}</p>}
-      </TableCell>
-      <TableCell className="px-3">
-        <span className="worker-presence" data-online={online}>
-          <span className="worker-presence-dot" aria-hidden="true" />
-          {!worker ? "状态未知" : worker.revoked ? "已撤销" : online ? "在线" : "离线"}
-        </span>
-      </TableCell>
-      <TableCell className="px-3">
-        {health ? health.ready ? "就绪" : "未就绪" : "—"}
-        {health?.error && <p className="mt-1 max-w-48 break-words whitespace-normal text-xs text-destructive">{health.error}</p>}
-        {health?.revision && <p className="text-xs text-muted-foreground">当前 {health.revision.slice(0, 10)}</p>}
-        {health?.desiredRevision && <p className="text-xs text-muted-foreground">期望 {health.desiredRevision.slice(0, 10)}</p>}
-      </TableCell>
-      <TableCell className="px-3">{worker && !worker.revoked ? paused ? "已暂停" : worker.draining ? "节点已暂停" : "已启用" : "—"}</TableCell>
-      <TableCell className="px-3 tabular-nums">{health ? `${health.occupied} / ${health.capacity}` : "—"}</TableCell>
-      <TableCell className="max-w-48 px-3 break-all whitespace-normal">{health?.projects?.join("、") || "—"}</TableCell>
-      <TableCell className="px-3">{worker?.lastHeartbeatAt ? new Date(worker.lastHeartbeatAt).toLocaleString() : "—"}</TableCell>
-      <TableCell className="space-x-2 px-3">
-        {canChangeAdmission && <Button size="sm" variant="outline" disabled={changeAdmission.isPending}
-          onClick={() => changeAdmission.mutate(assignment)}>
-          {paused ? "恢复接单" : "暂停接单"}
-        </Button>}
-        {canUnassign && <Button size="sm" variant="outline" disabled={assign.isPending}
-          onClick={() => {
-            if (confirm("取消分配后，此 Agent 上已使用该 Worker 的分身将无法继续执行。确认取消分配？")) {
-              assign.mutate(workerId);
-            }
-          }}>取消分配</Button>}
-        {!canChangeAdmission && !canUnassign && "—"}
-      </TableCell>
-    </TableRow>;
-  }
+  const releaseQuery = useQuery({
+    queryKey: releaseManifestQueryKey,
+    queryFn: ({ signal }) => apiFetch<WorkerReleaseManifest>("/worker/release/manifest.json", { signal }),
+    staleTime: 30_000,
+  });
 
-  return <main className="mx-auto w-full min-w-0 max-w-7xl space-y-6 p-6">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 className="text-2xl font-semibold">Workers</h1>
-        <p className="text-muted-foreground">{agent.name} 的执行节点</p>
+  const invalidate = () => client.invalidateQueries({ queryKey: workersQueryKey("account") });
+
+  const patch = useMutation({
+    mutationFn: ({ workerId, body }: { workerId: string; body: { paused?: boolean; capacity?: WorkerCapacity | null } }) =>
+      updateWorker(workerId, body),
+    onSuccess: () => {
+      void invalidate();
+      setCapacityTarget(null);
+    },
+  });
+
+  const unbind = useMutation({
+    mutationFn: (workerId: string) => unbindWorker(workerId),
+    onSuccess: () => {
+      void invalidate();
+      setUnbindTarget(null);
+    },
+  });
+
+  const workers = query.data?.workers ?? [];
+  const latestWorkerVersion = releaseQuery.data?.worker.version ?? null;
+  const actionError = patch.error ?? unbind.error;
+
+  return (
+    <main className="mx-auto w-full min-w-0 max-w-6xl space-y-6 p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">Workers</h1>
+          <p className="text-muted-foreground">
+            我的执行节点，供你所有的 Agent 使用
+            {latestWorkerVersion ? ` · 平台 Worker 版本 ${latestWorkerVersion}` : ""}
+          </p>
+        </div>
+        <BindWorkerDialog manager="account" />
       </div>
-      <BindWorkerDialog path={path} agentName={agent.name} disabled={!canAssign} />
-    </div>
 
-    {query.error && <p role="alert" className="text-destructive">无法加载 Worker。{query.error.message}</p>}
-    {assign.error && <p role="alert" className="text-destructive">无法更新分配。{assign.error.message}</p>}
-    {changeAdmission.error && <p role="alert" className="text-destructive">无法更新接单状态。{changeAdmission.error.message}</p>}
-    {query.isLoading && <p>正在加载…</p>}
-    {query.data && <section className="space-y-3">
-      <h2 className="font-medium">已分配</h2>
-      {assigned.length > 0 ? <div className="overflow-hidden rounded-lg border">
-        <Table aria-label="已分配的 Worker">
-          <TableHeader className="bg-muted/40">
-            <TableRow>
-              {["Worker", "连接", "执行环境", "接单", "负载", "项目", "最近心跳", "操作"].map(label =>
-                <TableHead key={label} scope="col" className="px-3">{label}</TableHead>)}
-            </TableRow>
-          </TableHeader>
-          <TableBody>{assigned.map(renderWorker)}</TableBody>
-        </Table>
-      </div> : <p className="rounded-lg border p-4 text-sm text-muted-foreground">尚未分配 Worker。接入自己的 Worker 后即可为此 Agent 执行任务。</p>}
-    </section>}
-  </main>;
+      {query.error && <p role="alert" className="text-sm text-destructive">无法加载 Worker。{query.error.message}</p>}
+      {actionError && <p role="alert" className="text-sm text-destructive">操作失败：{actionError.message}</p>}
+      {query.isLoading && <p className="text-sm text-muted-foreground">正在加载…</p>}
+
+      {query.data && (
+        <section className="space-y-3">
+          <h2 className="text-sm font-medium text-muted-foreground">已绑定（{workers.length}）</h2>
+          {workers.length > 0 ? (
+            <div className="grid gap-4 lg:grid-cols-2" aria-label="已绑定的 Worker">
+              {workers.map(worker => (
+                <WorkerCard
+                  key={worker.workerId}
+                  worker={worker}
+                  release={releaseQuery.data}
+                  busy={patch.isPending || unbind.isPending}
+                  onTogglePaused={paused => patch.mutate({ workerId: worker.workerId, body: { paused } })}
+                  onEditCapacity={() => setCapacityTarget(worker)}
+                  onUnbind={() => setUnbindTarget(worker)}
+                  onUpgradeStarted={() => void invalidate()}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="space-y-3 rounded-xl border border-dashed bg-muted/20 p-10 text-center">
+              <ServerIcon className="mx-auto size-8 text-muted-foreground/60" />
+              <div>
+                <p className="text-sm font-medium text-foreground">尚未绑定 Worker</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  接入自己的 Worker 后，你所有的 Agent 都可以用它执行任务。
+                </p>
+              </div>
+              <div className="pt-1">
+                <BindWorkerDialog manager="account" />
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      <WorkerCapacityDialog
+        worker={capacityTarget}
+        open={Boolean(capacityTarget)}
+        onOpenChange={open => { if (!open && !patch.isPending) setCapacityTarget(null); }}
+        busy={patch.isPending}
+        onSubmit={capacity => {
+          if (!capacityTarget) return;
+          patch.mutate({ workerId: capacityTarget.workerId, body: { capacity } });
+        }}
+      />
+
+      <AlertDialog open={Boolean(unbindTarget)} onOpenChange={open => { if (!open && !unbind.isPending) setUnbindTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>解绑 Worker？</AlertDialogTitle>
+            <AlertDialogDescription>
+              解绑 <span className="font-mono text-foreground">{unbindTarget?.workerId}</span> 后，你所有 Agent 中指向该 Worker 的分身将无法继续在其上执行。确认解绑？
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={unbind.isPending}>取消</AlertDialogCancel>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={unbind.isPending || !unbindTarget}
+              onClick={() => unbindTarget && unbind.mutate(unbindTarget.workerId)}
+            >
+              {unbind.isPending && <Loader2Icon className="size-3.5 animate-spin" />}
+              确认解绑
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </main>
+  );
 }

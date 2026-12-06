@@ -45,13 +45,12 @@ import { SessionInboxStore } from "../../src/sessions/session-inbox-store";
 import { SessionQueue } from "../../src/sessions/session-queue";
 import { SessionStore } from "../../src/sessions/session-store";
 import { SessionTimelineStore } from "../../src/sessions/session-timeline-store";
-import { config, setLunaHome } from "../../src/shared";
+import { config, DEFAULT_SESSION_CONFIG, setLunaHome } from "../../src/shared";
 import { TaskReportService } from "../../src/tasks/task-report-service";
 import { taskReportForRun } from "../../src/tasks/task-report-store";
 import { TaskRunSupervisor } from "../../src/tasks/task-run-supervisor";
 import { TaskSubscriptionStore } from "../../src/tasks/task-subscription-store";
-import { SessionTurnProcessor } from "../../src/work/session-inbound-router";
-import { WorkRunner } from "../../src/work/work-runner";
+import { SessionTurnProcessor } from "../../src/sessions/inbound/session-inbound-router";
 import { WorkerConfig } from "@luna/worker/config";
 import { DockerEnvironmentDriver } from "@luna/worker/docker-driver";
 import { EnvironmentManager } from "@luna/worker/environment-manager";
@@ -59,7 +58,7 @@ import { EnvironmentStore } from "@luna/worker/environment-store";
 import { workerServer } from "@luna/worker/server";
 
 // Real provider + Docker, with local-only delivery; no external channel is contacted.
-test.skipIf(process.env.LUNA_PROVIDER_INTEGRATION !== "1")("Real Service transport recovery and Main/Work/Task business execution in both container modes", async () => {
+test.skipIf(process.env.LUNA_PROVIDER_INTEGRATION !== "1")("Real Service transport recovery and Main/Task business execution in both container modes", async () => {
   loadDefaultLunaEnv();
   const agentId = process.env.LUNA_PROVIDER_AGENT_ID;
   if (!agentId) throw new Error("LUNA_PROVIDER_AGENT_ID is required for scoped provider testing");
@@ -72,8 +71,7 @@ test.skipIf(process.env.LUNA_PROVIDER_INTEGRATION !== "1")("Real Service transpo
   writeFileSync(join(config.paths.home, ".runner-bin/luna"), '#!/bin/sh\nexec bun /app/luna-cli/cli.js "$@"\n', { mode: 0o755 });
   const serviceFile = join(root, "service/service.sqlite");
   let serviceDb = new Database(serviceFile); let db = drizzle(serviceDb); migrate(db, { migrationsFolder: "src/data/drizzle" });
-  db.insert(users).values({ id: "user", kind: "human", displayName: "Transport test", createdAt: "0", updatedAt: "0" }).run();
-  db.insert(sessions).values({ id: "session", channel_type: "test", channel_id: "test", created_at: 0, updated_at: 0 , ...fixtureSessionOwnership(db,"test","test")}).run();
+  db.insert(sessions).values({ id: "session", channel_type: "test", channel_id: "test", created_at: 0, updated_at: 0 , ...fixtureSessionOwnership(db,"test","test","user")}).run();
   const runtimeDb = openExecutionDatabase(join(root, "runtime/state.sqlite")); const workerDb = openExecutionDatabase(join(root, "worker/state.sqlite"));
   const suffix = contentHash(root).slice(0, 12), workerId = `transport_${suffix}`;
   const image = execFileSync("docker", ["image", "inspect", process.env.LUNA_RUNNER_TEST_IMAGE ?? "luna-runner:latest", "--format", "{{.Id}}"], { encoding: "utf8" }).trim();
@@ -102,15 +100,16 @@ test.skipIf(process.env.LUNA_PROVIDER_INTEGRATION !== "1")("Real Service transpo
         const unreleased = () => scheduler.jobs.list().filter(job => job.placementState !== "terminal" ||
           (job.assignment && !runtimeDb.query("SELECT 1 FROM runtime_released_jobs WHERE job_id=?").get(job.jobId)));
         while (unreleased().length && Date.now() < drainDeadline) await new Promise(resolve => setTimeout(resolve, 100));
-        expect(unreleased().map(job => ({ id: job.jobId, state: job.placementState })), "all Main/Work/Task jobs release before changing mode").toEqual([]);
+        expect(unreleased().map(job => ({ id: job.jobId, state: job.placementState })), "all Main/Task jobs release before changing mode").toEqual([]);
         await admin.call("PUT", "/v1/mode", { mode }); await admin.call("POST", "/v1/mode/resume");
       }
       const contextId = "context", invocationId = `inv-${mode}`;
       const localRoot = join(root, contextId); mkdirSync(localRoot, { recursive: true }); writeFileSync(join(localRoot, "AGENTS.md"), "Transport integration. Follow the user request.\n");
       db.insert(runnerContexts).values(fixtureRunnerContext(db, { id: contextId, owner_type: "session", owner_id: "session", runner_type: profile.agentType, runner_root_path: localRoot, created_at: 0, updated_at: 0 })).onConflictDoNothing().run();
       db.insert(runnerContextOrigins).values({ contextId, runtimeId: "runtime" }).onConflictDoNothing().run();
-      transport.store.register({ id: invocationId, runnerKind: "work", actorUserId: "user", runnerContextId: contextId, sessionId: "session", taskId: null, taskRunId: null, originId: invocationId, inputSnapshot: { version: 1, input: {} }, contextPackIds: [] });
-      const issued = new AccessTokenService({ db, signingSecret: "transport-test-only" }).issueToken({ userId: "user", name: "transport", source: "runner", role: "runner", runnerKind: "work", sourceRunnerJobId: contextId, sourceSessionId: "session", metadata: { invocationId }, ttlMs: 86400000, now: Date.now() });
+      const ctxRow = db.select().from(runnerContexts).where(eq(runnerContexts.id, contextId)).get()!;
+      transport.store.register({ id: invocationId, runnerKind: "main", actorUserId: "user:user", runnerContextId: contextId, sessionId: "session", taskId: null, taskRunId: null, originId: invocationId, inputSnapshot: { version: 1, kind: "main", input: { input: { type: "session_trigger", triggerId: invocationId, instruction: "transport", requesterUserId: "user:user", context: { sessionId: "session", candidateOpenTasks: [] }, artifactRefs: [], sourceSessionId: "session", correlationId: "corr", hops: 0 }, runnerContext: { ...ctxRow, workspacePath: join(localRoot, "workspace"), ipcPath: join(localRoot, "ipc") }, turnId: invocationId } } as never, contextPackIds: [] });
+      const issued = new AccessTokenService({ db, signingSecret: "transport-test-only" }).issueToken({ userId: "user:user", name: "transport", source: "runner", role: "runner", runnerKind: "main", sourceRunnerJobId: contextId, sourceSessionId: "session", metadata: { invocationId }, ttlMs: 86400000, now: Date.now() });
       transport.store.bindToken(invocationId, issued.record.id);
       const marker = `TRANSPORT_${crypto.randomUUID().replaceAll("-", "")}`;
       let text = "", providerSession: string | undefined;
@@ -161,7 +160,7 @@ test.skipIf(process.env.LUNA_PROVIDER_INTEGRATION !== "1")("Real Service transpo
       const main = new MainRunner({ serviceAuthDb: db, accessTokenSigningSecret: "transport-test-only", runnerContextStore: contexts,
         resolveAgentExecution: () => ({ snapshot: profile, runner: createAgentRunnerForConfig(profile, transport) }) });
       const completion = await main.run({ invocationId: mainId, runnerContext: mainContext, signal: AbortSignal.timeout(120000), input: {
-        type: "session_trigger", triggerId: mainId, instruction: "This trigger requires no user-visible reply, task, or other action. Do not call any tools. End with only LUNA_NOTHING_TO_SEND.", requesterUserId: "user", sourceSessionId: "main-session", correlationId: mainId, hops: 0, artifactRefs: [], context: { sessionId: "main-session", candidateOpenTasks: [] },
+        type: "session_trigger", triggerId: mainId, instruction: "This trigger requires no user-visible reply, task, or other action. Do not call any tools. End with only LUNA_NOTHING_TO_SEND.", requesterUserId: "user:user", sourceSessionId: "main-session", correlationId: mainId, hops: 0, artifactRefs: [], context: { sessionId: "main-session", candidateOpenTasks: [] },
       } });
       expect(completion).toEqual({ status: "completed", followupReleased: false });
       const mainInvocation = transport.store.require(mainId);
@@ -201,45 +200,38 @@ test.skipIf(process.env.LUNA_PROVIDER_INTEGRATION !== "1")("Real Service transpo
       commands.start();
       try {
         const sessionStore = new SessionStore(db);
-        const created = sessionStore.createLocalSession("user",fixtureScope(db,"user"));
-        db.update(sessions).set({ kind: "work" }).where(eq(sessions.id, created.id)).run();
-        const workSession = sessionStore.getById(created.id)!;
-        const answer = `WORK_${crypto.randomUUID().replaceAll("-", "")}`;
-        const message = new MessageStore(db).append({ sessionId: workSession.id, senderUserId: "user", role: "user",
-          content: [{ type: "text", text: `Send exactly ${answer} to this session using luna messages send --text ${answer} --request-id work-${mode} --purpose answer. Use the shell command bun /app/luna-cli/cli.js messages send if luna is not on PATH. Do not read files or do any other work.` }] });
-        const entry = new SessionTimelineStore(db).appendMessage({ sessionId: workSession.id, messageId: message.id });
-        const inbox = new SessionInboxStore(db).enqueueOnce({ sessionId: workSession.id, entryId: entry.id, message });
-        const work = new WorkRunner({ db, runnerType: profile.agentType, channelForMessage: channelFor, createRunner: () => {
-          const runner = createAgentRunnerForConfig(profile, transport);
-          return { type: runner.type, stream: (message, options) => runner.stream(message, { ...options, env: { ...profile.env, ...options.env } }) };
-        } });
-        const processor = new SessionTurnProcessor({ db, runnerType: profile.agentType, channelForMessage: channelFor, workRunner: work, mainRunner: main });
-        const queue = new SessionQueue({ db, config: { ...config.session, coalesce_idle_ms: 1, coalesce_max_wait_ms: 25 }, executeTurn: (input, signal) => processor.execute(input, signal) });
-        const workWatchdog = setTimeout(() => queue.abort(workSession.id), 120000);
-        try { queue.schedule(workSession.id); await queue.waitForIdle(); } finally { clearTimeout(workWatchdog); await queue.stop(); }
-        const turns = db.select().from(sessionTurns).where(eq(sessionTurns.session_id, workSession.id)).all();
+        const localSession = sessionStore.createLocalSession("user:user",fixtureScope(db,"user"));
+        const answer = `MAIN_${crypto.randomUUID().replaceAll("-", "")}`;
+        const message = new MessageStore(db).append({ sessionId: localSession.id, senderUserId: "user:user", role: "user",
+          content: [{ type: "text", text: `Send exactly ${answer} to this session using luna say --text ${answer} --purpose answer. Use the shell command bun /app/luna-cli/cli.js say if luna is not on PATH. Do not read files or do any other work.` }] });
+        const entry = new SessionTimelineStore(db).appendMessage({ sessionId: localSession.id, messageId: message.id });
+        const inbox = new SessionInboxStore(db).enqueueOnce({ sessionId: localSession.id, entryId: entry.id, message });
+        const processor = new SessionTurnProcessor({ db, runnerType: profile.agentType, channelForMessage: channelFor, mainRunner: main });
+        const queue = new SessionQueue({ db, config: { ...DEFAULT_SESSION_CONFIG, coalesce_idle_ms: 1, coalesce_max_wait_ms: 25 }, executeTurn: (input, signal) => processor.execute(input, signal) });
+        const turnWatchdog = setTimeout(() => queue.abort(localSession.id), 120000);
+        try { queue.schedule(localSession.id); await queue.waitForIdle(); } finally { clearTimeout(turnWatchdog); await queue.stop(); }
+        const turns = db.select().from(sessionTurns).where(eq(sessionTurns.session_id, localSession.id)).all();
         expect(turns).toHaveLength(1);
         const turn = turns[0]!;
-        expect(turn.status, turn.error ?? "Work turn completes").toBe("completed");
+        expect(turn.status, turn.error ?? "Main turn completes").toBe("completed");
         expect(db.select().from(sessionInbox).where(eq(sessionInbox.id, inbox.row.id)).get()?.status).toBe("completed");
-        const answers = runnerAnswers(db, workSession.id, turn.id);
+        const answers = runnerAnswers(db, localSession.id, turn.id);
         expect(answers, JSON.stringify(answers.map(row => ({ id: row.id, dedupeKey: row.dedupeKey, status: row.status, contentHash: contentHash(row.payload.content) })))).toHaveLength(1);
         expect(answers[0]!.payload.content).toBe(answer);
         expect(answers[0]!.status).toBe("sent");
-        expect(channel.outbound.at(-1)?.statusCard?.status).toBe("completed");
-        const workInvocation = db.select().from(runnerInvocations).where(eq(runnerInvocations.originId, turn.id)).get()!;
-        expect(workInvocation).toBeDefined(); expect(workInvocation.state).toBe("settled"); expect(workInvocation.settledAt).not.toBeNull();
-        const workJob = transport.store.job(workInvocation.activeJobId!)!;
-        expect(workJob.request.runnerKind).toBe("work"); expect(workJob.state).toBe("settled");
+        const turnInvocation = db.select().from(runnerInvocations).where(eq(runnerInvocations.originId, turn.id)).get()!;
+        expect(turnInvocation).toBeDefined(); expect(turnInvocation.state).toBe("settled"); expect(turnInvocation.settledAt).not.toBeNull();
+        const turnJob = transport.store.job(turnInvocation.activeJobId!)!;
+        expect(turnJob.request.runnerKind).toBe("main"); expect(turnJob.state).toBe("settled");
 
-        const workDeadline = Date.now() + 15000;
-        while (!runtimeDb.query("SELECT 1 FROM runtime_released_jobs WHERE job_id=?").get(workJob.id) && Date.now() < workDeadline) await new Promise(resolve => setTimeout(resolve, 100));
-        expect(runtimeDb.query("SELECT 1 FROM runtime_released_jobs WHERE job_id=?").get(workJob.id)).toBeTruthy();
+        const turnDeadline = Date.now() + 15000;
+        while (!runtimeDb.query("SELECT 1 FROM runtime_released_jobs WHERE job_id=?").get(turnJob.id) && Date.now() < turnDeadline) await new Promise(resolve => setTimeout(resolve, 100));
+        expect(runtimeDb.query("SELECT 1 FROM runtime_released_jobs WHERE job_id=?").get(turnJob.id)).toBeTruthy();
         const taskId = `task-${mode}`;
         const reportText = `REPORT_${crypto.randomUUID().replaceAll("-", "")}`;
-        db.insert(tasks).values({ id: taskId, type: "execution", title: "Runtime report integration", status: "running", creator_user_id: "user", primary_session_id: workSession.id,
-          context_json: { requestedByIdentity: { provider: "local", externalUserId: "user" } }, created_at: 0, updated_at: 0, last_activity_at: 0 , ...fixtureTaskOwnership(db,workSession.id)}).run();
-        new TaskSubscriptionStore(db).resolve({ taskId, sessionId: workSession.id, channelType: "dashboard", channelId: "luna-dashboard", visibility: "full" });
+        db.insert(tasks).values({ id: taskId, type: "execution", title: "Runtime report integration", status: "running", creator_user_id: "user:user", primary_session_id: localSession.id,
+          context_json: { requestedByIdentity: { provider: "local", externalUserId: "user:user" } }, created_at: 0, updated_at: 0, last_activity_at: 0 , ...fixtureTaskOwnership(db,localSession.id)}).run();
+        new TaskSubscriptionStore(db).resolve({ taskId, sessionId: localSession.id, channelType: "dashboard", channelId: "luna-dashboard", visibility: "full" });
         // Bind the production Task entrypoint to this fixture's real execution services.
         taskKernel ??= (await import("../../src/kernel")).kernel;
         const bindings = ["resolveAgentExecutionSnapshot", "runtimeAgentTransport"] as const;
@@ -261,11 +253,11 @@ test.skipIf(process.env.LUNA_PROVIDER_INTEGRATION !== "1")("Real Service transpo
           const report = taskReportForRun(db, taskRunId)!;
           expect(report.content).toBe(reportText); expect(completedRun.final_report_artifact_id).toBe(report.reportArtifactId);
           expect(publishedReports).toEqual([taskRunId]);
-          const triggers = db.select().from(sessionTriggers).where(eq(sessionTriggers.sessionId, workSession.id)).all();
+          const triggers = db.select().from(sessionTriggers).where(eq(sessionTriggers.sessionId, localSession.id)).all();
           expect(triggers.filter(row => row.kind === "task_result")).toHaveLength(1);
           expect(triggers.find(row => row.kind === "task_result")?.status).toBe("completed");
-          const reportOrigin = taskResultMessageOrigin(taskRunId, workSession.id);
-          const reportAnswers = runnerAnswers(db, workSession.id, reportOrigin);
+          const reportOrigin = taskResultMessageOrigin(taskRunId, localSession.id);
+          const reportAnswers = runnerAnswers(db, localSession.id, reportOrigin);
           expect(reportAnswers).toHaveLength(1); expect(reportAnswers[0]!.status).toBe("sent");
           const reportRefs = taskResultArtifactRefs(db, taskId, [report.reportArtifactId]);
           expect(reportRefs).toHaveLength(1);
@@ -305,7 +297,7 @@ test.skipIf(process.env.LUNA_PROVIDER_INTEGRATION !== "1")("Real Service transpo
       }
 
     }
-    console.log(JSON.stringify({ provider: profile.agentType, modes: ["shared", "isolated"], serviceTransport: true, reopenedServiceLedger: true, mainRunnerSilentTrigger: true, workRunnerHttpAnswer: true, taskRunnerHttpReport: true, taskSupervisorSettlement: true, workQueueSettlement: true, mainConsumesTaskReport: true, image }));
+    console.log(JSON.stringify({ provider: profile.agentType, modes: ["shared", "isolated"], serviceTransport: true, reopenedServiceLedger: true, mainRunnerSilentTrigger: true, mainRunnerHttpAnswer: true, taskRunnerHttpReport: true, taskSupervisorSettlement: true, turnQueueSettlement: true, mainConsumesTaskReport: true, image }));
   } finally {
     clearInterval(tick); await inFlight; await transport.detach(); scheduler.stop(); await closeExecutionServer(runtime); if (worker.listening) await closeExecutionServer(worker);
     for (const environment of environments.list()) { await driver.remove(environment); execFileSync("docker", ["volume", "rm", `luna-${contentHash(workerId).slice(0, 12)}-${environment.id}`], { stdio: "ignore" }); }

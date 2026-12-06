@@ -5,8 +5,15 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1794614400000,
+      "when": 1795132800000,
       "tag": "0001_luna_baseline",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797552000000,
+      "tag": "0002_luna_v2",
       "breakpoints": true
     }
   ]

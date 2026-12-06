@@ -1,4 +1,4 @@
-import {fixtureExecutionReference} from "../helpers/platform-fixtures";
+import {fixtureExecutionReference, fixtureUser } from "../helpers/platform-fixtures";
 import {fixtureRunnerContext} from "../helpers/platform-fixtures";
 import {fixtureTaskOwnership} from "../helpers/platform-fixtures";
 import {fixtureSessionOwnership} from "../helpers/platform-fixtures";
@@ -7,11 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { migrate } from "drizzle-orm/bun-sqlite/migrator";
 import { Hono } from "hono";
-import { accessTokens, sessions, tasks, users, runnerContexts, taskRuns } from "../../src/data/schema";
+import { accessTokens, sessions, tasks, users, runnerContexts, runnerInvocations, taskRuns } from "../../src/data/schema";
 import { renewInvocationCredentials } from "../../src/runners/invocation-credentials";
 import { InvocationService } from "../../src/runners/invocation-service";
 import { AgentResourceBuilder } from "../../src/runners/agent-resource-builder";
@@ -30,13 +30,23 @@ function fixture() {
   const home = mkdtempSync(join(tmpdir(), "luna-invocation-authority-"));
   const sqlite = new Database(":memory:"); const db = drizzle(sqlite);
   migrate(db, { migrationsFolder: "src/data/drizzle" });
-  db.insert(users).values({ id: "user1", kind: "human", displayName: "Tester", createdAt: "0", updatedAt: "0" }).run();
-  db.insert(sessions).values({ id: "session1", created_by_user_id: "user1", channel_type: "test", channel_id: "test", created_at: 0, updated_at: 0 , ...fixtureSessionOwnership(db,"test","test")}).run();
+  const ownership = fixtureSessionOwnership(db,"test","test");
+  fixtureUser(db, ownership.agent_id, "user1");
+  db.insert(sessions).values({ id: "session1", created_by_user_id: "user1", channel_type: "test", channel_id: "test", created_at: 0, updated_at: 0 , ...ownership}).run();
   const session = db.select().from(sessions).where(eq(sessions.id, "session1")).get()!;
-  db.insert(runnerContexts).values(fixtureRunnerContext(db, {id: "ctx1", owner_type: "session", owner_id: "session1", runner_type: "claude", runner_root_path: "/unused", created_at: 0, updated_at: 0})).run();
+  const ctx1 = fixtureRunnerContext(db, {id: "ctx1", owner_type: "session", owner_id: "session1", runner_type: "claude", runner_root_path: "/unused", created_at: 0, updated_at: 0});
+  db.insert(runnerContexts).values(ctx1).run();
+  const makeMainSnap = (ctx: typeof ctx1, turnId: string) => ({
+    version: 1 as const, kind: "main" as const,
+    input: {
+      input: { type: "session_trigger" as const, triggerId: turnId, instruction: "test", requesterUserId: "user1", context: { sessionId: "session1", candidateOpenTasks: [] }, artifactRefs: [], sourceSessionId: "session1", correlationId: "corr", hops: 0 },
+      runnerContext: { ...ctx, runner_session_id: null, instruction_fingerprint: null, last_run_id: null, workspacePath: "/unused/workspace", ipcPath: "/unused/ipc" },
+      turnId,
+    },
+  });
   const store = new InvocationStore(db);
-  store.register({ agentConfig:fixtureExecutionReference(db,"ctx1"), id: "inv1", runnerKind: "work", actorUserId: "user1", runnerContextId: "ctx1", sessionId: "session1", taskId: null, taskRunId: null, originId: "turn1",
-    inputSnapshot: { version: 1, kind: "work", input: { sessionId: "session1", runnerContextId: "ctx1", turnId: "turn1" } } as never, contextPackIds: [] });
+  store.register({ agentConfig:fixtureExecutionReference(db,"ctx1"), id: "inv1", runnerKind: "main", actorUserId: "user1", runnerContextId: "ctx1", sessionId: "session1", taskId: null, taskRunId: null, originId: "turn1",
+    inputSnapshot: makeMainSnap(ctx1, "turn1") as never, contextPackIds: [] });
   const resources = new InvocationResources(db, home);
   const builder = new AgentResourceBuilder(db, home, new PluginRegistry());
   const pin = (id: string) => {
@@ -44,11 +54,11 @@ function fixture() {
     return {resources: selection, resourceRevision: selection.digest};
   };
   store.createJob("runtime1", { version: 2,
-    scope: {agentId: session.agent_id, shadowId: session.shadow_id, placementGeneration: 1}, ...pin("inv1"), jobId: "job1", invocationId: "inv1", environmentId: "luna", runnerContextId: "ctx1", scopeKey: "session:ctx1", runnerKind: "work", sessionId: "session1", input: { runnerType: "claude", prompt: "test" }, credentialsRevision: 1, timeoutMs: 10000 });
+    scope: {agentId: session.agent_id, shadowId: session.shadow_id, placementGeneration: 1}, ...pin("inv1"), jobId: "job1", invocationId: "inv1", environmentId: "luna", runnerContextId: "ctx1", scopeKey: "session:ctx1", runnerKind: "main", sessionId: "session1", input: { runnerType: "claude", prompt: "test" }, credentialsRevision: 1, timeoutMs: 10000 });
   const tokens = new AccessTokenService({ db, signingSecret: "test-secret" });
-  const issued = tokens.issueToken({ userId: "user1", name: "test runner", source: "runner", role: "runner", runnerKind: "work", sourceRunnerJobId: "ctx1", sourceSessionId: "session1", ttlMs: 100000, now: Date.now(), metadata: { invocationId: "inv1", artifactIds: ["artifact1"] } });
+  const issued = tokens.issueToken({ userId: "user1", name: "test runner", source: "runner", role: "runner", runnerKind: "main", sourceRunnerJobId: "ctx1", sourceSessionId: "session1", ttlMs: 100000, now: Date.now(), metadata: { invocationId: "inv1", artifactIds: ["artifact1"] } });
   store.bindToken("inv1", issued.record.id);
-  return { db, store, tokens, issued, pin, authority: new InvocationService(db),
+  return { db, store, tokens, issued, pin, makeMainSnap, authority: new InvocationService(db),
     close() { sqlite.close(); rmSync(home, {recursive: true, force: true}); } };
 }
 
@@ -59,9 +69,9 @@ test("renewal preserves scope, allows in-flight old token, and cancellation revo
     const updated = renewInvocationCredentials(f.db, "inv1", env, "test-secret");
     expect(updated.env.LUNA_ACCESS_TOKEN).not.toBe(env.LUNA_ACCESS_TOKEN);
     const fresh = f.tokens.verifyBearer(updated.env.LUNA_ACCESS_TOKEN!, { now: Date.now() });
-    expect(fresh.claims).toMatchObject({ runnerKind: "work", runnerJobId: "ctx1", sessionId: "session1" });
+    expect(fresh.claims).toMatchObject({ runnerKind: "main", runnerJobId: "ctx1", sessionId: "session1" });
     expect(f.db.select().from(accessTokens).where(eq(accessTokens.id, fresh.claims.tokenId)).get()?.metadataJson).toEqual({ invocationId: "inv1", artifactIds: ["artifact1"] });
-    expect(f.authority.requireActive(f.issued.claims, "work").invocation.id).toBe("inv1");
+    expect(f.authority.requireActive(f.issued.claims, "main").invocation.id).toBe("inv1");
     expect(renewInvocationCredentials(f.db, "inv1", updated.env, "test-secret").env).toEqual(updated.env);
     f.authority.revoke("inv1", "user_cancelled");
     for (const token of [env.LUNA_ACCESS_TOKEN, updated.env.LUNA_ACCESS_TOKEN!]) expect(() => f.tokens.verifyBearer(token, { now: Date.now() })).toThrow("revoked_access_token");
@@ -156,9 +166,10 @@ test("revoked submit intent is cancelled under its original ID and settles only 
     scheduler.mode.resume();
 
     // Case 2: a dispatched Job stays bound while its Worker cannot confirm cancellation.
-    f.db.insert(runnerContexts).values(fixtureRunnerContext(f.db, {id: "ctx2", owner_type: "session", owner_id: "session1", runner_type: "codex", runner_root_path: "/unused", created_at: 0, updated_at: 0})).run();
-    const snapshot = { version: 1 as const, kind: "work", input: { sessionId: "session1", runnerContextId: "ctx2", turnId: "turn2" } };
-    f.store.register({ id: "inv2", runnerKind: "work", actorUserId: "user1", runnerContextId: "ctx2", sessionId: "session1", taskId: null, taskRunId: null, originId: "turn2", inputSnapshot: snapshot, contextPackIds: [] });
+    const ctx2 = fixtureRunnerContext(f.db, {id: "ctx2", owner_type: "session", owner_id: "session1", runner_type: "codex", runner_root_path: "/unused", created_at: 0, updated_at: 0});
+    f.db.insert(runnerContexts).values(ctx2).run();
+    const snapshot = f.makeMainSnap(ctx2, "turn2");
+    f.store.register({ id: "inv2", runnerKind: "main", actorUserId: "user1", runnerContextId: "ctx2", sessionId: "session1", taskId: null, taskRunId: null, originId: "turn2", inputSnapshot: snapshot, contextPackIds: [] });
     const job = f.store.createJob("runtime1", { ...f.store.job("job1")!.request, ...f.pin("inv2"), jobId: "job2", invocationId: "inv2", runnerContextId: "ctx2", scopeKey: "session:ctx2" });
     await client.submit(job.request); scheduler.jobs.reserve("job2", "original_worker");
     f.authority.revoke("inv2", "user_cancelled");
@@ -234,7 +245,7 @@ for (const remainingMs of [-1, 30000]) test(`reattach refreshes a token with ${r
     expect(uploads[0]!.expiresAt).toBeGreaterThan(Date.now());
     expect(uploads[0]!.env.LUNA_ACCESS_TOKEN).not.toBe(f.issued.token);
     const claims = f.tokens.verifyBearer(uploads[0]!.env.LUNA_ACCESS_TOKEN!, { now: Date.now() }).claims;
-    expect(f.authority.requireActive(claims, "work").invocation.id).toBe("inv1");
+    expect(f.authority.requireActive(claims, "main").invocation.id).toBe("inv1");
     expect(f.store.jobsFor("inv1").map(job => job.id)).toEqual(["job1"]);
   } finally {
     await transport.detach();  f.close(); rmSync(root, { recursive: true, force: true });
@@ -271,7 +282,7 @@ test("startup recovery cancels an invocation whose actor was disabled", async ()
   const {JobReconciler} = await import("../../src/runners/job-reconciler");
   const f = fixture();
   try {
-    f.db.update(users).set({status:"disabled"}).where(eq(users.id,"user1")).run();
+    f.db.update(users).set({status:"blocked"}).where(eq(users.id,"user1")).run();
     const cancelled: string[] = [];
     const runtime = runtimeStub({
       async cancelIntent(request) { cancelled.push(request.jobId); return {placementState: "terminal"} as never; },
@@ -288,7 +299,7 @@ test("startup recovery cancels an invocation whose actor was disabled", async ()
 for (const boundary of ["submit", "events"] as const) test(`disabled actor at ${boundary} cannot upload credentials or publish late output`, async () => {
   const {RuntimeAgentTransport} = await import("../../src/runners/runtime-agent-transport");
   const f = fixture();
-  const revoke = () => f.db.update(users).set({status:"disabled"}).where(eq(users.id,"user1")).run();
+  const revoke = () => f.db.update(users).set({status:"blocked"}).where(eq(users.id,"user1")).run();
   const uploads: string[] = [], outputs: unknown[] = [];
   const runtime = runtimeStub({
     async submit() { if (boundary === "submit") revoke(); return {placementState: boundary === "submit" ? "queued" : "terminal"} as never; },
@@ -316,10 +327,10 @@ test("scope revoked during health check prevents preparation and Job creation", 
   const {RuntimeAgentTransport} = await import("../../src/runners/runtime-agent-transport");
   const f = fixture();
   const original = f.store.require("inv1");
-  f.store.register({agentConfig:fixtureExecutionReference(f.db,"ctx1"), id: "preparing", originId: "prepare-turn", runnerKind: "work", actorUserId: "user1", runnerContextId: "ctx1", sessionId: "session1", taskId: null, taskRunId: null, inputSnapshot: original.inputSnapshot, contextPackIds: []});
+  f.store.register({agentConfig:fixtureExecutionReference(f.db,"ctx1"), id: "preparing", originId: "prepare-turn", runnerKind: "main", actorUserId: "user1", runnerContextId: "ctx1", sessionId: "session1", taskId: null, taskRunId: null, inputSnapshot: original.inputSnapshot, contextPackIds: []});
   const calls: string[] = [];
   const runtime = runtimeStub({
-    async verify() { f.db.update(users).set({status:"disabled"}).where(eq(users.id,"user1")).run(); },
+    async verify() { f.db.update(users).set({status:"blocked"}).where(eq(users.id,"user1")).run(); },
     async files<T>() { calls.push("files"); return {} as T; },
     async submit() { calls.push("submit"); return {} as never; },
   });
@@ -388,4 +399,58 @@ test("transport rejects missing or mismatched pinned model before contacting Run
   }
   expect(calls).toBe(0);
  } finally {await transport.detach();f.close();}
+});
+
+test("reconciler cancels a revoked Task invocation through the guarded run transition and records it on the timeline", async () => {
+  const {JobReconciler} = await import("../../src/runners/job-reconciler");
+  const {timelineEvents} = await import("../../src/data/schema");
+  const f = fixture();
+  try {
+    f.db.insert(tasks).values({ id: "task-r", type: "execution", title: "T", status: "running", created_at: 0, updated_at: 0, last_activity_at: 0, ...fixtureTaskOwnership(f.db, "session1")}).run();
+    f.db.insert(runnerContexts).values(fixtureRunnerContext(f.db, {id: "task-ctx", owner_type: "task", owner_id: "task-r", runner_type: "claude", runner_root_path: "/unused", created_at: 0, updated_at: 0})).run();
+    f.db.insert(taskRuns).values({id: "run-r", task_id: "task-r", run_index: 1, status: "running", reason: "initial", input_snapshot: {}, runner_type: "claude", runner_context_id: "task-ctx", started_at: 0}).run();
+    f.store.register({id: "task-inv", runnerKind: "task", actorUserId: "user1", runnerContextId: "task-ctx", sessionId: null, taskId: "task-r", taskRunId: "run-r", originId: "run-r", contextPackIds: [],
+      inputSnapshot: {version: 1, kind: "task", input: {taskId: "task-r", taskRunId: "run-r", runnerContextId: "task-ctx"}} as never});
+    f.authority.revoke("task-inv", "actor_inactive");
+    await new JobReconciler(f.db, runtimeStub({}), AbortSignal.timeout(2000)).recover();
+    expect(f.db.select().from(taskRuns).where(eq(taskRuns.id, "run-r")).get()).toMatchObject({status: "cancelled", cancel_reason: "actor_inactive"});
+    expect(f.db.select().from(tasks).where(eq(tasks.id, "task-r")).get()?.status).toBe("cancelled");
+    expect(f.db.select().from(timelineEvents).where(eq(timelineEvents.task_id, "task-r")).all().map(e => e.type)).toEqual(["runner.cancelled"]);
+    expect(f.store.require("task-inv").settledAt).not.toBeNull();
+  } finally {f.close();}
+});
+
+test("a plugin-model invocation whose key cannot be issued is revoked so recovery settles it", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path"); const { tmpdir } = await import("node:os");
+  const { RuntimeAgentTransport } = await import("../../src/runners/runtime-agent-transport");
+  const { setLunaHome } = await import("../../src/shared");
+  const f = fixture(); const root = mkdtempSync(join(tmpdir(), "luna-grant-failure-"));
+  const previousHome = config.paths.home; setLunaHome(root); // no gateway token here: issuing a key fails
+  const reference = { kind: "gateway-plugin", pluginId: "trae-provider", providerId: "trae-code-cn", accountId: "stale-login",
+    credentialRevision: "stale-revision", releaseSha256: "a".repeat(64) };
+  const base = f.store.require("inv1");
+  // Pin the invocation to a stale plugin login, as one created before its owner signed in again.
+  const triggers = f.db.all<{ name: string; sql: string }>(sql`SELECT name, sql FROM sqlite_master WHERE type='trigger' AND sql LIKE '%invocation_config_immutable%'`);
+  for (const trigger of triggers) f.db.run(sql.raw(`DROP TRIGGER ${trigger.name}`));
+  f.db.update(runnerInvocations).set({ agentConfig: { ...base.agentConfig!, modelProvider: reference } as never }).where(eq(runnerInvocations.id, "inv1")).run();
+  for (const trigger of triggers) f.db.run(sql.raw(trigger.sql));
+  const cancelled: string[] = [], uploads: unknown[] = [];
+  const client = runtimeStub({
+    runtimeId: "runtime1",
+    async submit() { return { placementState: "assigned" } as never; },
+    async cancelIntent(request) { cancelled.push(request.jobId); return { placementState: "terminal" } as never; },
+    async credentials(_id, credentials) { uploads.push(credentials); },
+  });
+  const transport = new RuntimeAgentTransport(f.db, client);
+  try {
+    const iterator = transport.stream({ id: "message", role: "user", session_id: "session1", content: [{ type: "text", text: "hi" }] },
+      { cwd: root, runnerContextId: "ctx1", isNewSession: false, env: { LUNA_INVOCATION_ID: "inv1", LUNA_ACCESS_TOKEN: f.issued.token } }, "claude", undefined, {});
+    await expect(iterator.next()).rejects.toMatchObject({ code: "model_gateway_not_configured_for_worker" });
+    expect(f.store.require("inv1")).toMatchObject({ state: "revoked", revokeReason: "model_gateway_not_configured_for_worker" });
+    expect(uploads).toHaveLength(0);
+    expect(cancelled).toEqual([]);// the recovery pump cancels revoked invocations' Jobs
+  } finally {
+    await transport.detach(); f.close(); setLunaHome(previousHome); rmSync(root, { recursive: true, force: true });
+  }
 });

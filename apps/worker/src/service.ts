@@ -5,8 +5,11 @@ import { TokenAuthority, closeExecutionServer } from "@luna/execution-transport"
 import type { WorkerConfig } from "./config";
 import { EnvironmentStore } from "./environment-store";
 import { DockerEnvironmentDriver } from "./docker-driver";
+import { embeddedRunnerRuntime, installRunnerRuntime } from "./runner-runtime";
 import { EnvironmentManager } from "./environment-manager";
 import { workerServer, executorCallbackServer } from "./server";
+import { nosuidStartupWarning } from "./root-host";
+import { WorkerUpgradeManager } from "./upgrade";
 
 export async function runWorker(config: WorkerConfig): Promise<void> {
   const db = openPlatformExecutionDatabase(join(config.dataRoot, "worker.sqlite"));
@@ -15,12 +18,30 @@ export async function runWorker(config: WorkerConfig): Promise<void> {
   const callbackPort = config.serviceUrl && process.platform === "linux" ? (config.callbackPort ?? config.port + 100) : undefined;
   if (callbackPort && (callbackPort > 65535 || callbackPort === config.port)) throw new Error("Invalid Worker callback port");
   if (config.serviceUrl) config = { ...config, runtimeEndpoint: `http://host.docker.internal:${callbackPort ?? config.port}` };
-  const driver = new DockerEnvironmentDriver(db, config); await driver.preflight();
+  // Containers run the Executor and `luna` CLI built with this Worker, not the image's copies.
+  const files = await embeddedRunnerRuntime();
+  const preserveVersions = (() => {
+    try { return (db.prepare("SELECT DISTINCT version FROM worker_executor_versions").all() as { version: string }[]).map(row => row.version); }
+    catch { return []; }
+  })();
+  const runtime = files ? installRunnerRuntime(config.dataRoot, files, { preserveVersions }) : undefined;
+  if (!runtime) console.error(JSON.stringify({ level: "warn", msg: "Worker built without its runner runtime; containers use the image's Executor" }));
+  const driver = new DockerEnvironmentDriver(db, config, runtime); await driver.preflight();
+  // Not fatal: Shadows without root run normally; root ones show "root 未生效" until fixed.
+  const nosuid = nosuidStartupWarning(config.dataRoot);
+  if (nosuid) console.error(JSON.stringify({ level: "warn", msg: nosuid }));
   const manager = new EnvironmentManager(new EnvironmentStore(db), driver);
-  const link = config.serviceUrl ? new ServiceLink(manager, grants, config.serviceUrl, config.controlToken) : undefined;
-  const server = workerServer(grants, manager, link ? (job, instance, body) => link.events(job, instance, body) : undefined);
+  let link: ServiceLink | undefined;
+  let stopFn: (() => Promise<void>) | undefined;
+  const upgrade = new WorkerUpgradeManager(config, {
+    onStatusChange: () => link?.heartbeat(),
+    onRestart: () => { void stopFn?.(); },
+    onImageRepoDigest: repoDigest => { driver.imageRepoDigest = repoDigest; },
+  });
+  link = config.serviceUrl ? new ServiceLink(manager, grants, config.serviceUrl, config.controlToken, upgrade) : undefined;
+  const server = workerServer(grants, manager, link ? (job, instance, body) => link!.events(job, instance, body) : undefined, upgrade);
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(config.port, config.listenHost, resolve); });
-  const callbackServer = callbackPort && link ? executorCallbackServer(grants, (job, instance, body) => link.events(job, instance, body)) : undefined;
+  const callbackServer = callbackPort && link ? executorCallbackServer(grants, (job, instance, body) => link!.events(job, instance, body)) : undefined;
   if (callbackServer) await new Promise<void>((resolve, reject) => {
     callbackServer.once("error", reject); callbackServer.listen(callbackPort, config.callbackHost, resolve);
   });
@@ -31,5 +52,6 @@ export async function runWorker(config: WorkerConfig): Promise<void> {
     void manager.reap().catch(() => { /* Unreachable state retains occupancy and containers. */ }).finally(() => { reaping = false; });
   }, 5000);
   const stop = async () => { link?.stop(); clearInterval(timer); if (callbackServer) await closeExecutionServer(callbackServer); await closeExecutionServer(server); db.close(); process.exit(0); };
+  stopFn = stop;
   process.once("SIGTERM", () => { void stop(); }); process.once("SIGINT", () => { void stop(); });
 }

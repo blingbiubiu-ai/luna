@@ -10,29 +10,29 @@ import {AgentStore} from "@/agents/agent-store";
 import {AgentLifecycleStore} from "@/agents/agent-lifecycle-store";
 import {SessionStore} from "@/sessions/session-store";
 import {AccessTokenService} from "@/server/auth/access-token-service";
-import {fixtureScope, fixtureRunnerContext} from "../helpers/platform-fixtures";
+import {fixtureScope, fixtureRunnerContext, fixtureOwnerUserId} from "../helpers/platform-fixtures";
 
 let home: string, connection: DataConnection<typeof schema>, scope: ReturnType<typeof fixtureScope>;
 let first: string, other: string, shadowId: string;
-const owner = "owner";
+const owner = "owner", ownerUser = fixtureOwnerUserId(owner);
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "luna-lifecycle-")); setLunaHome(home);
   connection = new DataConnection(schema); scope = fixtureScope(connection.db, owner);
   const agents = new AgentStore(connection.db);
   shadowId = agents.createShadow(owner, scope.agentId, {name: "Other"}, "other").id;
-  first = new SessionStore(connection.db).createLocalSession(owner, scope).id;
-  other = new SessionStore(connection.db).createLocalSession(owner, {...scope, shadowId}).id;
+  first = new SessionStore(connection.db).createLocalSession(ownerUser, scope).id;
+  other = new SessionStore(connection.db).createLocalSession(ownerUser, {...scope, shadowId}).id;
 });
 afterEach(() => {connection.close(); rmSync(home, {recursive: true, force: true});});
 function seedQueue(sessionId: string) {
   const db = connection.db;
 
-  db.insert(schema.sessionSchedules).values({id: sessionId, actorUserId: owner, sourceSessionId: sessionId, targetSessionId: sessionId,
+  db.insert(schema.sessionSchedules).values({id: sessionId, actorUserId: ownerUser, sourceSessionId: sessionId, targetSessionId: sessionId,
     action: {}, timezone: "UTC", nextAt: 1, enabled: true, revision: 1, overlap: "skip", misfire: "skip", expiresAfterMs: 1000, createdAt: 1}).run();
-  db.insert(schema.sessionCommands).values({id: sessionId, kind: "message.send", sessionId, sourceSessionId: sessionId, actorUserId: owner,
+  db.insert(schema.sessionCommands).values({id: sessionId, kind: "message.send", sessionId, sourceSessionId: sessionId, actorUserId: ownerUser,
     originId: "test", dedupeKey: sessionId, payload: {}, status: "pending", correlationId: sessionId, availableAt: 1, createdAt: 1, updatedAt: 1}).run();
   db.insert(schema.runnerContexts).values(fixtureRunnerContext(db, {id: sessionId, owner_type: "session", owner_id: sessionId, runner_type: "test", runner_root_path: "/unused", created_at: 1, updated_at: 1})).run();
-  return new AccessTokenService({db, signingSecret: "test"}).issueToken({userId: owner, name: "test", source: "runner", role: "runner", runnerKind: "work", sourceSessionId: sessionId, sourceRunnerJobId: sessionId, now: Date.now(), ttlMs: 60000});
+  return new AccessTokenService({db, signingSecret: "test"}).issueToken({userId: ownerUser, name: "test", source: "runner", role: "runner", runnerKind: "main", sourceSessionId: sessionId, sourceRunnerJobId: sessionId, now: Date.now(), ttlMs: 60000});
 }
 test("Shadow disable atomically revokes authority and cancels queued work without touching siblings", () => {
   const firstToken = seedQueue(first), otherToken = seedQueue(other);
@@ -48,7 +48,7 @@ test("Shadow disable atomically revokes authority and cancels queued work withou
   expect(connection.db.select().from(schema.sessionCommands).where(eq(schema.sessionCommands.id, first)).get()?.status).toBe("cancelled");
   expect(connection.db.select().from(schema.sessionCommands).where(eq(schema.sessionCommands.id, other)).get()?.status).toBe("pending");
   expect(connection.db.select().from(schema.sessionSchedules).where(eq(schema.sessionSchedules.id, first)).get()).toMatchObject({enabled: false, paused: true, revision: 2});
-  expect(() => new AgentStore(connection.db).requireScope(owner, scope)).toThrow("shadow_disabled");
+  expect(() => new AgentStore(connection.db).requireScope(ownerUser, scope)).toThrow("shadow_disabled");
   expect(new AgentLifecycleStore(connection.db).pending().map(row => row.id)).toEqual([job.id]);
 });
 test("Agent disable closes every Shadow while owner can still inspect configuration", () => {
@@ -56,7 +56,7 @@ test("Agent disable closes every Shadow while owner can still inspect configurat
   new AgentLifecycleStore(connection.db).request(owner, {agentId: scope.agentId}, "disabled", "disable-agent");
   const agents = new AgentStore(connection.db);
   expect(agents.listShadows(owner, scope.agentId)).toHaveLength(2);
-  expect(() => agents.requireScope(owner, {...scope, shadowId})).toThrow("agent_disabled");
+  expect(() => agents.requireScope(ownerUser, {...scope, shadowId})).toThrow("agent_disabled");
   expect(connection.db.select().from(schema.sessionSchedules).all().every(row => !row.enabled)).toBe(true);
   expect(() => new AgentLifecycleStore(connection.db).request(owner, {...scope, shadowId}, "active", "resume-child")).toThrow("agent_disabled");
 });
@@ -114,4 +114,49 @@ test("lifecycle acceptance is transactional if durable audit persistence fails",
   expect(connection.db.select().from(schema.sessionSchedules).get()).toMatchObject({enabled: true, revision: 1});
   expect(connection.db.select().from(schema.sessionCommands).get()?.status).toBe("pending");
   expect(new AccessTokenService({db: connection.db, signingSecret: "test"}).verifyBearer(issued.token, {now: Date.now()}).claims.shadowId).toBe(scope.shadowId);
+});
+
+test("deleting a Shadow purges its Worker data after draining; disabling keeps it", async () => {
+  const lifecycle = new AgentLifecycleStore(connection.db);
+  const calls: string[] = [];
+  const drain = async (target: {shadowId: string}) => {calls.push(`drain:${target.shadowId}`);};
+  const purge = async (target: {shadowId: string}) => {calls.push(`purge:${target.shadowId}`);};
+  const target = {agentId: scope.agentId, shadowId};
+  const disabled = lifecycle.request(owner, target, "disabled", "disable-other");
+  await lifecycle.reconcile(disabled, async () => {}, drain, purge);
+  expect(calls).toEqual([`drain:${shadowId}`]);
+  lifecycle.request(owner, target, "active", "resume-other");
+  calls.length = 0;
+  const deleted = lifecycle.request(owner, target, "deleted", "delete-other");
+  let reachable = false;
+  await lifecycle.reconcile(deleted, async () => {}, drain, async target => {
+    calls.push(`purge:${target.shadowId}`);
+    if (!reachable) throw Error("worker_disconnected");
+  });
+  // A Worker that cannot be reached keeps the job pending; the purge is retried.
+  expect(lifecycle.pending()[0]).toMatchObject({id: deleted.id, lastError: "worker_disconnected"});
+  expect(lifecycle.purgeable([target])).toEqual([]);
+  reachable = true;
+  calls.length = 0;
+  await lifecycle.reconcile(deleted, async () => {}, drain, purge);
+  expect(calls).toEqual([`drain:${shadowId}`, `purge:${shadowId}`]);
+  expect(lifecycle.pending()).toEqual([]);
+});
+
+test("purgeable lists only placed Shadows that are deleted with no lifecycle job pending", () => {
+  const lifecycle = new AgentLifecycleStore(connection.db);
+  const deleted = {agentId: scope.agentId, shadowId}, live = {agentId: scope.agentId, shadowId: scope.shadowId};
+  connection.db.update(schema.agentShadows).set({status: "deleted"}).where(eq(schema.agentShadows.id, shadowId)).run();
+  expect(lifecycle.purgeable([deleted, live, {agentId: scope.agentId, shadowId: "unknown"}])).toEqual([deleted]);
+  lifecycle.request(owner, {agentId: scope.agentId}, "disabled", "disable-agent");
+  expect(lifecycle.purgeable([deleted])).toEqual([]);
+});
+
+test("live keeps only Shadows this Service knows, of the right Agent, with neither deleted", () => {
+  const lifecycle = new AgentLifecycleStore(connection.db);
+  const live = {agentId: scope.agentId, shadowId: scope.shadowId}, deleted = {agentId: scope.agentId, shadowId};
+  connection.db.update(schema.agentShadows).set({status: "deleted"}).where(eq(schema.agentShadows.id, shadowId)).run();
+  expect(lifecycle.live([live, deleted, {agentId: scope.agentId, shadowId: "unknown"}, {agentId: "unknown", shadowId: scope.shadowId}])).toEqual([live]);
+  connection.db.update(schema.lunaAgents).set({status: "deleted"}).where(eq(schema.lunaAgents.id, scope.agentId)).run();
+  expect(lifecycle.live([live])).toEqual([]);
 });

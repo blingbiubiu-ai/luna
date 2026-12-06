@@ -3,6 +3,7 @@ import { encodeInvocation } from "../../src/runners/invocation-codec";
 import { InvocationStore } from "../../src/runners/invocation-store";
 import { eq } from "drizzle-orm";
 import { createRunnerGroupRoutes } from "../../src/server/routes/runner-groups";
+import { createRunnerProtocolV2Routes } from "../../src/server/routes/runner-protocol-v2";
 import { createRunnerUserRoutes } from "../../src/server/routes/runner-users";
 import { ChannelDirectoryStore } from "../../src/channels/directory-store";
 import { sessionCommandsFor } from "../../src/messaging/session-command-service";
@@ -23,22 +24,37 @@ import { runnerMessageEnvelopeFromRow } from "../../src/runners/message-envelope
 import { createRunnerMessageRoutes } from "../../src/server/routes/runner-messages";
 import type { LunaAccessTokenClaims } from "../../src/server/auth/access-token-service";
 import type { NormalizedInboundMessage } from "../../src/channels";
-import type { WorkReplyChannel } from "../../src/work/types";
-import { fixtureSessionOwnership } from "../helpers/platform-fixtures";
+import type { ReplyChannel } from "../../src/channels/outbound";
+import { fixtureSessionOwnership, fixtureUser } from "../helpers/platform-fixtures";
 import { feishuIdentityMetadata } from "../../src/identity/feishu-identity-scopes";
 
 let home: string;
 let connection: DataConnection<typeof schema>;
-afterEach(() => { connection?.close(); if (home) rmSync(home, { recursive: true, force: true }); });
+afterEach(async () => {
+  if (connection) {
+    await sessionCommandsFor(connection.db, () => undefined).stop();
+    connection.close();
+  }
+  if (home) rmSync(home, { recursive: true, force: true });
+});
 
-function fixture(withActiveJob = true, runnerKind: "main" | "work" = "main", botLookup?: WorkReplyChannel["listGroupBots"]) {
+function fixture(
+  withActiveJob = true,
+  runnerKind: "main" = "main",
+  botLookup?: ReplyChannel["listGroupBots"],
+  options?: {
+    memberLookup?: ReplyChannel["listGroupMembers"];
+    failUserLookup?: boolean;
+  },
+) {
   home = mkdtempSync(join(tmpdir(), "luna-message-api-")); setLunaHome(home);
   connection = new DataConnection(schema); const db = connection.db;
-  db.insert(schema.users).values({id:"user",kind:"human",displayName:"User",status:"active",createdAt:"now",updatedAt:"now"}).onConflictDoNothing().run();
   const scope = fixtureSessionOwnership(db, "feishu", "test");
+  fixtureUser(db, scope.agent_id, "user");
   fixtureSessionOwnership(db, "feishu", "private");
-  const inbound: NormalizedInboundMessage = { id: "external-1", channel: { id: "test", type: "feishu" }, surface: { externalId: "chat", kind: botLookup ? "group" : "p2p" }, sender: { externalId: "user", kind: "user" }, text: "hello", mentions: [], addressing: { addressedToBot: true, reason: botLookup ? "mention" : "p2p" } };
-  if (botLookup) new ChannelDirectoryStore(db).upsertSurface({ channel: inbound.channel, surface: inbound.surface });
+  const isGroup = Boolean(botLookup || options?.memberLookup);
+  const inbound: NormalizedInboundMessage = { id: "external-1", channel: { id: "test", type: "feishu" }, surface: { externalId: "chat", kind: isGroup ? "group" : "p2p" }, sender: { externalId: "user", kind: "user" }, text: "hello", mentions: [], addressing: { addressedToBot: true, reason: isGroup ? "mention" : "p2p" } };
+  if (isGroup) new ChannelDirectoryStore(db).upsertSurface({ channel: inbound.channel, surface: inbound.surface });
   const session = new SessionResolver(new SessionStore(db)).resolveFromNormalizedInbound(inbound);
   const row = new MessageStore(db).appendOnce({ sessionId: session.id, channelMessageKey: inbound.id, role: "user", senderUserId: "user", content: [{ type: "text", text: "hello" }], inbound, channel: inbound.channel, surface: inbound.surface, sender: inbound.sender }).row;
   const context = new RunnerContextStore(db).resolveForSession(session.id, "codex");
@@ -47,18 +63,23 @@ function fixture(withActiveJob = true, runnerKind: "main" | "work" = "main", bot
   controller.signal.addEventListener("abort", () => store.revoke("invocation", "test cancelled"));
   mainInvocations(db).set("invocation", { invocationId: "invocation", turnId: "logical-turn", runnerContext: context, signal: controller.signal, input: { type: "user_messages", messages: [{ ...runnerMessageEnvelopeFromRow({ row, rawMessage: inbound }), rawMessage: inbound }], latestMessage: inbound, context: { sessionId: session.id, candidateOpenTasks: [] } } });
   const claims: LunaAccessTokenClaims = { tokenId: "token", actorUserId: "user", source: "runner", role: "runner", runnerKind, agentId: session.agent_id, shadowId: session.shadow_id, sessionId: session.id, runnerJobId: context.id, issuedAt: 1, expiresAt: Date.now() + 10000 };
-  db.insert(schema.accessTokens).values({ id: "token", tokenHash: "hash", userId: "user", source: "runner", name: "test", role: "runner", issuedAt: 1, expiresAt: Date.now() + 10000, createdAt: 1, metadataJson: { invocationId: "invocation" } }).run();
+  db.insert(schema.accessTokens).values({ id: "token", agentId: claims.agentId, tokenHash: "hash", userId: "user", source: "runner", name: "test", role: "runner", issuedAt: 1, expiresAt: Date.now() + 10000, createdAt: 1, metadataJson: { invocationId: "invocation" } }).run();
   if (withActiveJob) {
-    const snapshot = runnerKind === "main" ? encodeInvocation("main", mainInvocations(db).get("invocation")!)
-      : encodeInvocation("work", {sessionId: session.id, runnerContextId: context.id, turnId: "logical-turn"});
+    const snapshot = encodeInvocation("main", mainInvocations(db).get("invocation")!);
     registerTestRunnerJob(db, "invocation", claims, snapshot, "logical-turn");
   }
   let sends = 0;
-  sessionCommandsFor(db, () => ({ send: async (_inbound, operation) => { sends++; return { ...operation, id: `out-${sends}`, channelId: "test" }; } }));
+  const testChannel = {
+    send: async (_inbound: unknown, operation: Record<string, unknown>) => { sends++; return { ...operation, id: `out-${sends}`, channelId: "test" } as never; },
+    createGroup: async () => ({ externalId: "oc_created", kind: "group" as const }),
+    inviteGroupMembers: async () => ({ acceptedMemberIds: [], invalidMemberIds: [], notExistedMemberIds: [], pendingApprovalMemberIds: [] }),
+  };
+  sessionCommandsFor(db, () => testChannel);
   const app = new Hono<{ Variables: { lunaAccessTokenClaims: LunaAccessTokenClaims } }>();
   app.use("*", async (c, next) => { c.set("lunaAccessTokenClaims", claims); await next(); });
-  app.route("/api/runner", createRunnerMessageRoutes({ db, channelFor: () => ({ send: async (_inbound, operation) => { sends++; return { ...operation, id: `out-${sends}`, channelId: "test" }; } }) }));
-  app.route("/api/runner", createRunnerUserRoutes({ db, channelFor: channelId => ({ send: async () => { throw Error("unexpected send"); }, ...(botLookup ? { listGroupBots: botLookup } : {}), lookupUser: async (_type, id) => ({ externalId: id, kind: "user", displayName: "New Recipient", providerIds: { open_id: id }, ...feishuIdentityMetadata({environment: "feishu", appId: `test:feishu:${channelId}`}, {open_id: id}) }) }) }));
+  app.route("/api/runner", createRunnerProtocolV2Routes({ db, channelFor: () => testChannel }));
+  app.route("/api/runner", createRunnerMessageRoutes({ db, channelFor: () => testChannel }));
+  app.route("/api/runner", createRunnerUserRoutes({ db, channelFor: channelId => ({ send: async () => { throw Error("unexpected send"); }, ...(botLookup ? { listGroupBots: botLookup } : {}), ...(options?.memberLookup ? { listGroupMembers: options.memberLookup } : {}), lookupUser: async (_type, id) => { if (options?.failUserLookup) throw Error("no user authority error (41050)"); return { externalId: id, kind: "user", displayName: "New Recipient", providerIds: { open_id: id }, ...feishuIdentityMetadata({environment: "feishu", appId: `test:feishu:${channelId}`}, {open_id: id}) }; } }) }));
   app.route("/api/runner", createRunnerGroupRoutes({ db, channelFor: () => ({ send: async () => { throw Error("unexpected send"); }, lookupGroup: async id => ({ externalId: id, kind: "group", displayName: "Project Group" }) }) }));
   const send = (text = "progress", key = "stable", target: unknown = { kind: "current_session" }) => app.request("/api/runner/messages", { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": key }, body: JSON.stringify({ target, content: [{ type: "text", text }] }) });
   return { app, send, controller, claims, context, session, row, inbound, sends: () => sends };
@@ -131,6 +152,54 @@ test("runner bot search refreshes the current group once and returns only the ob
   expect(lookups).toBe(1);
 });
 
+test("runner human search and open_id lookup fall back to current group members when contact lookup fails", async () => {
+  let memberFetches = 0;
+  const f = fixture(true, "main", undefined, {
+    failUserLookup: true,
+    memberLookup: async groupId => {
+      expect(groupId).toBe("chat");
+      memberFetches++;
+      return [
+        { kind: "user", externalId: "ou_chen", displayName: "陈现辉", providerIds: { open_id: "ou_chen" } },
+        { kind: "user", externalId: "ou_qu", displayName: "曲奕", providerIds: { open_id: "ou_qu" } },
+      ];
+    },
+  });
+
+  // Search by name syncs the matching human member from the current group.
+  const searchRes = await f.app.request("/api/runner/users?q=%E9%99%88%E7%8E%B0%E8%BE%89");
+  expect(searchRes.status).toBe(200);
+  const searchPage = await searchRes.json() as { total: number; users: { displayName: string; identities: { providerIds: { open_id: string } }[] }[] };
+  expect(searchPage.total).toBe(1);
+  expect(searchPage.users[0]).toMatchObject({ displayName: "陈现辉", identities: [{ providerIds: { open_id: "ou_chen" } }] });
+
+  // Lookup by open_id falls back to group members when Feishu contact API fails (e.g. 41050).
+  const lookupRes = await f.app.request("/api/runner/users/lookup?channelId=test&idType=open_id&id=ou_qu");
+  expect(lookupRes.status).toBe(200);
+  expect(await lookupRes.json()).toMatchObject({ user: { displayName: "曲奕", identities: [{ providerIds: { open_id: "ou_qu" } }] } });
+
+  // Missing member still returns 502 provider_lookup_failed.
+  const missingRes = await f.app.request("/api/runner/users/lookup?channelId=test&idType=open_id&id=ou_nobody");
+  expect(missingRes.status).toBe(502);
+  expect(memberFetches).toBe(3);
+});
+
+test("message API rejects raw Feishu <at> tags in prose while allowing them in code spans", async () => {
+  const f = fixture();
+  const rawUserId = await f.send('<at user_id="ou_123">陈现辉</at> 请看 MR', "raw-at-1");
+  expect(rawUserId.status).toBe(400);
+  expect(await rawUserId.json()).toMatchObject({ error: "invalid_raw_mention_tag" });
+
+  const rawCardId = await f.send("麻烦 <at id=ou_456></at> 确认一下", "raw-at-2");
+  expect(rawCardId.status).toBe(400);
+  expect(await rawCardId.json()).toMatchObject({ error: "invalid_raw_mention_tag" });
+
+  const inlineCode = await f.send('不要写 `<at user_id="ou_123">陈现辉</at>`，直接写名字即可', "raw-at-code");
+  expect(inlineCode.status).toBe(202);
+  await sessionCommandsFor(connection.db, () => undefined).waitForIdle();
+  expect(f.sends()).toBe(1);
+});
+
 test("native bot mentions use the current channel and allow explicit bot handoffs", async () => {
   const f = fixture(true, "main", async () => []);
   const db = connection.db;
@@ -177,15 +246,15 @@ test("the message CLI accepts JSON mentions for both human and bot Luna user IDs
   const f = fixture(true, "main", async () => []);
   const db = connection.db;
   const directory = new ChannelDirectoryStore(db);
-  const {runMessagesCli} = await import("@luna/cli/commands/messages");
+  const {runSayCli} = await import("@luna/cli/commands/say");
   const server = Bun.serve({port: 0, fetch: request => f.app.fetch(request)});
   const commands = sessionCommandsFor(db, () => undefined);
   commands.start();
   try {
-    const env = {LUNA_SERVICE_URL: server.url.origin, LUNA_ACCESS_TOKEN: "test"};
+    const env = {LUNA_SERVICE_URL: server.url.origin, LUNA_ACCESS_TOKEN: "test", LUNA_INVOCATION_ID: "invocation"};
     for (const flag of ["--mention", "--mention-bot"]) {
-      const result = await runMessagesCli(["send", flag, "user", "--text", "Check this"], env);
-      expect(result.code).toBe("invalid_message_command");
+      const result = await runSayCli([flag, "user", "--text", "Check this"], env);
+      expect(result.code).toBe("invalid_say_command");
     }
     expect(f.sends()).toBe(0);
     for (const kind of ["user", "bot"] as const) {
@@ -196,8 +265,13 @@ test("the message CLI accepts JSON mentions for both human and bot Luna user IDs
       });
       const binding = db.select().from(schema.channelUserBindings)
         .where(eq(schema.channelUserBindings.channelIdentityId, identity.id)).get()!;
-      const reply = JSON.stringify([{mention: binding.userId}, {text: " Check this"}]);
-      const result = await runMessagesCli(["send", "--json", "--text", reply], env);
+      const reply = JSON.stringify({
+        type: "luna.reply",
+        version: 1,
+        presentation: "message",
+        content: [{type: "mention", userId: binding.userId}, {type: "text", text: " Check this"}],
+      });
+      const result = await runSayCli(["--json", "--text", reply], env);
       expect(result.status).toBe("ok");
       const {commandId} = JSON.parse(result.output!);
       expect(db.select().from(schema.sessionCommands).where(eq(schema.sessionCommands.id, commandId)).get()?.payload.reply)
@@ -265,7 +339,7 @@ test("signed Runner HTTP calls use the invocation's bound Feishu application", a
     expect(db.select().from(schema.sessionCommands).all()).toHaveLength(0);
     expect((await request("/api/runner/messages", {kind: "user", userId: recipient!.id})).status).toBe(202);
     expect(db.select().from(schema.sessionCommands).get()?.payload.directAddress).toMatchObject({channelId: "test", idType: "open_id", recipientId: "ou_current"});
-    db.update(schema.users).set({status:"disabled"}).where(eq(schema.users.id,"user")).run();
+    db.update(schema.users).set({status:"blocked"}).where(eq(schema.users.id,"user")).run();
     expect((await request("/api/runner/users")).status).toBe(401);
   } finally {
     server.stop(true);
@@ -426,41 +500,44 @@ test("CLI calendar creation reaches Runner API and matches dashboard recurrence 
   setLunaHome(home);
   connection = new DataConnection(schema);
   const db = connection.db;
-  const userId = "schedule-owner";
-  const scope = fixtureScope(db, userId);
+  // The Dashboard signs in as the account; the Runner acts as its owner user in the Agent.
+  const accountId = "schedule-owner";
+  const scope = fixtureScope(db, accountId);
+  const userId = scope.ownerUserId;
   const session = new SessionStore(db).createLocalSession(userId, scope);
   const context = new RunnerContextStore(db).resolveForSession(session.id, "codex");
   const invocationId = "schedule-invocation";
   const invocations = new InvocationStore(db);
-  invocations.register({ id: invocationId, actorUserId: userId, runnerKind: "work",
+  invocations.register({ id: invocationId, actorUserId: userId, runnerKind: "main",
     runnerContextId: context.id, sessionId: session.id, taskId: null, taskRunId: null,
     originId: "schedule-turn", contextPackIds: [],
-    inputSnapshot: decodeInvocation({ version: 1, kind: "work", input: {
-      sessionId: session.id, runnerContextId: context.id, turnId: "schedule-turn",
+    inputSnapshot: decodeInvocation({ version: 1, kind: "main", input: {
+      input: { type: "session_trigger", triggerId: "schedule-turn", instruction: "Schedule test", requesterUserId: userId, context: { sessionId: session.id, candidateOpenTasks: [] }, artifactRefs: [], sourceSessionId: session.id, correlationId: "corr", hops: 0 },
+      runnerContext: context, turnId: "schedule-turn",
     } }),
   });
   const { selection } = new InvocationResources(db, home).pin(invocationId, new AgentResourceBuilder(db, home, new PluginRegistry()));
   invocations.createJob("test-runtime", {
     version: 2, jobId: "schedule-job", invocationId, environmentId: "luna",
-    runnerContextId: context.id, scopeKey: `session:${context.id}`, runnerKind: "work", sessionId: session.id,
-    scope: { ...scope, placementGeneration: 1 }, resources: selection, resourceRevision: selection.digest,
+    runnerContextId: context.id, scopeKey: `session:${context.id}`, runnerKind: "main", sessionId: session.id,
+    scope: { agentId: scope.agentId, shadowId: scope.shadowId, placementGeneration: 1 }, resources: selection, resourceRevision: selection.digest,
     input: { runnerType: "codex", prompt: "Schedule test" }, credentialsRevision: 1, timeoutMs: 60_000,
   });
   const { claims } = new AccessTokenService({ db, signingSecret: "schedule-test" }).issueToken({
-    userId, name: "Schedule fixture", source: "runner", role: "runner", runnerKind: "work",
+    userId, name: "Schedule fixture", source: "runner", role: "runner", runnerKind: "main",
     sourceSessionId: session.id, sourceRunnerJobId: context.id, ttlMs: 60_000, now: Date.now(),
     metadata: { invocationId },
   });
   const app = new Hono().use("*", async (c, next) => {
     c.set("lunaAccessTokenClaims" as never, claims as never);
-    c.set("dashboardAuthSession" as never, { authenticated: true, user: { id: userId, name: "Test", provider: "local" } } as never);
+    c.set("dashboardAuthSession" as never, { authenticated: true, account: { id: accountId, name: "Test", provider: "local" } } as never);
     c.set("lunaRequestAuthKind" as never, "dashboard-cookie" as never);
     await next();
   }).route("/api/runner", createRunnerMessageRoutes({ db, channelFor: () => undefined }))
     .route("/", createSessionCommandAdminRoutes({ db }));
   const server = Bun.serve({ port: 0, fetch: app.fetch });
   try {
-    const result = await runSchedulesCli(["create","--repeat","monthly","--month-days","1,15","--time","09:00","--start-date","2026-01-01","--timezone","Asia/Singapore","--text","shared calendar","--invoke","--request-id","cli-e2e"],{LUNA_SERVICE_URL:`http://127.0.0.1:${server.port}`,LUNA_ACCESS_TOKEN:"test"});
+    const result = await runSchedulesCli(["create","--frequency","monthly","--month-days","1,15","--time","09:00","--start-date","2026-01-01","--timezone","Asia/Singapore","--text","shared calendar","--invoke"],{LUNA_SERVICE_URL:`http://127.0.0.1:${server.port}`,LUNA_ACCESS_TOKEN:"test",LUNA_INVOCATION_ID:invocationId});
     expect(result.status).toBe("ok");
     const runner = JSON.parse(result.output!) as typeof schema.sessionSchedules.$inferSelect;
     const response = await app.request(`/schedule-editor?agentId=${scope.agentId}&shadowId=${scope.shadowId}`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({title:"dashboard parity",targetSessionId:runner.targetSessionId,action:{kind:"session.invoke",content:"shared calendar"},timezone:runner.timezone,intervalMs:null,recurrence:runner.recurrence})});
@@ -472,23 +549,20 @@ test("CLI calendar creation reaches Runner API and matches dashboard recurrence 
 });
 
 
-test("Work commands deliver during invocation, deduplicate, and expire with the invocation", async () => {
-  const f = fixture(true, "work");
-  (f.claims as { runnerKind: string }).runnerKind = "main";
-  expect((await f.send()).status).toBe(409);
-  (f.claims as { runnerKind: string }).runnerKind = "work";
-  const { runMessagesCli } = await import("@luna/cli/commands/messages");
+test("Main commands deliver during invocation, deduplicate, and expire with the invocation", async () => {
+  const f = fixture(true, "main");
+  const { runSayCli } = await import("@luna/cli/commands/say");
   const service = sessionCommandsFor(connection.db, () => undefined);
   const server = Bun.serve({ port: 0, fetch: req => f.app.fetch(req) });
   service.start();
   try {
-    const args = ["send", "--text", "Work answer before exit", "--purpose", "answer", "--request-id", "work-answer"];
-    const env = { LUNA_SERVICE_URL: `http://127.0.0.1:${server.port}`, LUNA_ACCESS_TOKEN: "test" };
-    const result = await runMessagesCli(args, env);
+    const args = ["--text", "Work answer before exit", "--purpose", "answer"];
+    const env = { LUNA_SERVICE_URL: `http://127.0.0.1:${server.port}`, LUNA_ACCESS_TOKEN: "test", LUNA_INVOCATION_ID: "invocation" };
+    const result = await runSayCli(args, env);
     expect(result, JSON.stringify(result)).toMatchObject({ status: "ok" });
     expect(JSON.parse(result.output!)).toMatchObject({ deliveryStatus: "sent", providerMessageId: "out-1" });
     expect(f.sends()).toBe(1);
-    expect((await runMessagesCli(args, env)).status).toBe("ok");
+    expect((await runSayCli(args, env)).status).toBe("ok");
     expect(f.sends()).toBe(1);
     f.controller.abort();
     expect((await f.send("late", "late")).status).toBe(409);
@@ -532,11 +606,11 @@ test("message CLI reads stdin and waits for the delivery receipt", async () => {
   const service = sessionCommandsFor(connection.db, () => undefined);
   const server = Bun.serve({port: 0, fetch: req => f.app.fetch(req)});
   service.start();
-  const modulePath = import.meta.resolve("@luna/cli/commands/messages");
-  const script = `import {runMessagesCli} from ${JSON.stringify(modulePath)}; console.log(JSON.stringify(await runMessagesCli(["send","--stdin","--purpose","answer","--request-id","stdin-answer"],process.env)));`;
+  const modulePath = import.meta.resolve("@luna/cli/commands/say");
+  const script = `import {runSayCli} from ${JSON.stringify(modulePath)}; console.log(JSON.stringify(await runSayCli(["--stdin","--purpose","answer"],process.env)));`;
   try {
     const proc = Bun.spawn([process.execPath, "-e", script], {
-      env: {...process.env, LUNA_SERVICE_URL: `http://127.0.0.1:${server.port}`, LUNA_ACCESS_TOKEN: "test"},
+      env: {...process.env, LUNA_SERVICE_URL: `http://127.0.0.1:${server.port}`, LUNA_ACCESS_TOKEN: "test", LUNA_INVOCATION_ID: "invocation"},
       stdin: new Blob(["First line\n第二行\n"]), stdout: "pipe", stderr: "pipe",
     });
     const result = JSON.parse(await new Response(proc.stdout).text());
@@ -553,7 +627,9 @@ test("task command creates and dispatches before Main exits, returns receipt and
   const f = fixture();
   const { RunnerOperationService } = await import("../../src/runners/operation-service");
   const { createRunnerOperationRoutes } = await import("../../src/server/routes/runner-operations");
-  const { runRunnerOperationsCli } = await import("@luna/cli/commands/runner-operations");
+  const { runTasksCli } = await import("@luna/cli/commands/tasks");
+  const { runSessionsCli } = await import("@luna/cli/commands/sessions");
+  const { runCommandsCli } = await import("@luna/cli/commands/commands");
   const { TaskRunStore } = await import("../../src/tasks/task-run-store");
   const { SessionStateStore } = await import("../../src/main-runner/session-state-store");
   const active = mainInvocations(connection.db).get("invocation")!;
@@ -571,9 +647,9 @@ test("task command creates and dispatches before Main exits, returns receipt and
   const service = new RunnerOperationService(connection.db, supervisor);
   f.app.route("/api/runner", createRunnerOperationRoutes(service));
   const server = Bun.serve({port: 0, fetch: req => f.app.fetch(req)});
-  const env = {LUNA_SERVICE_URL: `http://127.0.0.1:${server.port}`, LUNA_ACCESS_TOKEN: "test"};
+  const env = {LUNA_SERVICE_URL: `http://127.0.0.1:${server.port}`, LUNA_ACCESS_TOKEN: "test", LUNA_INVOCATION_ID: "invocation"};
   const body = {title: "Command task", summary: "Investigate issue", facts: ["Known fact"]};
-  const call = (value = body) => runRunnerOperationsCli("task", ["create", "--json", JSON.stringify(value), "--request-id", "create-1"], env);
+  const call = (value = body, extraFlags: string[] = []) => runTasksCli(["create", "--json", JSON.stringify(value), ...extraFlags], env);
   try {
     const first = await call();
     expect(first.status).toBe("ok");
@@ -587,43 +663,46 @@ test("task command creates and dispatches before Main exits, returns receipt and
     expect(replay).toMatchObject({status: "ok"});
     expect(JSON.parse(replay.output!)).toEqual(receipt);
     expect(dispatches).toBe(1);
-    expect((await call({...body, title: "Conflict"})).status).toBe("error");
-    const status = await runRunnerOperationsCli("task", ["status", receipt.commandId], env);
-    expect(JSON.parse(status.output!)).toEqual(receipt);
-    const attachArgs = ["update", "--json", JSON.stringify({taskId: receipt.taskIds[0], updateSummary: "Additional evidence"}), "--request-id", "attach-1"];
-    const attached = await runRunnerOperationsCli("task", attachArgs, env);
+    // Reusing an explicit idempotency key with conflicting payload returns 409.
+    const conflictKey = connection.db.select().from(schema.runnerOperations).where(eq(schema.runnerOperations.id, receipt.commandId)).get()!.requestId;
+    expect((await f.app.request("/api/runner/tasks/create", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "Idempotency-Key": conflictKey},
+      body: JSON.stringify({...body, title: "Conflict"}),
+    })).status).toBe(409);
+    const status = await runCommandsCli(["status", receipt.commandId], env);
+    expect(JSON.parse(status.output!)).toMatchObject({commandId: receipt.commandId, status: "applied", taskIds: receipt.taskIds});
+    const attachArgs = ["update", "--json", JSON.stringify({taskId: receipt.taskIds[0], updateSummary: "Additional evidence"})];
+    const attached = await runTasksCli(attachArgs, env);
     expect(attached).toMatchObject({status: "ok"});
     expect(JSON.parse(attached.output!).taskIds).toEqual(receipt.taskIds);
-    expect((await runRunnerOperationsCli("task", attachArgs, env)).status).toBe("ok");
+    expect((await runTasksCli(attachArgs, env)).status).toBe("ok");
     expect(new TaskRunStore(connection.db).listRunsForTask(receipt.taskIds[0])).toHaveLength(2);
     const taskBeforeRestart = connection.db.select().from(schema.tasks).all()[0]!;
-    const restart = await runRunnerOperationsCli("task", ["restart", "--json", JSON.stringify({taskId: receipt.taskIds[0]}), "--request-id", "retry-1"], env);
+    const restart = await runTasksCli(["restart", "--json", JSON.stringify({taskId: receipt.taskIds[0]})], env);
     expect(restart.status).toBe("ok");
     const taskAfterRestart = connection.db.select().from(schema.tasks).all()[0]!;
     expect(taskAfterRestart.summary).toBe(taskBeforeRestart.summary);
     expect(taskAfterRestart.context_json).toEqual(taskBeforeRestart.context_json);
     expect(new TaskRunStore(connection.db).listRunsForTask(receipt.taskIds[0])).toHaveLength(3);
-    expect((await runRunnerOperationsCli("task", ["restart", "--json", JSON.stringify({taskId: receipt.taskIds[0], updatedTaskSummary: "not allowed"}), "--request-id", "bad-retry"], env)).status).toBe("error");
+    expect((await runTasksCli(["restart", "--json", JSON.stringify({taskId: receipt.taskIds[0], updatedTaskSummary: "not allowed"})], env)).status).toBe("error");
     expect((await f.app.request("/api/runner/tasks/attach", {method: "POST"})).status).toBe(404);
-    const clarification = await runRunnerOperationsCli("session", ["clarify", "--request-id", "clarify-1", "--json", JSON.stringify({pendingIntent: "question", missingFields: ["time"], collectedFacts: ["fact"], question: "When?", reason: "Missing time"})], env);
+    const clarification = await runSessionsCli(["clarify", "--json", JSON.stringify({pendingIntent: "question", missingFields: ["time"], collectedFacts: ["fact"], question: "When?", reason: "Missing time"})], env);
     expect(clarification.status).toBe("ok");
     expect(new SessionStateStore(connection.db).getClarification(f.session.id)?.missingFields).toEqual(["time"]);
     expect((await f.app.request("/api/runner/actions", {method: "POST"})).status).toBe(404);
-    const obsolete = await runRunnerOperationsCli("task", ["create", "--request-id", "obsolete", "--json", JSON.stringify({...body, action: "create_task_and_dispatch"})], env);
+    const obsolete = await runTasksCli(["create", "--json", JSON.stringify({...body, action: "create_task_and_dispatch"})], env);
     expect(obsolete.status).toBe("error");
-    const second = await runRunnerOperationsCli("task", ["create", "--request-id", "create-2", "--json", JSON.stringify(body)], env);
+    const second = await call(body, ["--repeat"]);
     expect(second.status).toBe("ok");
     expect(JSON.parse(second.output!).taskIds[0]).not.toBe(receipt.taskIds[0]);
     expect(connection.db.select().from(schema.tasks).all()).toHaveLength(2);
     // Simulate a crash after dispatch but before recording the operation receipt.
-    const { eq } = await import("drizzle-orm");
     connection.db.update(schema.runnerOperations).set({status: "prepared"}).where(eq(schema.runnerOperations.id, receipt.commandId)).run();
     expect(await new RunnerOperationService(connection.db, supervisor).recoverPending()).toBe(1);
     expect(new TaskRunStore(connection.db).listRunsForTask(receipt.taskIds[0])).toHaveLength(3);
 
     (f.claims as {runnerKind: string}).runnerKind = "task";
-    expect((await call()).status).toBe("error");
-    (f.claims as {runnerKind: string}).runnerKind = "work";
     expect((await call()).status).toBe("error");
     (f.claims as {runnerKind: string}).runnerKind = "main";
     f.controller.abort();
@@ -726,15 +805,25 @@ test("task command source selection preserves the selected message rather than t
 
 test("group CLI supplements creation context without changing handoff", async () => {
   const f = fixture();
+  const db = connection.db;
+  const directory = new ChannelDirectoryStore(db);
+  const memberIdentity = directory.upsertIdentity({
+    channel: f.inbound.channel,
+    identity: { kind: "user", externalId: "ou_member", providerIds: { open_id: "ou_member" } },
+  });
+  const memberUserId = db.select().from(schema.channelUserBindings)
+    .where(eq(schema.channelUserBindings.channelIdentityId, memberIdentity.id)).get()!.userId;
   const {runGroupsCli} = await import("@luna/cli/commands/groups");
   const row = connection.db.select().from(schema.messages).where(eq(schema.messages.ownerSessionId, f.session.id)).get()!;
+  const commands = sessionCommandsFor(db, () => undefined);
+  commands.start();
   const server = Bun.serve({port: 0, fetch: req => f.app.fetch(req)});
-  const env = {LUNA_SERVICE_URL: `http://127.0.0.1:${server.port}`, LUNA_ACCESS_TOKEN: "test"};
+  const env = {LUNA_SERVICE_URL: `http://127.0.0.1:${server.port}`, LUNA_ACCESS_TOKEN: "test", LUNA_INVOCATION_ID: "invocation"};
   try {
-    const args = ["create", "--channel-id", "test", "--name", "Context group", "--member", "ou_member", "--request-id", "context-cli", "--context-message", row.id, "--context-message", row.id];
+    const args = ["create", "--name", "Context group", "--member", `user:${memberUserId}`, "--context-message", row.id, "--context-message", row.id];
     const result = await runGroupsCli(args, env);
     expect(result.status).toBe("ok");
-    const command = sessionCommandsFor(connection.db, () => undefined).get(JSON.parse(result.output!).commandId)!;
+    const command = commands.get(JSON.parse(result.output!).commandId)!;
     expect(command.payload.contextMessageIds).toEqual([row.id]);
     expect(command.payload.launchMessageIds).toEqual([row.id]);
     expect(command.payload.launchAnchorMessageId).toBe(row.id);
@@ -743,30 +832,32 @@ test("group CLI supplements creation context without changing handoff", async ()
       name: "JSON group", memberIds: ["ou_two", "ou_member"], contextMessageIds: [row.id],
     })], env);
     expect(json.status).toBe("ok");
-    const jsonCommand = sessionCommandsFor(connection.db, () => undefined).get(JSON.parse(json.output!).commandId)!;
+    const jsonCommand = commands.get(JSON.parse(json.output!).commandId)!;
     expect(jsonCommand.payload).toMatchObject({
       group: { channelId: "test", idType: "open_id", memberIds: ["ou_member", "ou_two"] },
       contextMessageIds: [row.id], launchAnchorMessageId: row.id,
     });
     expect((await runGroupsCli([...args, "--context-message"], env)).status).toBe("error");
     expect(f.sends()).toBe(0);
-  } finally {server.stop(true);}
+  } finally {await commands.stop(); server.stop(true);}
 });
 
 test("invite JSON defaults to the current Feishu group and rejects another channel", async () => {
   const f = fixture(true, "main", async () => []);
+  const commands = sessionCommandsFor(connection.db, () => undefined);
+  commands.start();
   const server = Bun.serve({ port: 0, fetch: req => f.app.fetch(req) });
   try {
     const { runGroupsCli } = await import("@luna/cli/commands/groups");
-    const env = { LUNA_SERVICE_URL: `http://127.0.0.1:${server.port}`, LUNA_ACCESS_TOKEN: "test" };
+    const env = { LUNA_SERVICE_URL: `http://127.0.0.1:${server.port}`, LUNA_ACCESS_TOKEN: "test", LUNA_INVOCATION_ID: "invocation" };
     const invite = { memberIds: ["ou_one", "ou_two"] };
     const result = await runGroupsCli(["invite", "--json", JSON.stringify(invite)], env);
     expect(result.status).toBe("ok");
-    const command = sessionCommandsFor(connection.db, () => undefined).get(JSON.parse(result.output!).commandId)!;
+    const command = commands.get(JSON.parse(result.output!).commandId)!;
     expect(command.payload.invitation).toEqual({ ...invite, channelId: "test", chatId: "chat", idType: "open_id" });
     const wrongChannel = await runGroupsCli(["invite", "--json", JSON.stringify({ ...invite, channelId: "private" })], env);
     expect(wrongChannel.status).toBe("error");
     expect(wrongChannel.code).toBe("http_403");
     expect(JSON.parse(wrongChannel.output!)).toMatchObject({ error: "channel_forbidden" });
-  } finally { server.stop(true); }
+  } finally { await commands.stop(); server.stop(true); }
 });

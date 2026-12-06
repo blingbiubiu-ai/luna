@@ -1,4 +1,4 @@
-import {fixtureObserveFeishuSender, fixtureFeishuSender, fixtureNamedSession, fixturePlatformAdmin, fixtureRunnerContext, fixtureSessionOwnership, fixtureTaskOwnership} from "../helpers/platform-fixtures";
+import {fixtureObserveFeishuSender, fixtureFeishuSender, fixtureNamedSession, fixtureOwnerUserId, fixturePlatformAdmin, fixtureScope, fixtureRunnerContext, fixtureSessionOwnership, fixtureTaskOwnership} from "../helpers/platform-fixtures";
 import { writeRuntimeFixture } from "../fixtures/runtime-config";
 import { writePrivateJson } from "@luna/execution-store";
 import {
@@ -14,7 +14,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Database as SQLiteDatabase } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 
 import { TaskRunStore } from "../../src/tasks/task-run-store";
@@ -56,23 +56,25 @@ import {
   stopAgentRuntime,
 } from "../../src";
 import { AccessTokenService } from "../../src/server/auth/access-token-service";
-import { normalizedInboundFromDirectCallForTest } from "../../src/work/direct-call-inbound-adapter";
+import { AccountStore } from "../../src/identity/account-store";
+import { normalizedInboundFromDirectCallForTest } from "./support/direct-call-inbound-adapter";
 import { createDeterministicMainRunner } from "./test-main-runner";
+
+// The kernel singleton opens the current Luna home on first import; keep it off the developer's real ~/.luna.
+const suiteLunaHome = mkdtempSync(join(tmpdir(), "luna-runtime-suite-"));
+mkdirSync(join(suiteLunaHome, "data"), { recursive: true });
+setLunaHome(suiteLunaHome);
+afterAll(() => rmSync(suiteLunaHome, { recursive: true, force: true }));
 
 const SessionConfigForTests = {
   coalesce_idle_ms: 1,
   coalesce_max_wait_ms: 25,
   max_batch_size: 8,
-  max_task_actions_per_batch: 3,
-  processing_notice_after_ms: 1500,
   stale_claim_ms: 120000,
-  turn_warn_after_ms: 120000,
-  max_queue_depth: 50,
   activation_context_window_ms: 300000,
   activation_context_max_messages: 12,
   activation_context_max_chars: 6000,
   activation_context_recent_unprocessed_messages: 10,
-  activation_context_max_cc_reporters: 1,
   group_bot_aliases: [],
   group_activation_followup_window_ms: 300000,
   group_activation_followup_senders: "requester_and_reporters",
@@ -144,7 +146,6 @@ describe("agent runtime package shell", () => {
         "service:",
         "  host: 0.0.0.0",
         "  port: 9101",
-        "  publicUrl: http://config-service.test",
         "paths:",
         "  runtimeDir: /tmp/luna-runtime-config",
       ].join("\n"),
@@ -309,9 +310,6 @@ describe("agent runtime package shell", () => {
         "agents:",
         "  default:",
         "    type: mock",
-        "messaging:",
-        "  default_channel_id: fake",
-        "  channels: []",
       ].join("\n"),
       "utf-8",
     );
@@ -355,7 +353,7 @@ describe("agent runtime package shell", () => {
       const login = await auth.login("luna-local-dev");
       expect(login?.session).toEqual({
         authenticated: true,
-        user: {
+        account: {
           id: "local-dashboard-user",
           name: "Local dashboard user",
           provider: "local-token",
@@ -398,7 +396,7 @@ describe("agent runtime package shell", () => {
 
     expect(login?.session).toEqual({
       authenticated: true,
-      user: {
+      account: {
         id: "user-actual-dashboard",
         name: "Actual Dashboard User",
         provider: "company-sso",
@@ -440,20 +438,14 @@ describe("agent runtime package shell", () => {
     expect(source).toContain("coalesce_idle_ms");
     expect(source).toContain("coalesce_max_wait_ms");
     expect(source).toContain("max_batch_size");
-    expect(source).toContain("max_task_actions_per_batch");
-    expect(source).toContain("processing_notice_after_ms");
     expect(source).toContain("stale_claim_ms");
-    expect(source).toContain("turn_warn_after_ms");
-    expect(source).toContain("max_queue_depth");
   });
 
-  test("app config reads session queue settings from the session block", () => {
+  test("app config parses bootstrap settings and SessionConfig parses queue defaults", () => {
     const parsed = AppConfig.parse({
-      timezone: "Asia/Shanghai",
       service: {
         host: "0.0.0.0",
         port: 8090,
-        publicUrl: "http://127.0.0.1:8090",
       },
       paths: {
         repoRoot: "/tmp/luna-knowledge",
@@ -464,116 +456,45 @@ describe("agent runtime package shell", () => {
         level: "debug",
         pretty: true,
       },
-      plugins: {
-        config: {
-          samplePlugin: {
-            projectId: "304286",
-            appId: "6589",
-          },
-        },
-      },
-      session: {
-        coalesce_idle_ms: 1200,
-        coalesce_max_wait_ms: 10000,
-        max_batch_size: 8,
-        max_task_actions_per_batch: 3,
-      },
-      messaging: {
-        default_channel_id: "feishu-default",
-        max_visible_steps: 32,
-        channels: [],
-      },
+    });
+    const sessionParsed = SessionConfig.parse({
+      coalesce_idle_ms: 1200,
+      coalesce_max_wait_ms: 10000,
+      max_batch_size: 8,
     });
 
-    expect(parsed.session.coalesce_max_wait_ms).toBe(10000);
-    expect(parsed.session.max_task_actions_per_batch).toBe(3);
+    expect(sessionParsed.coalesce_max_wait_ms).toBe(10000);
+    expect(sessionParsed.max_batch_size).toBe(8);
     expect(parsed.service.host).toBe("0.0.0.0");
     expect(parsed.paths.runtimeDir).toBe("/tmp/luna");
     expect(parsed.logging.pretty).toBe(true);
-    expect(parsed.plugins.config).toMatchObject({
-      samplePlugin: {
-        projectId: "304286",
-      },
-    });
   });
 
-  test("app config reads Runtime configuration override and Job timeout from the sandbox block", () => {
+  test("app config reads Runtime configuration override from the sandbox block", () => {
     const parsed = AppConfig.parse({
-      timezone: "Asia/Shanghai",
-      messaging: {
-        default_channel_id: "feishu-default",
-        channels: [],
-      },
       sandbox: {
         runtimeConfigFile: "/private/runtime.json",
-        containerTimeoutMs: 34_000,
       },
     });
 
     expect(parsed.sandbox).toEqual({
       runtimeConfigFile: "/private/runtime.json",
-      containerTimeoutMs: 34_000,
     });
   });
 
-  test("app config defaults and overrides transient runner retries", () => {
-    const defaults = AppConfig.parse({
-      messaging: { default_channel_id: "", channels: [] },
-    });
-    expect(defaults.runner.maxTransientRetries).toBe(5);
-
-    const configured = AppConfig.parse({
-      messaging: { default_channel_id: "", channels: [] },
-      runner: { maxTransientRetries: 4 },
-    });
-    expect(configured.runner.maxTransientRetries).toBe(4);
+  test("app config rejects removed git and stale conversation keys instead of ignoring them", () => {
     expect(
       AppConfig.safeParse({
-        messaging: { default_channel_id: "", channels: [] },
-        runner: { maxTransientRetries: -1 },
-      }).success,
-    ).toBe(false);
-  });
-
-  test("app config accepts only complete single-line managed Git identities", () => {
-    const configured = AppConfig.parse({
-      messaging: { default_channel_id: "", channels: [] },
-      git: {
-        authorName: "Example Contributor",
-        authorEmail: "contributor@example.com",
-      },
-    });
-    expect(configured.git).toEqual({
-      authorName: "Example Contributor",
-      authorEmail: "contributor@example.com",
-    });
-    expect(
-      AppConfig.safeParse({
-        messaging: { default_channel_id: "", channels: [] },
-        git: { authorName: "Example Contributor" },
-      }).success,
-    ).toBe(false);
-    expect(
-      AppConfig.safeParse({
-        messaging: { default_channel_id: "", channels: [] },
         git: {
-          authorName: "Example Contributor\n[credential]",
+          authorName: "Example Contributor",
           authorEmail: "contributor@example.com",
         },
       }).success,
     ).toBe(false);
-  });
 
-  test("app config rejects stale conversation queue keys instead of ignoring them", () => {
     const parsed = AppConfig.safeParse({
-      timezone: "Asia/Shanghai",
       conversation: {
         coalesce_max_wait_ms: 10000,
-      },
-      messaging: {
-        default_channel_id: "feishu-default",
-        max_visible_steps: 32,
-        channels: [],
       },
     });
 
@@ -595,7 +516,6 @@ describe("agent runtime package shell", () => {
       activation_context_max_messages: 12,
       activation_context_max_chars: 6000,
       activation_context_recent_unprocessed_messages: 10,
-      activation_context_max_cc_reporters: 1,
       group_bot_aliases: [],
     });
     expect(defaults.group_activation_followup_window_ms).toBe(300000);
@@ -946,6 +866,11 @@ describe("agent runtime package shell", () => {
         "/agent/knowledge",
         "/agent/plugins",
         "/agent/groups",
+        "/account/models",
+        "/account/plugins",
+        "/account/workers",
+        "/platform",
+        "/platform/accounts",
       ]) {
         const shellResponse = await server.app.fetch(
           new Request(`http://luna.test${route}`, {
@@ -1204,7 +1129,9 @@ describe("agent runtime package shell", () => {
       expect(loginHtml).toContain("简体中文");
       expect(loginHtml).toContain('data-testid="service-login-page"');
       expect(loginHtml).toContain('type="password"');
-      expect(loginHtml).toContain('href="/api/auth/sso/start?next=%2F"');
+      expect(loginHtml).not.toContain("/api/auth/sso/start");
+      expect(loginHtml).toContain('href="/api/auth/feishu/start?next=%2F"');
+      expect(loginHtml).toContain('data-configured="false"');
     } finally {
       process.chdir(previousCwd);
       if (previousToken === undefined) {
@@ -1257,7 +1184,7 @@ describe("agent runtime package shell", () => {
       expect(login.status).toBe(200);
       expect(await login.json()).toEqual({
         authenticated: true,
-        user: {
+        account: {
           id: "local-dashboard-user",
           name: "Local dashboard user",
           provider: "local-token",
@@ -1275,7 +1202,7 @@ describe("agent runtime package shell", () => {
       expect(session.status).toBe(200);
       expect(await session.json()).toEqual({
         authenticated: true,
-        user: {
+        account: {
           id: "local-dashboard-user",
           name: "Local dashboard user",
           provider: "local-token",
@@ -1375,25 +1302,14 @@ describe("agent runtime package shell", () => {
       expect(pending.status).toBe(200);
       expect(await pending.json()).toEqual({ status: "authorization_pending" });
 
-      runtime.database.db
-        .insert(userRowsTable)
-        .values({
-          id: "local-dashboard-user",
-          kind: "human",
-          displayName: "Local dashboard user",
-          avatarUrl: null,
-          status: "active",
-          mergedIntoUserId: null,
-          profileSource: "dashboard",
-          createdAt: "1000",
-          updatedAt: "1000",
-        })
-        .run();
+      // The chat sender is the account's own user in its Agent, so the proof signs that account in.
+      fixtureScope(runtime.database.db, "local-dashboard-user");
+      new AccountStore(runtime.database.db).ensure({ id: "local-dashboard-user", name: "Local dashboard user" });
       const channelProof = new AccessTokenService({
         db: runtime.database.db,
         signingSecret: "access-secret",
       }).issueChannelAuthToken({
-        userId: "local-dashboard-user",
+        userId: fixtureOwnerUserId("local-dashboard-user"),
         channelType: "feishu",
         channelId: "feishu-main",
         channelIdentityId: "local-dashboard-channel-identity",
@@ -1425,11 +1341,11 @@ describe("agent runtime package shell", () => {
       const approvedFromChannelBody = await approvedFromChannel.json() as {
         status: string;
         accessToken: string;
-        user: { id: string; displayName: string };
+        account: { id: string; displayName: string };
       };
       expect(approvedFromChannelBody.status).toBe("approved");
       expect(approvedFromChannelBody.accessToken).toBeString();
-      expect(approvedFromChannelBody.user).toEqual({
+      expect(approvedFromChannelBody.account).toEqual({
         id: "local-dashboard-user",
         displayName: "Local dashboard user",
       });
@@ -1479,11 +1395,11 @@ describe("agent runtime package shell", () => {
       const approvedBody = await approved.json() as {
         status: string;
         accessToken: string;
-        user: { id: string; displayName: string };
+        account: { id: string; displayName: string };
       };
       expect(approvedBody.status).toBe("approved");
       expect(approvedBody.accessToken).toBeString();
-      expect(approvedBody.user).toEqual({
+      expect(approvedBody.account).toEqual({
         id: "local-dashboard-user",
         displayName: "Local dashboard user",
       });
@@ -1498,7 +1414,7 @@ describe("agent runtime package shell", () => {
         status: "ok",
         authenticated: true,
         authKind: "luna-access-token",
-        user: {
+        account: {
           id: "local-dashboard-user",
           displayName: "Local dashboard user",
         },
@@ -1518,10 +1434,12 @@ describe("agent runtime package shell", () => {
         status: "ok",
         authenticated: true,
         authKind: "dashboard-cookie",
-        user: {
+        account: {
           id: "local-dashboard-user",
           displayName: "Local dashboard user",
         },
+        isPlatformAdmin: true,
+        isSuperAdmin: true,
       });
 
       const bearerConfirm = await server.app.fetch(
@@ -1563,7 +1481,7 @@ describe("agent runtime package shell", () => {
         code: "access_token_required",
       });
 
-      fixturePlatformAdmin(runtime.database.db, "local-dashboard-user");
+      // Personal tokens are self-service: no platform administrator grant is needed.
       const createMcp = await server.app.fetch(
         new Request("http://luna.test/api/auth/tokens", {
           method: "POST",
@@ -1724,12 +1642,7 @@ describe("agent runtime package shell", () => {
       });
       writeFileSync(
         join(testHome, "config.yaml"),
-        [
-          "messaging:",
-          "  default_channel_id: fake",
-          "  channels: []",
-          "",
-        ].join("\n"),
+        "{}\n",
         "utf-8",
       );
       mkdirSync(join(testHome, "data"), { recursive: true });
@@ -1740,7 +1653,9 @@ describe("agent runtime package shell", () => {
       Bun.env.LUNA_DASHBOARD_TOKEN = "local-secret";
 
       const { HonoServer } = await import("../../src/server/server");
-      const server = new HonoServer();
+      // The server's own policy database: runtime status checks administrator grants in it.
+      const statusDb = new DataConnection(lunaSchema);
+      const server = new HonoServer({ db: statusDb.db });
 
       const unauthenticated = await server.app.fetch(
         new Request("http://luna.test/api/runtime/status"),
@@ -1777,11 +1692,18 @@ describe("agent runtime package shell", () => {
         };
 
         const cookie = await _dashboardCookie(server, "local-secret");
-        const response = await server.app.fetch(
+        const status = () => server.app.fetch(
           new Request("http://luna.test/api/runtime/status", {
             headers: { cookie },
           }),
         );
+        // Channels belong to Agents: without an Agent scope only a platform administrator sees them.
+        const ordinary = await status();
+        expect(ordinary.status).toBe(200);
+        expect(await ordinary.json()).toMatchObject({ status: "ok", channels: [] });
+        const session = await (await server.app.fetch(new Request("http://luna.test/api/auth/session", { headers: { cookie } }))).json() as { account: { id: string } };
+        fixturePlatformAdmin(statusDb.db, session.account.id);
+        const response = await status();
 
         expect(response.status).toBe(200);
         const responseBody = await response.json() as { agent: unknown };
@@ -1910,16 +1832,7 @@ describe("agent runtime package shell", () => {
       mkdirSync(testHome, { recursive: true });
       writeFileSync(
         join(testHome, "config.yaml"),
-        `timezone: "Asia/Shanghai"
-messaging:
-  default_channel_id: ""
-  max_visible_steps: 32
-  channels: []
-
-session:
-  coalesce_idle_ms: 1
-  coalesce_max_wait_ms: 25
-`,
+        "{}\n",
         "utf-8",
       );
       const port = await _resolveAvailablePort();
@@ -2003,7 +1916,8 @@ session:
         db: kernel.database.db,
         signingSecret: "runtime-secret",
       }).issueToken({
-        userId: serviceUser?.id ?? "",
+        // A personal token of the owner account, even a platform administrator, cannot read the user directory.
+        accountId: "local-dashboard-user",
         name: "Runtime identity verification",
         source: "cli",
         role: "user",
@@ -2485,7 +2399,7 @@ describe("agent runtime lifecycle boundaries", () => {
           channel: { type: "feishu", id: "feishu-main" },
           surface: { externalId: "oc_group_inject", kind: "group" },
           sender: fixtureFeishuSender("feishu-main", "ou_user_inject"),
-          text: "#work 注入测试",
+          text: "注入测试",
           mentions: [],
           addressing: { addressedToBot: true, reason: "mention" },
           rawPayload: {},
@@ -2496,7 +2410,7 @@ describe("agent runtime lifecycle boundaries", () => {
         env.database.db
           .select()
           .from(sessionRowsTable)
-          .where(eq(sessionRowsTable.kind, "work"))
+          .where(eq(sessionRowsTable.kind, "main"))
           .all(),
       ).toHaveLength(1);
       expect(registeredChannel.outbound).toHaveLength(0);
@@ -3920,8 +3834,8 @@ describe("agent runtime lifecycle boundaries", () => {
       {
         path: { message_id: "om_message_1" },
         data: {
-          msg_type: "text",
-          content: JSON.stringify({ text: "hello" }),
+          msg_type: "post",
+          content: JSON.stringify({ zh_cn: { content: [[{ tag: "md", text: "hello" }]] } }),
         },
       },
     ]);
@@ -4211,7 +4125,7 @@ describe("agent runtime lifecycle boundaries", () => {
     ).toBe(true);
   });
 
-  test("Feishu message channel sends ordinary thread replies as text", async () => {
+  test("Feishu message channel sends ordinary thread replies as Markdown posts", async () => {
     const channel = new FeishuMessageChannel(
       "test-feishu",
       {
@@ -4253,10 +4167,10 @@ describe("agent runtime lifecycle boundaries", () => {
       {
         path: { message_id: "om_message_1" },
         data: {
-          msg_type: "text",
-          content: JSON.stringify({
+          msg_type: "post",
+          content: JSON.stringify({ zh_cn: { content: [[{ tag: "md",
             text: "请补充反馈时间点、did/uid 和失败表现。",
-          }),
+          }]] } }),
           reply_in_thread: true,
         },
       },
@@ -4341,7 +4255,7 @@ describe("agent runtime lifecycle boundaries", () => {
         content: [
           [
             {
-              tag: "text",
+              tag: "md",
               text: "原图：",
             },
           ],
@@ -4539,7 +4453,7 @@ describe("agent runtime lifecycle boundaries", () => {
         content: [
           [
             {
-              tag: "text",
+              tag: "md",
               text: "老大，收到这张图：",
             },
           ],
@@ -4637,7 +4551,7 @@ describe("agent runtime lifecycle boundaries", () => {
     expect(JSON.parse(reply.data.content)).toEqual({
       zh_cn: {
         content: [
-          [{ tag: "text", text: "收到：" }],
+          [{ tag: "md", text: "收到：" }],
           [{ tag: "img", image_key: "uploaded-artifact-image-key" }],
         ],
       },
@@ -4843,13 +4757,7 @@ describe("agent runtime lifecycle boundaries", () => {
     const previousHome = homedir() ? join(homedir(), ".luna") : testHome;
     writeFileSync(
       join(testHome, "config.yaml"),
-      [
-        "messaging:",
-        "  default_channel_id: test-feishu",
-        "  max_visible_steps: 32",
-        "  channels: []",
-        "",
-      ].join("\n"),
+      "{}\n",
     );
     setLunaHome(testHome);
     reloadConfig();
@@ -5180,11 +5088,7 @@ describe("agent runtime lifecycle boundaries", () => {
     const previousBunLunaHome = Bun.env.LUNA_HOME;
     writeFileSync(
       join(testHome, "config.yaml"),
-      `timezone: "Asia/Shanghai"
-messaging:
-  default_channel_id: ""
-  channels: []
-`,
+      "{}\n",
       "utf-8",
     );
     mkdirSync(join(testHome, "data"), { recursive: true });
@@ -5392,7 +5296,6 @@ messaging:
         "new-fingerprint",
       );
 
-      expect(result.instructionFingerprintChanged).toBe(true);
       expect(result.runnerSessionInvalidated).toBe(true);
       expect(result.runnerContext.runner_session_id).toBeNull();
       expect(result.runnerContext.instruction_fingerprint).toBe("new-fingerprint");
@@ -5476,12 +5379,7 @@ messaging:
     mkdirSync(join(testHome, "data"), { recursive: true });
     writeFileSync(
       join(testHome, "config.yaml"),
-      `timezone: "Asia/Shanghai"
-messaging:
-  default_channel_id: ""
-  max_visible_steps: 32
-  channels: []
-`,
+      "{}\n",
       "utf-8",
     );
     process.env.LUNA_HOME = testHome;
@@ -5581,12 +5479,7 @@ messaging:
     mkdirSync(join(testHome, "data"), { recursive: true });
     writeFileSync(
       join(testHome, "config.yaml"),
-      `timezone: "Asia/Shanghai"
-messaging:
-  default_channel_id: ""
-  max_visible_steps: 32
-  channels: []
-`,
+      "{}\n",
       "utf-8",
     );
     process.env.LUNA_HOME = testHome;
@@ -5752,12 +5645,7 @@ messaging:
     mkdirSync(join(testHome, "data"), { recursive: true });
     writeFileSync(
       join(testHome, "config.yaml"),
-      `timezone: "Asia/Shanghai"
-messaging:
-  default_channel_id: ""
-  max_visible_steps: 32
-  channels: []
-`,
+      "{}\n",
       "utf-8",
     );
     process.env.LUNA_HOME = testHome;
@@ -6193,7 +6081,7 @@ messaging:
     );
 
     expect(source).toContain("ChannelAdapterRegistry");
-    expect(source).toContain("channelStore.runtimeConfigs()");
+    expect(source).toContain("new ChannelConfigStore(this._database.db).runtimeChannels()");
     expect(source).toContain("this._channelAdapterRegistry.create");
     expect(source).toContain("this._lunaMessageIngress.registerChannel");
     expect(source).toContain("registerFeishuChannelAdapterFactory");

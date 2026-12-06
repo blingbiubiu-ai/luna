@@ -13,9 +13,9 @@ import { SessionQueue } from "@/sessions/session-queue";
 import type { DrizzleDB } from "@/data";
 
 import { MainRunner } from "@/main-runner/main-runner";
-import { config, type SessionConfig } from "@/shared";
-import { SessionTurnProcessor, SessionInboundRouter } from "@/work/session-inbound-router";
-import { WorkRunner } from "@/work/work-runner";
+import { DEFAULT_SESSION_CONFIG, type SessionConfig } from "@/shared";
+import { SessionTurnProcessor, SessionInboundRouter } from "@/sessions/inbound/session-inbound-router";
+import { CorrelatedRequestService } from "@/messaging/correlated-request-service";
 import { InboundCommandRouter } from "./inbound-command-router";
 
 /**
@@ -69,7 +69,7 @@ export class LunaMessageIngress {
     this._sessionQueue = options.sessionQueue ??
       new SessionQueue({
         db: options.db,
-        config: options.sessionConfig ?? config.session,
+        config: options.sessionConfig ?? DEFAULT_SESSION_CONFIG,
         executeTurn: (input, signal) =>
           new SessionTurnProcessor({
             db: options.db,
@@ -77,11 +77,6 @@ export class LunaMessageIngress {
             channelForMessage: (message) => this._replies.channel(message.channel.id),
             ...(options.mainRunner !== undefined ? { mainRunner: options.mainRunner } : {}),
             taskRunSupervisor: this._taskRunSupervisor,
-            workRunner: new WorkRunner({
-              db: options.db,
-              runnerType: options.runnerType,
-              channelForMessage: (channelId: string) => this._replies.channel(channelId),
-            }),
           }).execute(input, signal),
       });
   }
@@ -116,7 +111,16 @@ export class LunaMessageIngress {
       }
       guard.assertCurrent(message.channel);
       await router.route(message);
-    }); } catch (error) { guard.retire(); throw error; }
+    });
+    if (channel.subscribeCardActions) {
+      await channel.subscribeCardActions(async action => {
+        guard.assertCurrent(action.channel);
+        return new CorrelatedRequestService(
+          this._db,
+          id => this._channels.get(id),
+        ).handleCardAction(action);
+      });
+    } } catch (error) { guard.retire(); throw error; }
     this._channels.set(channel.id, channel);
   }
 

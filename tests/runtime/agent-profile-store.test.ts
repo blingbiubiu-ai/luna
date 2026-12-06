@@ -27,7 +27,7 @@ function openStore() {
   mkdirSync(join(home, "data"), { recursive: true });
   writeFileSync(
     join(home, "config.yaml"),
-    "messaging:\n  default_channel_id: ''\n  channels: []\n",
+    "{}\n",
   );
   setLunaHome(home);
   reloadConfig();
@@ -35,7 +35,8 @@ function openStore() {
   const cipher = AgentSecretCipher.fromEnvironment({
     LUNA_AGENT_CONFIG_MASTER_KEY: masterKey(),
   });
-  return { connection, cipher, store: new AgentProfileStore(connection.db, cipher, fixtureScope(connection.db).agentId) };
+  const scope = fixtureScope(connection.db);
+  return { connection, cipher, agentId: scope.agentId, store: new AgentProfileStore(connection.db, cipher, "fixture-owner") };
 }
 
 afterEach(() => {
@@ -85,8 +86,8 @@ describe("AgentProfileStore", () => {
   });
 
   test("starts in setup-required state and returns masked secrets", () => {
-    const { connection, store } = openStore();
-    expect(store.status()).toEqual({ status: "setup_required", active: null });
+    const { connection, store, agentId } = openStore();
+    expect(store.status(agentId)).toEqual({ status: "setup_required", active: null });
 
     const created = store.createProfile({
       name: "Primary Codex",
@@ -94,7 +95,7 @@ describe("AgentProfileStore", () => {
       model: "gpt-5",
       env: { OPENAI_BASE_URL: "https://api.example.test/v1" },
       secrets: { OPENAI_API_KEY: { set: "top-secret" } },
-      actorId: "admin",
+      actorId: "fixture-owner",
     });
 
     expect(created.latestRevision.secrets).toEqual({
@@ -113,7 +114,7 @@ describe("AgentProfileStore", () => {
       model: "claude-sonnet-4-6",
       env: {},
       secrets: { ANTHROPIC_API_KEY: { set: "retained-secret" } },
-      actorId: "admin",
+      actorId: "fixture-owner",
     });
     const before = connection.db.select().from(agentProfileSecrets).get()!;
 
@@ -121,7 +122,7 @@ describe("AgentProfileStore", () => {
       model: "claude-opus-4-1",
       env: {},
       secrets: {},
-      actorId: "admin",
+      actorId: "fixture-owner",
     });
     const rows = connection.db.select().from(agentProfileSecrets).all();
 
@@ -141,7 +142,7 @@ describe("AgentProfileStore", () => {
       model: "gpt-5",
       env: {},
       secrets: {},
-      actorId: "admin",
+      actorId: "fixture-owner",
     });
     connection.db.insert(activeAgentConfig).values({
       agent_id: fixtureScope(connection.db).agentId,
@@ -149,11 +150,11 @@ describe("AgentProfileStore", () => {
       profile_id: created.id,
       revision_id: created.latestRevision.id,
       activation_sequence: 1,
-      activated_by: "admin",
+      activated_by_account_id: "fixture-owner",
       activated_at: Date.now(),
     }).run();
 
-    expect(() => store.deleteProfile(created.id, "admin")).toThrow(/active/i);
+    expect(() => store.deleteProfile(created.id, "fixture-owner")).toThrow(/active/i);
     expect(store.getProfile(created.id)?.deletedAt).toBeNull();
     expect(
       connection.db.select().from(activeAgentConfig)

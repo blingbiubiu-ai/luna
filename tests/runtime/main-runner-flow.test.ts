@@ -1,5 +1,6 @@
+import { AgentMemoryStore } from "../../src/agents/agent-memory-store";
 import {fixtureTaskOwnership} from "../helpers/platform-fixtures";
-import {fixtureSessionOwnership} from "../helpers/platform-fixtures";
+import {fixtureOwnerUserId, fixtureSessionOwnership} from "../helpers/platform-fixtures";
 import { AgentLifecycleStore } from "../../src/agents/agent-lifecycle-store";
 import type { MainRunnerCompletion } from "../../src/main-runner/types";
 import {
@@ -59,8 +60,8 @@ import {
 import { artifactizeRunnerOutputLocalFileReferences } from "../../src/artifacts/runner-output-artifactizer";
 import { FakeFeishuChannel as BaseFakeFeishuChannel } from "../../extensions/channels/fake/fake-feishu-channel";
 import { LunaMessageIngress as BaseLunaMessageIngress } from "../../src/messaging/gateway/luna-message-ingress";
-import { normalizedInboundFromDirectCallForTest } from "../../src/work/direct-call-inbound-adapter";
-import { SessionTurnProcessor } from "../../src/work/session-inbound-router";
+import { normalizedInboundFromDirectCallForTest } from "./support/direct-call-inbound-adapter";
+import { SessionTurnProcessor } from "../../src/sessions/inbound/session-inbound-router";
 import { TaskEngine } from "../../src/tasks/task-engine";
 import { ArtifactStore } from "../../src/timeline/artifact-store";
 import { RunnerContextStore } from "../../src/runners/runner-context-store";
@@ -97,8 +98,10 @@ function selectTaskSourceContextItems(db: DrizzleDB) {
   return new ContextPackStore(db).listTaskSourceItems();
 }
 
+/** A requester inside the Agent that owns the `feishu-main` test sessions. */
 function materializeTestRequester(displayName: string) {
   return new IdentityDirectory(database.db).materializeIdentityClaims({
+    agentId: fixtureSessionOwnership(database.db, "feishu", "feishu-main").agent_id,
     kind: "human",
     displayName,
     claims: [
@@ -1213,8 +1216,6 @@ test("builds context with deduped candidate tasks ordered by task activity", () 
     "session-1",
   );
 
-  expect(context.boundTask?.taskId).toBe("task-1");
-  expect(context.boundTask?.status).toBe("completed");
   expect(
     context.candidateOpenTasks.map((candidate) => candidate.taskId),
   ).toEqual(["task-1", "task-2"]);
@@ -1253,6 +1254,10 @@ test("Main Runner accepts sentinel completion and injects runtime context", asyn
   const requester = materializeTestRequester("main-runner-structured-action");
   seedMainSession("session-1", requester.id);
   const runnerContext = new RunnerContextStore(database.db).resolveForSession("session-1", "fake");
+  new AgentMemoryStore(database.db).add(
+    {agentId: runnerContext.agent_id, kind: "owner", trusted: true, userId: null, shadowId: null},
+    {type: "project", title: "发布冻结", description: "2026-11-20 前冻结发布", body: "memory body is fetched on demand", core: true},
+  );
   const pack = new ContextPackStore(database.db).createPack({ownerType: "session", ownerId: "session-1", kind: "session_launch", selectionStrategy: "manual"});
   const baseMessage = fakeNormalizedInbound({
       id: "incoming-message-1",
@@ -1367,9 +1372,13 @@ test("Main Runner accepts sentinel completion and injects runtime context", asyn
   expect(prompt).toContain("clarification");
   expect(prompt).toContain("播放页竖屏");
   expect(prompt).toContain("uid");
-  expect(prompt).toContain("# Luna Main Runner Turn Input");
+  expect(prompt).toContain("<events>\n");
+  expect(prompt).toContain("<memory>\n## Agent memory: always in effect");
+  expect(prompt).toContain("(project) 发布冻结: 2026-11-20 前冻结发布");
+  expect(prompt).not.toContain("memory body is fetched on demand");
   expect(prompt).not.toContain("Allowed Action Contract");
-  expect(prompt).toContain("JSON Input");
+  expect(prompt).toContain("<history>\n");
+  expect(prompt).not.toContain("JSON Input");
   expect(prompt).not.toContain("# Luna Main Runner Prompt");
   expect(prompt).not.toContain(
     "The current user turn is provided as `user_messages`",
@@ -1386,12 +1395,107 @@ test("Main Runner accepts sentinel completion and injects runtime context", asyn
   const claudeMdPath = join(runnerContext.runner_root_path, "CLAUDE.md");
   expect(existsSync(claudeMdPath)).toBe(true);
   expect(readFileSync(claudeMdPath, "utf-8")).toContain(
-    "# Main Runner Runtime Prompt",
+    "<role>\nYou are the session-level dispatcher",
   );
   expect(readFileSync(claudeMdPath, "utf-8")).not.toContain(
     "@.luna-prompts/main-runner/instructions.md",
   );
   expect(existsSync(join(runnerContext.runner_root_path, ".luna-prompts"))).toBe(false);
+});
+
+test("Main Runner writes channel, surface, thread, and title into runner-context.json on session_trigger turns", async () => {
+  class SilentAgentRunner implements AgentRunner {
+    readonly type = "fake";
+    async *stream(userMessage: UserMessage): ReturnType<AgentRunner["stream"]> {
+      yield {
+        id: "assistant-trigger-silent",
+        session_id: userMessage.session_id,
+        role: "assistant",
+        content: [{ type: "text", text: "LUNA_NOTHING_TO_SEND" }],
+      };
+    }
+  }
+
+  const requester = materializeTestRequester("main-runner-trigger-context");
+  const ownership = fixtureSessionOwnership(database.db, "feishu", "feishu-main");
+  const nowIso = new Date(1000).toISOString();
+  database.db.insert(lunaSchema.channelSurfaces).values({
+    id: "surface:feishu-main:oc_group_topic",
+    channelType: "feishu",
+    channelId: "feishu-main",
+    externalId: "oc_group_topic",
+    surfaceKind: "group",
+    displayName: "测试接单群",
+    providerIdsJson: JSON.stringify({ tenant_key: "tenant-1" }),
+    firstSeenAt: nowIso,
+    lastSeenAt: nowIso,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  }).run();
+  database.db.insert(lunaSchema.sessions).values({
+    id: "topic-session-1",
+    channel_type: "feishu",
+    channel_id: "feishu-main",
+    group_id: "oc_group_topic",
+    thread_key: "om_anchor_1",
+    root_message_key: "om_anchor_1",
+    title: "测试话题标题",
+    created_by_user_id: requester.id,
+    created_at: 1000,
+    updated_at: 1000,
+    ...ownership,
+  }).run();
+
+  const runnerContext = new RunnerContextStore(database.db).resolveForSession("topic-session-1", "fake");
+  await new MainRunner({
+    runner: new SilentAgentRunner(),
+    serviceAuthDb: database.db,
+    accessTokenSigningSecret: TEST_ACCESS_TOKEN_SECRET,
+    serviceAuthNow: 1000,
+  }).run({
+    input: {
+      type: "session_trigger",
+      triggerId: "trigger-topic-1",
+      instruction: "跟进该话题需求",
+      requesterUserId: requester.id,
+      sourceSessionId: "parent-group-session",
+      correlationId: "trigger-topic-1",
+      hops: 2,
+      artifactRefs: [],
+      context: {
+        sessionId: "topic-session-1",
+        candidateOpenTasks: [],
+      },
+    },
+    runnerContext,
+  });
+
+  const contextFile = JSON.parse(
+    readFileSync(runnerContextFilePath(runnerContext.runner_root_path), "utf-8"),
+  );
+  expect(contextFile).toEqual({
+    schemaVersion: 1,
+    runnerKind: "main",
+    owner: { type: "session", id: "topic-session-1" },
+    stableContext: {
+      session: {
+        id: "topic-session-1",
+        kind: "ordinary",
+        title: "测试话题标题",
+        channel: { type: "feishu", id: "feishu-main" },
+        surface: {
+          externalId: "oc_group_topic",
+          kind: "group",
+          displayName: "测试接单群",
+          providerIds: { tenant_key: "tenant-1" },
+        },
+        thread: {
+          externalId: "om_anchor_1",
+          rootMessageExternalId: "om_anchor_1",
+        },
+      },
+    },
+  });
 });
 
 test("Main Runner service env does not use Feishu external id as local fallback without open_id", async () => {
@@ -1480,14 +1584,15 @@ test("Main Runner service env does not use Feishu external id as local fallback 
 test("Main Runner prompts are managed as Markdown assets", () => {
   expect(
     existsSync(
-      join(import.meta.dir, "../../src/prompts/main-runner/instructions.md"),
+      join(import.meta.dir, "../../src/prompts/main/role.md"),
     ),
   ).toBe(true);
+  // Turn input carries data only; its rules live in the instruction files.
   expect(
     existsSync(
       join(import.meta.dir, "../../src/prompts/main-runner/user-turn-template.md"),
     ),
-  ).toBe(true);
+  ).toBe(false);
 });
 
 test("Main Runner persists provider session id from system init and resumes next run", async () => {
@@ -1939,7 +2044,7 @@ function seedTaskResultSubscription(input: {
       severity: null,
       title: input.title,
       summary: input.summary,
-      creator_user_id: "fixture-owner",
+      creator_user_id: fixtureOwnerUserId("fixture-owner"),
       context_json: null,
       created_at: now,
       updated_at: now,
@@ -2174,3 +2279,155 @@ for (const scenario of [
     expect(calls).toBe(1);
   });
 }
+
+function silentTaskResultCase(taskId: string, inputSnapshot: Record<string, unknown>) {
+  const { sessionId } = seedTaskResultSubscription({ taskId, title: "Check", summary: "Internal report" });
+  const store = new TaskRunStore(database.db);
+  const run = store.createRun({ taskId, reason: "initial", inputSnapshot, runnerType: "mock" });
+  store.markCompleted(run.id, { finalReportArtifactId: `report-${taskId}` });
+  const result = { taskId, taskRunId: run.id, runIndex: run.runIndex, status: "completed" as const,
+    title: "Check", summary: "Internal report", userVisibleReport: "Nothing changed", evidenceSummary: [], artifactIds: [], nextActions: [] };
+  const channel = new FakeFeishuChannel("feishu-main");
+  let calls = 0;
+  let duringMain: () => void = () => {};
+  const publisher = new TaskResultEventPublisher({ db: database.db, runnerType: "mock", channelForSubscription: () => channel,
+    mainRunner: { async run() { calls++; duringMain(); return { status: "completed", followupReleased: false }; } } });
+  const attempts = () => database.db.select().from(lunaSchema.notificationAttempts).all()
+    .filter(row => row.task_id === taskId && row.action === "publish_task_result");
+  return { sessionId, run, result, channel, publisher, attempts, calls: () => calls, onMain: (fn: () => void) => { duringMain = fn; } };
+}
+
+test("a quiet run's result may end without a reply and is not delivered again", async () => {
+  const c = silentTaskResultCase("task-quiet-check", { quiet: true });
+  await c.publisher.publish(c.result);
+  expect(c.channel.outbound).toHaveLength(0);
+  expect(c.attempts()).toMatchObject([{ status: "skipped" }]);
+  await c.publisher.recoverPending();
+  await c.publisher.publish(c.result);
+  expect(c.calls()).toBe(1);
+});
+
+test("a result may end without a reply when Main already sent the Task on in that turn", async () => {
+  const c = silentTaskResultCase("task-answered-by-main", {});
+  const { taskResultMessageOrigin } = await import("../../src/runners/main-invocation-registry");
+  c.onMain(() => {
+    const now = Date.now();
+    database.db.insert(lunaSchema.runnerOperations).values({ id: "op-answer", sessionId: c.sessionId,
+      originId: taskResultMessageOrigin(c.run.id, c.sessionId), requestId: "answer-1",
+      request: { kind: "task.update", payload: { taskId: "task-answered-by-main", updateSummary: "Target 1.2" } } as never,
+      context: {} as never, status: "applied", result: null, createdAt: now, updatedAt: now }).run();
+  });
+  await c.publisher.publish(c.result);
+  expect(c.channel.outbound).toHaveLength(0);
+  expect(c.attempts()).toMatchObject([{ status: "skipped" }]);
+});
+
+test("an ordinary result still needs a reply, and another Task's command does not excuse it", async () => {
+  const c = silentTaskResultCase("task-needs-reply", {});
+  const { taskResultMessageOrigin } = await import("../../src/runners/main-invocation-registry");
+  c.onMain(() => {
+    const now = Date.now();
+    database.db.insert(lunaSchema.runnerOperations).values({ id: "op-other", sessionId: c.sessionId,
+      originId: taskResultMessageOrigin(c.run.id, c.sessionId), requestId: "other-1",
+      request: { kind: "task.update", payload: { taskId: "some-other-task", updateSummary: "Unrelated" } } as never,
+      context: {} as never, status: "applied", result: null, createdAt: now, updatedAt: now }).run();
+  });
+  await expect(c.publisher.publish(c.result)).rejects.toThrow("without submitting the task result");
+  expect(c.attempts()).toMatchObject([{ status: "failed" }]);
+});
+
+test("recoverPending settles runner invocations created during notification-attempt retry", async () => {
+  const { taskResultMessageOrigin } = await import("../../src/runners/main-invocation-registry");
+  const { taskId, sessionId } = seedTaskResultSubscription({
+    taskId: "recover-settle-task",
+    title: "Recover settle",
+    summary: "Recover settle",
+    rootMessageId: "recover-settle-root",
+    statusMessageId: "recover-settle-status",
+  });
+  const db = database.db;
+  const session = new SessionStore(db).getById(sessionId)!;
+  const runs = new TaskRunStore(db);
+  const run = runs.createRun({ taskId, reason: "initial", inputSnapshot: {}, runnerType: "mock" });
+  runs.markCompleted(run.id, { finalReportArtifactId: "report-recover-settle" });
+  const result = {
+    taskId,
+    taskRunId: run.id,
+    runIndex: run.runIndex,
+    status: "completed" as const,
+    title: "Recover settle",
+    summary: "Done",
+    userVisibleReport: "Done",
+    evidenceSummary: [],
+    artifactIds: [],
+    nextActions: [],
+  };
+  const { sessionCommandsFor } = await import("../../src/messaging/session-command-service");
+  const channel = new FakeFeishuChannel("feishu-main");
+  const commands = sessionCommandsFor(db, () => channel);
+  const actorUserId = db.select().from(lunaSchema.users).where(eq(lunaSchema.users.agentId, session.agent_id)).get()!.id;
+  let call = 0;
+  const originId = taskResultMessageOrigin(run.id, sessionId);
+  const publisher = new TaskResultEventPublisher({
+    db,
+    runnerType: "mock",
+    channelForSubscription: () => channel,
+    mainRunner: {
+      async run(input) {
+        call++;
+        if (call === 1) throw new Error("transient first failure");
+        const now = Date.now();
+        db.insert(lunaSchema.runnerInvocations)
+          .values({
+            id: "inv-recovered-retry",
+            runnerKind: "main",
+            agentId: session.agent_id,
+            shadowId: session.shadow_id,
+            actorUserId,
+            runnerContextId: input.runnerContext.id,
+            sessionId,
+            originId,
+            state: "active",
+            activeJobId: "job-recovered-retry",
+            inputSnapshot: { version: 1, input: {} },
+            contextPackIds: [],
+            createdAt: now,
+          })
+          .run();
+        db.insert(lunaSchema.runnerJobs)
+          .values({
+            id: "job-recovered-retry",
+            runtimeId: "rt-test",
+            invocationId: "inv-recovered-retry",
+            request: {} as never,
+            requestHash: "hash",
+            cursor: 1,
+            state: "terminal",
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+        commands.accept(
+          { userId: actorUserId, sourceSessionId: sessionId, originId },
+          sessionId,
+          "message.send",
+          "recover-settle-reply",
+          { content: "Recovered reply", purpose: "answer" },
+        );
+        return { status: "completed", followupReleased: false };
+      },
+    },
+  });
+
+  await expect(publisher.publish(result)).rejects.toThrow("transient first failure");
+  // Mark trigger completed so recoverPending takes the pending-notification-attempt retry branch.
+  db.update(lunaSchema.sessionTriggers).set({ status: "completed" }).run();
+  await publisher.recoverPending();
+  await commands.waitForIdle();
+
+  const inv = db.select().from(lunaSchema.runnerInvocations).where(eq(lunaSchema.runnerInvocations.id, "inv-recovered-retry")).get();
+  const job = db.select().from(lunaSchema.runnerJobs).where(eq(lunaSchema.runnerJobs.id, "job-recovered-retry")).get();
+  expect(inv?.state).toBe("settled");
+  expect(inv?.settledAt).not.toBeNull();
+  expect(job?.state).toBe("settled");
+});

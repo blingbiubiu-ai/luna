@@ -10,7 +10,8 @@ function fixture() {
   const db = openExecutionDatabase(":memory:");
   const config = RuntimeConfig.parse({ runtimeId: "runtime", serviceId: "service", dataRoot: "/unused",
     serviceToken: "s".repeat(43), adminToken: "a".repeat(43), homeWorkerId: "home" });
-  const scheduler = new RuntimeScheduler(db, config, new TokenAuthority(db), () => ["home", "remote"]);
+  const resolver = { allowedWorkers: () => ["home", "remote"], boundWorker: () => undefined, resources: () => undefined, onBound: () => {} };
+  const scheduler = new RuntimeScheduler(db, config, new TokenAuthority(db), resolver);
   registerWorker(scheduler, "home", 8, 4);
   return { db, config, scheduler };
 }
@@ -202,11 +203,29 @@ test("eight slots admit only eight of ten jobs and the queue survives scheduler 
     await Promise.all([scheduler.tick(), scheduler.tick()]);
     expect(scheduler.jobs.list().filter(j => j.workerId)).toHaveLength(8);
     expect(scheduler.jobs.list().filter(j => j.placementState === "queued")).toHaveLength(2);
-    const restarted = new RuntimeScheduler(db, config, new TokenAuthority(db), () => ["home", "remote"]);
+    const restarted = new RuntimeScheduler(db, config, new TokenAuthority(db), { allowedWorkers: () => ["home", "remote"], boundWorker: () => undefined, resources: () => undefined, onBound: () => {} });
     restarted.workers.attach("home", { async call<T>(): Promise<T> { throw new Error("preparation pending"); } });
     await restarted.tick();
     expect(restarted.jobs.list().filter(j => j.workerId)).toHaveLength(8);
     expect(restarted.jobs.require("job-8").placementState).toBe("queued");
     expect(restarted.jobs.require("job-9").placementState).toBe("queued");
   } finally { db.close(); }
+});
+
+test("an owner directory goes only to Workers that share it; older ones get the context's own", async () => {
+  for (const capabilities of [["shadow-scope-v2", "owner-workspace-v1"], ["shadow-scope-v2"]]) {
+    const { db, scheduler } = fixture();
+    try {
+      scheduler.workers.heartbeat("home", { workerId: "home", capacity: 8, occupied: 0, imageDigest: `sha256:${"a".repeat(64)}`, ready: true, capabilities, projects: ["project"] });
+      const requests: { workerId: string; path: string; body: unknown }[] = [];
+      attachWorker(scheduler, "home", requests);
+      const selection = fixtureJobScope("agent", "shadow");
+      await scheduler.preparation.prepare({
+        protocolVersion: 2, scope: { agentId: "agent", shadowId: "shadow" }, resources: selection.resources,
+        invocationId: "inv", contextId: "ctx", runnerId: "session-one", scopeKey: "session:ctx", runnerKind: "main",
+      });
+      const sent = requests.find(request => request.path === "/v2/context-prepare")!.body as { runnerId: string };
+      expect(sent.runnerId).toBe(capabilities.includes("owner-workspace-v1") ? "session-one" : "ctx");
+    } finally { db.close(); }
+  }
 });

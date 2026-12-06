@@ -1,3 +1,6 @@
+import { ShadowRootAccessStore } from "@/agents/shadow-root-access-store";
+import { AgentSettingsStore } from "@/agents/agent-settings-store";
+import { PlatformSettingsStore } from "@/platform/platform-settings-store";
 import {InvocationResources} from "./invocation-resources";
 import {AgentError} from "@/agents/agent-store";
 import {GatewayError} from "@/server/gateway-error";
@@ -23,12 +26,21 @@ import { verifyRuntimeContexts } from "./runtime-context-preflight";
 import { RunnerOutputState, _containerProtocolError, _containerProtocolErrorCode, _runnerFailure, type RunnerOutputHooks } from "./runner-output";
 
 import { RuntimeDetachedError } from "./runtime-detach";
+import { ModelJobGrants } from "@/model-providers/job-grants";
 export { RuntimeDetachedError } from "./runtime-detach";
+/** Platform-wide execution timeout: Task runs use `taskTimeoutMs`, Main turns use `containerTimeoutMs`. */
+export function jobTimeoutMs(db: DrizzleDB, invocation: { readonly runnerKind: string; readonly agentId?: string }): number {
+  const execution = new PlatformSettingsStore(db).get().execution;
+  return invocation.runnerKind === "task"
+    ? execution.taskTimeoutMs
+    : execution.containerTimeoutMs;
+}
+
 export interface AgentAttemptTransport {
   stream(message: UserMessage, options: AgentRunOptions, runnerType: string, model: string | undefined, hooks: RunnerOutputHooks): AsyncIterableIterator<SystemMessage | AssistantMessage | ToolMessage>;
 }
 
-/** Transport-only adapter; existing Main/Work/Task callers still own business completion. */
+/** Transport-only adapter; existing Main/Task callers still own business completion. */
 export class RuntimeAgentTransport implements AgentAttemptTransport {
   readonly client: ExecutionRuntime;
   readonly store: InvocationStore;
@@ -103,14 +115,21 @@ export class RuntimeAgentTransport implements AgentAttemptTransport {
       const resources=new InvocationResources(this.db,config.paths.home).read(invocationId);
       if(!prepared || prepared.scope.agentId!==invocation.agentId || prepared.scope.shadowId!==invocation.shadowId
         || prepared.resources.digest!==resources.selection.digest)throw new ExecutionError(409,"invocation_preparation_mismatch");
+      // Container rootAccess follows the Shadow switch; OS-level privileged requires a trusted requester.
+      const root = new ShadowRootAccessStore(this.db).invocationPrivileged(invocation);
+      const executionDriver = invocation.agentConfig?.executionDriver;
+      const ptyIdleTimeoutMs = executionDriver === "pty"
+        ? new AgentSettingsStore(this.db).get(invocation.agentId).pty.idleTimeoutMinutes * 60_000
+        : undefined;
       const request = JobRequest.parse({ version: 2, jobId: randomUUID(), invocationId, environmentId: this.client.environmentId,
+        ...(root.rootAccess ? { rootAccess: true, ...(root.privileged ? { privileged: true } : {}) } : {}),
         scope:prepared.scope,resources:resources.selection,resourceRevision:resources.selection.digest,
         runnerContextId: options.runnerContextId, scopeKey, runnerKind: invocation.runnerKind,
         ...(projectId ? { projectId } : {}),
         ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}), ...(invocation.taskId ? { taskId: invocation.taskId } : {}), ...(invocation.taskRunId ? { taskRunId: invocation.taskRunId } : {}),
-        input: { runnerType, prompt: extractTextContent(message), ...(model ? { model } : {}), ...(options.runnerSessionId ? { sessionId: options.runnerSessionId } : {}) },
-        retryPolicy: { maxConsecutiveRetries: config.runner.maxTransientRetries, maxTotalRetries: 10, baseDelayMs: 2000, maxDelayMs: 30000 },
-        credentialsRevision: 1, timeoutMs: config.sandbox.containerTimeoutMs });
+        input: { runnerType, ...(executionDriver && executionDriver !== "stdio" ? { executionDriver, ...(ptyIdleTimeoutMs !== undefined ? { ptyIdleTimeoutMs } : {}) } : {}), prompt: extractTextContent(message), ...(model ? { model } : {}), ...(options.runnerSessionId ? { sessionId: options.runnerSessionId } : {}) },
+        retryPolicy: { maxConsecutiveRetries: new PlatformSettingsStore(this.db).get().execution.maxTransientRetries, maxTotalRetries: 10, baseDelayMs: 2000, maxDelayMs: 30000 },
+        credentialsRevision: 1, timeoutMs: jobTimeoutMs(this.db, invocation) });
       job = this.store.createJob(this.client.runtimeId, request);
     }
     const id = job.id;
@@ -139,6 +158,23 @@ export class RuntimeAgentTransport implements AgentAttemptTransport {
           initialCredentials = renewInvocationCredentials(this.db, invocationId, initialCredentials.env, secret);
         }
         this.requireInvocationScope(invocationId);
+        // A plugin model is reached through the model gateway with a key scoped to this Job.
+        const modelProvider = invocation.agentConfig?.modelProvider;
+        if (modelProvider) {
+          let modelEnv: Record<string, string>;
+          try {
+            modelEnv = await new ModelJobGrants(this.db).issue({ jobId: job.request.jobId, agentId: invocation.agentId,
+              runnerContextId: options.runnerContextId, reference: modelProvider, model: invocation.agentConfig!.model,
+              expiresAt: initialCredentials.expiresAt, prepared: this.client.preparedContext?.(options.runnerContextId) });
+          } catch (error) {
+            // Without a model key the submitted Job can never start, and this invocation is pinned to the
+            // same reference, so retrying cannot help. Revoking it lets recovery cancel the Job, settle the
+            // invocation and fail its turn or Task run, instead of leaving them queued and holding the lane.
+            if (!this.detached.signal.aborted) new InvocationService(this.db).revoke(invocationId, error instanceof ExecutionError ? error.code : "model_key_unavailable");
+            throw error;
+          }
+          initialCredentials = { ...initialCredentials, env: { ...initialCredentials.env, ...modelEnv } };
+        }
         const credentials = this.store.credentials(id, initialCredentials);
         await this.updateCredentials(id, credentials, invocationId);
       }
@@ -146,7 +182,9 @@ export class RuntimeAgentTransport implements AgentAttemptTransport {
       const prior = this.canProjectInvocation(invocationId) ? job.providerState : undefined;
       if (prior?.sessionId) yield* output.accept("init", { sessionId: prior.sessionId });
       if (prior?.checkpoint) output.accept("checkpoint", {});
-      if (prior?.text) yield* output.accept("stream", { text: prior.text });
+      // Restore output bookkeeping without publishing the saved text as fresh progress.
+      // Only events after the persisted cursor and confirmed terminal output are emitted.
+      if (prior?.text) output.accept("stream", { text: prior.text });
       let failure: unknown = prior?.error ? _containerProtocolError(prior.error) : undefined;
       let terminal: JobSnapshot | undefined;
       for await (const event of this.client.events(id, job.cursor, this.detached.signal)) {
@@ -162,6 +200,8 @@ export class RuntimeAgentTransport implements AgentAttemptTransport {
         } else if (execution.kind === "terminal") terminal = execution.data;
       }
       if (this.detached.signal.aborted) throw new RuntimeDetachedError();
+      // The Job ended; its model key goes with it. A detached Service keeps it for the still-running Job.
+      if (invocation.agentConfig?.modelProvider) await new ModelJobGrants(this.db).revoke(job.request.jobId);
       if (cancelError) throw cancelError;
       if (options.signal?.aborted) throw options.signal.reason ?? new Error("Job cancelled");
       this.requireInvocationScope(invocationId);
@@ -190,8 +230,11 @@ export class RuntimeAgentTransport implements AgentAttemptTransport {
         throw failure;
       }
       if (terminal?.state !== "succeeded") {
-        const reason = (await this.client.query(id)).terminalResult?.reason;
-        throw new Error(reason ?? terminal?.error?.message ?? `Runtime Job ended as ${terminal?.state ?? "cancelled"}`);
+        const record = await this.client.query(id);
+        const reason = record.terminalResult?.reason ?? record.failureReason;
+        const error = new Error(reason ?? terminal?.error?.message ?? `Runtime Job ended as ${terminal?.state ?? "cancelled"}`);
+        // The Runtime reason is a stable code; session error replies map it to user-facing text.
+        throw reason ? Object.assign(error, { code: reason }) : error;
       }
     } finally {
       options.signal?.removeEventListener("abort", cancel);

@@ -1,4 +1,5 @@
 import { scopeFeishuIdentity, type FeishuIdentityScope } from "@/identity/feishu-identity-scopes";
+import {OrdinaryProgress} from "./ordinary-progress";
 import { NativeTaskProgress } from "./native-task-progress";
 import { createHash } from "node:crypto";
 import { ProviderDeliveryRejected } from "@/messaging/provider-delivery-error";
@@ -14,6 +15,11 @@ import { parseArtifactRef } from "@luna/service-client/artifact-ref";
 import { ArtifactRegistry } from "@/artifacts/artifact-registry";
 import type { DrizzleDB } from "@/data";
 import { ChannelMessageMarkerStore } from "@/messaging/channel-message-marker-store";
+import {
+  PlatformSettingsStore,
+  resolveArtifactSignedUrlTtlMs,
+  resolvePublicBaseUrl,
+} from "@/platform/platform-settings-store";
 import { signedArtifactPreviewUrl } from "@/server/artifact-content-url";
 import type {
   ChannelChatProfileSnapshot,
@@ -26,11 +32,14 @@ import type {
 import type {
   ChannelAdapter,
   ChannelAdapterRuntimeStatus,
+  ChannelCardAction,
+  ChannelCardActionResult,
   ChannelInboundRuntimeStatus,
   ChannelIdentity,
   ChannelMention,
   ChannelSurface,
   NormalizedInboundMessage,
+  SettledActionCard,
 } from "@/channels/types";
 import { normalizedRootMessageExternalId } from "@/channels/normalized-inbound";
 import {
@@ -42,8 +51,8 @@ import {
   type MessageChannelEventTypes,
   type UserMessage,
 } from "@/shared";
-import type { DeliveryTarget, OutboundChannelOperation, WorkReplyChannel } from "@/work/types";
-import { GroupJoinBackfillService, type GroupJoinBackfillEvent } from "@/work/group-join-backfill";
+import type { DeliveryTarget, OutboundChannelOperation, ReplyChannel } from "@/channels/outbound";
+import { GroupJoinBackfillService, type GroupJoinBackfillEvent } from "@/sessions/inbound/group-join-backfill";
 
 import {
   type FeishuMentionEventItem,
@@ -70,12 +79,140 @@ import {
 } from "./message-renderer";
 import type { MessageReceiveEventData } from "./types";
 import type {
+  ButtonElement,
+  Element as CardElement,
   FeishuBotAddedToGroupEventData,
   FeishuHistoryMessageRecord,
 } from "./types";
 import {
   convertPostToMarkdownAndMessageContentBlocks,
 } from "./utils";
+
+function actionOptionVisualUnits(label: string): number {
+  let units = 0;
+  for (const ch of label) {
+    units += ch.charCodeAt(0) > 0x7f ? 2 : 1;
+  }
+  return units;
+}
+
+/**
+ * Decide whether Feishu interactive card action buttons should stack vertically
+ * instead of sharing one horizontal `column_set` row.
+ *
+ * Keeps compact single-row buttons for short 2–3 option approvals (`同意 / 拒绝`),
+ * and switches to full-width stacked buttons whenever options would truncate or
+ * overlap inside a narrow card.
+ */
+export function shouldStackActionCardButtons(options: readonly string[]): boolean {
+  if (options.length <= 1) return false;
+  if (options.length > 3) return true;
+  let maxUnits = 0;
+  let totalUnits = 0;
+  for (const option of options) {
+    const units = actionOptionVisualUnits(option.trim());
+    if (units > maxUnits) maxUnits = units;
+    totalUnits += units;
+  }
+  return maxUnits > 14 || totalUnits + options.length * 6 > 38;
+}
+
+export function buildActionCardElements(
+  buttons: readonly ButtonElement[],
+  stacked: boolean,
+): CardElement[] {
+  if (stacked) {
+    return buttons.map((button, idx) => ({
+      ...button,
+      width: "fill",
+      margin: idx === 0 ? "4px 0 0 0" : "6px 0 0 0",
+    }));
+  }
+  return [
+    {
+      tag: "column_set",
+      flex_mode: "none",
+      horizontal_spacing: "small",
+      margin: "4px 0 0 0",
+      columns: buttons.map(button => ({
+        tag: "column" as const,
+        width: "auto" as const,
+        elements: [button],
+      })),
+    },
+  ];
+}
+
+export async function renderSettledActionCard(
+  settled: SettledActionCard,
+  fallbackTitle?: string,
+): Promise<import("./types").Card> {
+  const updatedCard = await renderMessageCard(
+    [{ type: "text", text: settled.bodyMarkdown }],
+    {
+      streaming: false,
+      uploadImage: async () => {
+        throw new Error("Image upload is unused in plain markdown card updates");
+      },
+    },
+  );
+  updatedCard.config!.streaming_mode = false;
+  const stacked = shouldStackActionCardButtons(settled.options);
+  updatedCard.config!.width_mode = stacked ? "default" : "compact";
+  const resolvedTitle =
+    settled.title ?? fallbackTitle ?? (settled.isNegative ? "已跳过" : "已确认");
+  updatedCard.header = {
+    icon: {
+      tag: "standard_icon",
+      token: settled.isNegative ? "close_outlined" : "yes_outlined",
+      color: settled.isNegative ? "grey" : "green",
+    },
+    title: {
+      tag: "plain_text",
+      content: resolvedTitle,
+    },
+    template: settled.isNegative ? "grey" : "green",
+  };
+  if (settled.options.length > 0) {
+    updatedCard.body.elements.push({ tag: "hr", margin: "8px 0 4px 0" });
+    const settledButtons: ButtonElement[] = settled.options.map(opt => {
+      const isSelected =
+        settled.selectedOption !== undefined && opt === settled.selectedOption;
+      return {
+        tag: "button" as const,
+        text: {
+          tag: "plain_text" as const,
+          content: isSelected ? `✓ ${opt}` : opt,
+        },
+        type: isSelected
+          ? settled.isNegative
+            ? ("default" as const)
+            : ("primary_filled" as const)
+          : ("default" as const),
+        disabled: true,
+      };
+    });
+    updatedCard.body.elements.push(
+      ...buildActionCardElements(settledButtons, stacked),
+    );
+  }
+  const footerText =
+    settled.statusText ??
+    (settled.selectedOption
+      ? `已由 ${settled.actorLabel ?? "用户"} 选择「${settled.selectedOption}」`
+      : resolvedTitle);
+  updatedCard.body.elements.push({
+    tag: "div",
+    margin: "6px 0 0 0",
+    text: {
+      tag: "plain_text",
+      text_color: "grey",
+      text_size: "notation",
+      content: footerText,
+    },
+  });
+  return updatedCard;
+}
 
 interface ParsedFeishuMessageContent extends TextMessageContent {
   readonly contentBlocks?: readonly MessageContentBlock[];
@@ -358,18 +495,19 @@ export interface FeishuMessageChannelOptions {
   readonly chatId: string;
   readonly appId: string;
   readonly appSecret: string;
-  readonly developerId?: string;
+  readonly developerId?: string | (() => string | undefined);
   readonly db?: DrizzleDB;
   readonly botOpenId?: string;
   readonly botUserId?: string;
   readonly botUnionId?: string;
-  readonly groupBotAliases?: readonly string[];
+  /** Names that address the bot in a group; a function is read for every message, so a changed setting applies at once. */
+  readonly groupBotAliases?: readonly string[] | (() => readonly string[]);
 }
 
 /** Message channel implementation for Feishu (Lark) chat platform. */
 export class FeishuMessageChannel
   extends EventEmitter<MessageChannelEventTypes>
-  implements MessageChannel, ChannelAdapter, WorkReplyChannel
+  implements MessageChannel, ChannelAdapter, ReplyChannel
 {
   readonly type = "feishu";
 
@@ -380,6 +518,9 @@ export class FeishuMessageChannel
   private _processingReactionIds = new Map<string, string>();
   private _lunaInboundHandler:
     | ((message: NormalizedInboundMessage) => Promise<void>)
+    | undefined;
+  private _lunaCardActionHandler:
+    | ((action: ChannelCardAction) => Promise<ChannelCardActionResult | undefined>)
     | undefined;
   private _resolvedBotIdentity: FeishuBotIdentity | undefined;
   private _userProfileCache = new Map<string, ChannelUserProfileSnapshot | undefined>();
@@ -397,11 +538,20 @@ export class FeishuMessageChannel
   private _logger: Logger;
 
   private get _identityScope(): FeishuIdentityScope {
+    const developerId = typeof this.config.developerId === "function"
+      ? this.config.developerId()
+      : this.config.developerId;
     return {
       environment: "feishu",
       appId: this.config.appId,
-      ...(this.config.developerId ? { developerId: this.config.developerId } : {}),
+      ...(developerId ? { developerId } : {}),
     };
+  }
+
+  private get _maxVisibleSteps(): number {
+    return this.config.db
+      ? new PlatformSettingsStore(this.config.db).get().messaging.maxVisibleSteps
+      : 32;
   }
   private _inboundRuntimeStatus: ChannelInboundRuntimeStatus = {
     state: "idle",
@@ -435,7 +585,7 @@ export class FeishuMessageChannel
     });
     if (this.config.db !== undefined) {
       this._groupJoinBackfill = new GroupJoinBackfillService({
-        identityScope: this._identityScope,
+        identityScope: () => this._identityScope,
         db: this.config.db,
         logger: this._logger,
         historyPageSize: 30,
@@ -493,7 +643,8 @@ export class FeishuMessageChannel
         "im.message.receive_v1": this._handleMessageReceive,
         "im.message.recalled_v1": this._handleMessageRecall,
         "im.chat.member.bot.added_v1": this._handleBotAddedToGroup,
-      }),
+        "card.action.trigger": this._handleCardActionTrigger,
+      } as never),
     });
   }
 
@@ -538,6 +689,129 @@ export class FeishuMessageChannel
     this._lunaInboundHandler = handler;
   }
 
+  async patchActionCard(
+    messageId: string,
+    settled: SettledActionCard,
+  ): Promise<void> {
+    const updatedCard = await renderSettledActionCard(settled);
+    await this._client.im.message.patch({
+      path: { message_id: messageId },
+      data: { content: JSON.stringify(updatedCard) },
+    });
+  }
+
+  async subscribeCardActions(
+    handler: (action: ChannelCardAction) => Promise<ChannelCardActionResult | undefined>,
+  ): Promise<void> {
+    this._lunaCardActionHandler = handler;
+  }
+
+  private _handleCardActionTrigger = async (rawEvent: unknown): Promise<Record<string, unknown>> => {
+    this._markInboundConnected();
+    if (!this._lunaCardActionHandler || !rawEvent || typeof rawEvent !== "object") {
+      return {};
+    }
+    const event = rawEvent as {
+      operator?: { open_id?: string; user_id?: string; union_id?: string };
+      action?: { value?: unknown };
+      context?: { open_message_id?: string; open_chat_id?: string };
+      open_message_id?: string;
+      open_chat_id?: string;
+    };
+    const openId = event.operator?.open_id;
+    const userId = event.operator?.user_id;
+    const unionId = event.operator?.union_id;
+    const externalId = openId ?? userId ?? unionId ?? "unknown";
+    const providerIds = Object.fromEntries(
+      Object.entries({ open_id: openId, user_id: userId, union_id: unionId }).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0,
+      ),
+    );
+    const operatorIdentity = scopeFeishuIdentity(
+      { externalId, kind: "user", providerIds },
+      this._identityScope,
+    );
+    const rawValue = event.action?.value;
+    const actionValue: Record<string, unknown> =
+      rawValue && typeof rawValue === "object" && !Array.isArray(rawValue)
+        ? (rawValue as Record<string, unknown>)
+        : typeof rawValue === "string"
+          ? (() => {
+              try {
+                const parsed = JSON.parse(rawValue);
+                return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+                  ? (parsed as Record<string, unknown>)
+                  : { value: rawValue };
+              } catch {
+                return { value: rawValue };
+              }
+            })()
+          : {};
+    const providerMessageId = event.context?.open_message_id ?? event.open_message_id;
+    const chatId = event.context?.open_chat_id ?? event.open_chat_id;
+
+    try {
+      const result = await this._lunaCardActionHandler({
+        channel: { id: this.id, type: "feishu" },
+        ...(providerMessageId ? { providerMessageId } : {}),
+        ...(chatId ? { chatId } : {}),
+        actionValue,
+        operatorIdentity,
+      });
+      if (!result) return {};
+      const response: Record<string, unknown> = {};
+      if (result.toast) {
+        response.toast = result.toast;
+      }
+      if (result.settledCard || result.updatedMarkdown) {
+        let updatedCard: import("./types").Card;
+        if (result.settledCard) {
+          updatedCard = await renderSettledActionCard(
+            result.settledCard,
+            result.updatedTitle,
+          );
+        } else {
+          updatedCard = await renderMessageCard(
+            [{ type: "text", text: result.updatedMarkdown! }],
+            {
+              streaming: false,
+              uploadImage: async () => {
+                throw new Error("Image upload is unused in plain markdown card updates");
+              },
+            },
+          );
+          updatedCard.config!.streaming_mode = false;
+          if (result.updatedTitle) {
+            updatedCard.header = {
+              title: { tag: "plain_text", content: result.updatedTitle },
+              template: "green",
+            };
+          }
+        }
+        response.card = { type: "raw", data: updatedCard };
+        if (providerMessageId) {
+          void this._client.im.message
+            .patch({
+              path: { message_id: providerMessageId },
+              data: { content: JSON.stringify(updatedCard) },
+            })
+            .catch(err => {
+              this._logger.warn(
+                { err, providerMessageId },
+                "Fallback patch after card callback failed",
+              );
+            });
+        }
+      }
+      return response;
+    } catch (error) {
+      this._logger.error({ error }, "Failed to process Feishu card action trigger");
+      return {
+        toast: { type: "error", content: "处理卡片操作失败，请稍后重试。" },
+      };
+    }
+  };
+
   private _markInboundConnected(): void {
     this._inboundRuntimeStatus = {
       ...withoutInboundError(this._inboundRuntimeStatus),
@@ -581,7 +855,7 @@ export class FeishuMessageChannel
     await this._markProcessing(inbound.id);
   }
 
-  async inviteGroupMembers(input: Omit<import("@/work/types").GroupCreationInput, "name"> & { readonly chatId: string }): Promise<import("@/work/types").GroupInvitationResult> {
+  async inviteGroupMembers(input: Omit<import("@/channels/outbound").GroupCreationInput, "name"> & { readonly chatId: string }): Promise<import("@/channels/outbound").GroupInvitationResult> {
     const response = await this._client.im.chatMembers.create({ path: { chat_id: input.chatId }, params: { member_id_type: input.idType, succeed_type: 1 }, data: { id_list: [...input.memberIds] } });
     if (response.code) throw new ProviderDeliveryRejected(`Feishu rejected group invitation (${response.code})`);
     if (!response.data) throw new Error("Feishu invitation receipt is incomplete");
@@ -609,12 +883,49 @@ export class FeishuMessageChannel
         : []);
   }
 
+  async listGroupMembers(chatId: string): Promise<ChannelIdentity[]> {
+    const members: ChannelIdentity[] = [];
+    let pageToken: string | undefined;
+    for (let page = 0; page < 5; page += 1) {
+      const response = await this._client.im.chatMembers.get({
+        path: { chat_id: chatId },
+        params: {
+          member_id_type: "open_id",
+          page_size: 100,
+          ...(pageToken ? { page_token: pageToken } : {}),
+        },
+      });
+      if (response.code !== 0) {
+        throw new Error(`Feishu group member lookup failed (${response.code ?? "unknown"})`);
+      }
+      for (const item of response.data?.items ?? []) {
+        const memberId = item.member_id;
+        if (typeof memberId !== "string" || !/^ou_[\w-]+$/.test(memberId)) continue;
+        const name = typeof item.name === "string" ? item.name.trim() : "";
+        members.push(
+          scopeFeishuIdentity(
+            {
+              externalId: memberId,
+              kind: "user",
+              ...(name ? { displayName: name } : {}),
+              providerIds: { open_id: memberId },
+            },
+            this._identityScope,
+          ),
+        );
+      }
+      if (!response.data?.has_more || !response.data.page_token) break;
+      pageToken = response.data.page_token;
+    }
+    return members;
+  }
+
   async isBotInGroup(chatId: string): Promise<boolean> {
     const response = await this._client.im.chatMembers.isInChat({ path: { chat_id: chatId } });
     return response.code === 0 && response.data?.is_in_chat === true;
   }
 
-  async createGroup(input: import("@/work/types").GroupCreationInput): Promise<ChannelSurface> {
+  async createGroup(input: import("@/channels/outbound").GroupCreationInput): Promise<ChannelSurface> {
     const response = await this._client.im.chat.create({ params: { user_id_type: input.idType, uuid: input.requestId },
       data: { name: input.name, user_id_list: [...input.memberIds], chat_mode: "group", chat_type: "private", group_message_type: "chat", external: false } });
     if (response.code) throw new ProviderDeliveryRejected(`Feishu rejected group creation (${response.code})`);
@@ -630,12 +941,35 @@ export class FeishuMessageChannel
     return scopeFeishuIdentity({ externalId: user.open_id ?? id, kind: "user", ...(user.name ? { displayName: user.name } : {}), providerIds }, this._identityScope);
   }
 
-  async sendTo(target: DeliveryTarget, operation: Omit<OutboundChannelOperation, "id" | "channelId">): Promise<OutboundChannelOperation> {
+  private _progressPresentation?: OrdinaryProgress;
+  private _prepareProgress(operation: Omit<OutboundChannelOperation,"id"|"channelId">) {
+    this._progressPresentation ??= new OrdinaryProgress(this.config.db,this.id);
+    return this._progressPresentation.prepare(operation,this._maxVisibleSteps);
+  }
+  async sendTo(target: DeliveryTarget, operation: Omit<OutboundChannelOperation,"id"|"channelId">): Promise<OutboundChannelOperation> {
+    if(operation.statusCardStyle === "native" || operation.replyMode === "update_status_card") {
+      const inbound: NormalizedInboundMessage = {id: target.rootMessageId ?? operation.targetMessageId ?? "", channel: {id: target.channelId, type: "feishu"},
+        surface: {externalId: target.surfaceId, kind: target.threadId ? "thread" : "group"},
+        ...(target.threadId ? {thread: {externalId: target.threadId, rootMessageExternalId: target.rootMessageId!}} : {}),
+        sender: {externalId: "luna", kind: "bot"}, text: "", mentions: [], addressing: {addressedToBot: false, reason: "silent_group"}};
+      return this.send(inbound, operation);
+    }
+    const prepared=this._prepareProgress(operation);
+    return this._progressPresentation!.remember(await this._sendTo(target,prepared));
+  }
+  private async _sendTo(target: DeliveryTarget, operation: Omit<OutboundChannelOperation, "id" | "channelId">): Promise<OutboundChannelOperation> {
     if (target.threadId) {
       if (!target.rootMessageId) throw new Error("Thread delivery requires a root message");
       return this._replyLunaMessage({id:target.rootMessageId,channel:{id:target.channelId,type:"feishu"},surface:{externalId:target.surfaceId,kind:"thread"},thread:{externalId:target.threadId,rootMessageExternalId:target.rootMessageId},sender:{externalId:"luna",kind:"bot"},text:"",mentions:[],addressing:{addressedToBot:false,reason:"silent_group"}},operation);
     }
     const payload = await this._replyPayload(operation);
+    const uuid = operation.idempotencyKey ? {uuid: operation.idempotencyKey.length <= 50 ? operation.idempotencyKey : createHash("sha256").update(operation.idempotencyKey).digest("base64url")} : {};
+    if (operation.quoteMessageId && !target.recipient) {
+      // A quote reply stays in the chat. When the quoted message is gone, the reply is sent as an ordinary message below.
+      const quoted = await this._client.im.message.reply({path: {message_id: operation.quoteMessageId}, data: {...payload, reply_in_thread: false, ...uuid}});
+      if (!quoted.code && quoted.data?.message_id)
+        return {...operation, id: quoted.data.message_id, channelId: target.channelId, ...(quoted.data.chat_id ? {deliveredSurfaceId: quoted.data.chat_id} : {}), sender: this._outboundSender()};
+    }
     const {data,code}=await this._client.im.message.create({params:{receive_id_type:target.recipient?.idType ?? "chat_id"},data:{receive_id:target.recipient?.id ?? target.surfaceId,...payload,...(operation.idempotencyKey?{uuid:operation.idempotencyKey.length <= 50 ? operation.idempotencyKey : createHash("sha256").update(operation.idempotencyKey).digest("base64url")}:{})}});
     if(code) throw new ProviderDeliveryRejected(`Feishu rejected message (${code})`);
     if(!data?.message_id || (target.recipient && !data.chat_id))throw new Error("Feishu delivery receipt is incomplete");
@@ -656,6 +990,8 @@ export class FeishuMessageChannel
       }
     }
 
+    operation=this._prepareProgress(operation);
+
     try {
       const outbound = operation.statusCardStyle === "native"
         ? await this._sendNativeProgress(inbound, operation)
@@ -666,9 +1002,22 @@ export class FeishuMessageChannel
             : await this._replyLunaMessage(inbound, operation);
 
       if (outbound.idempotencyKey !== undefined) {
-        this._providerIdempotencyRegistry.set(outbound.idempotencyKey, outbound);
+        const cached =
+          outbound.replyMode === "update_status_card"
+            ? (() => {
+                const { nativeProgress: _np, progressUpdate: _pu, ...rest } = outbound;
+                return rest;
+              })()
+            : outbound;
+        this._providerIdempotencyRegistry.set(outbound.idempotencyKey, cached);
+        if (this._providerIdempotencyRegistry.size > 256) {
+          const oldest = this._providerIdempotencyRegistry.keys().next().value;
+          if (oldest !== undefined) {
+            this._providerIdempotencyRegistry.delete(oldest);
+          }
+        }
       }
-      return outbound;
+      return this._progressPresentation!.remember(outbound);
     } finally {
       await this._clearProcessingReaction(inbound.id);
     }
@@ -694,6 +1043,7 @@ export class FeishuMessageChannel
     const card = await renderMessageCard(firstMessageContent, {
       streaming,
       uploadImage: this.uploadImage.bind(this),
+      maxVisibleSteps: this._maxVisibleSteps,
     });
     if (!streaming) {
       this._logOutboundMessage(message.session_id, message.content);
@@ -760,6 +1110,7 @@ export class FeishuMessageChannel
     const card = await renderMessageCard(firstMessageContent, {
       streaming: false,
       uploadImage: this.uploadImage.bind(this),
+      maxVisibleSteps: this._maxVisibleSteps,
     });
     this._logOutboundMessage(message.session_id, message.content);
     const { data } = await this._client.im.message.create({
@@ -833,6 +1184,7 @@ export class FeishuMessageChannel
     const card = await renderMessageCard(firstMessageContent, {
       streaming,
       uploadImage: this.uploadImage.bind(this),
+      maxVisibleSteps: this._maxVisibleSteps,
     });
     if (!streaming) {
       this._logOutboundMessage(message.session_id, message.content);
@@ -1078,6 +1430,7 @@ export class FeishuMessageChannel
         {
           streaming: false,
           uploadImage: this.uploadImage.bind(this),
+          maxVisibleSteps: this._maxVisibleSteps,
         },
       );
       await this._client.im.message.reply({
@@ -1222,7 +1575,7 @@ export class FeishuMessageChannel
       ...(botIdentity !== undefined
         ? { botIdentity: this._channelIdentityFromBotIdentity(botIdentity) }
         : {}),
-      groupBotAliases: this.config.groupBotAliases ?? [],
+      groupBotAliases: this._groupBotAliases(),
     }).normalizeMessageEvent({
       ...receivedMessage,
       sender,
@@ -2061,7 +2414,17 @@ export class FeishuMessageChannel
     }
     const name = firstString(chat.name, chat.i18n_names);
     const displayName = firstString(chat.name, chat.description);
-    const profileChatType = firstString(chat.chat_type, chat.chat_mode, chatType);
+    const chatMode = firstString(chat.chat_mode);
+    const normalizedMode =
+      chatMode === "p2p"
+        ? "p2p"
+        : chatMode === "group" || chatMode === "topic"
+          ? "group"
+          : undefined;
+    const rawChatType = firstString(chat.chat_type);
+    const normalizedChatType =
+      rawChatType === "p2p" || rawChatType === "group" ? rawChatType : undefined;
+    const profileChatType = normalizedMode ?? normalizedChatType ?? chatType;
     const avatarUrl = firstString(chat.avatar, chat.avatar_url);
     const profileTenantKey = firstString(chat.tenant_key, tenantKey);
     return {
@@ -2076,7 +2439,7 @@ export class FeishuMessageChannel
   }
 
   private async _resolveBotIdentity(): Promise<void> {
-    if (this._getConfiguredBotIdentity() !== undefined) {
+    if (this._getConfiguredBotIdentity()?.displayName !== undefined) {
       return;
     }
     try {
@@ -2118,8 +2481,21 @@ export class FeishuMessageChannel
     }
   }
 
+  /**
+   * A configured bot id is authoritative; the profile Feishu reports at start
+   * fills in the name and avatar when it names the same bot, so a rename in
+   * Feishu reaches Luna on the next start.
+   */
   private _getBotIdentity(): FeishuBotIdentity | undefined {
-    return this._getConfiguredBotIdentity() ?? this._resolvedBotIdentity;
+    const configured = this._getConfiguredBotIdentity(), resolved = this._resolvedBotIdentity;
+    if (configured === undefined) return resolved;
+    if (resolved === undefined || configured.displayName !== undefined
+      || (configured.openId !== undefined && configured.openId !== resolved.openId)) return configured;
+    return {
+      ...configured,
+      ...(resolved.displayName !== undefined ? { displayName: resolved.displayName } : {}),
+      ...(resolved.avatarUrl !== undefined ? { avatarUrl: resolved.avatarUrl } : {}),
+    };
   }
 
   private _getConfiguredBotIdentity(): FeishuBotIdentity | undefined {
@@ -2157,7 +2533,12 @@ export class FeishuMessageChannel
   }
 
   private _configuredBotDisplayName(): string | undefined {
-    return firstString(...(this.config.groupBotAliases ?? []));
+    return firstString(...this._groupBotAliases());
+  }
+
+  private _groupBotAliases(): readonly string[] {
+    const aliases = this.config.groupBotAliases;
+    return typeof aliases === "function" ? aliases() : aliases ?? [];
   }
 
   private async _markProcessing(messageId: string): Promise<void> {
@@ -2888,8 +3269,8 @@ export class FeishuMessageChannel
           message_id: replyTarget,
         },
         data: {
-          msg_type: "text",
-          content: JSON.stringify({ text: this._operationContent(operation) }),
+          msg_type: "post",
+          content: markdownPostContent(this._operationContent(operation)),
           reply_in_thread: true,
         },
       });
@@ -2998,14 +3379,12 @@ export class FeishuMessageChannel
               this._operationContent(operation),
               operation.assetBasePath,
             )
-          : JSON.stringify({ text: this._operationContent(operation) });
+          : markdownPostContent(this._operationContent(operation));
     const msgType = operation.batchSummaryCard
       ? "interactive"
       : statusCard
         ? "interactive"
-        : this._operationHasMarkdownImage(operation)
-          ? "post"
-          : "text";
+        : "post";
     const replyTargetMessageId =
       testInjectReplyTargetMessageId(inbound) ??
       operation.targetMessageId ??
@@ -3096,12 +3475,18 @@ export class FeishuMessageChannel
           markdown += this._signOutboundArtifactLinks(text.replace(/<(?=\/?at\b)/gi, "&lt;"));
           text = "";
         };
-        for (const block of reply.content) {
+        for (let blockIndex = 0; blockIndex < reply.content.length; blockIndex++) {
+          const block = reply.content[blockIndex]!;
           if (block.type === "mention") {
             const user_id = addresses[index++];
             if (!user_id) throw new ProviderDeliveryRejected("Inline mention address is missing");
             flushText();
             markdown += formatFeishuAtTag(user_id);
+            const nextBlock = reply.content[blockIndex + 1];
+            const nextPreview = nextBlock?.type === "text" ? nextBlock.text : nextBlock ? " " : "";
+            if (nextPreview.length > 0 && !/^[\s,.:;!?，。：；！？、)\]）】》]/.test(nextPreview)) {
+              markdown += " ";
+            }
           } else if (block.type === "image") {
             const path = this._resolveArtifactImagePath(block.artifactRef);
             if (!path) throw new ProviderDeliveryRejected(`Image artifact is unavailable: ${block.artifactRef}`);
@@ -3121,8 +3506,70 @@ export class FeishuMessageChannel
           throw new ProviderDeliveryRejected(`Image artifact is unavailable: ${block.artifactRef}`);
       }
       if (reply.presentation === "card") {
-        const card = await renderMessageCard([{ type: "text", text: this._operationContent(operation) }],
-          { streaming: false, ...this._imageRenderOptions(operation) });
+        const hasActions = reply.content.some(b => b.type === "actions");
+        const contentWithoutActions = hasActions
+          ? reply.content.filter(b => b.type !== "actions")
+          : reply.content;
+        const bodyText =
+          contentWithoutActions.length > 0
+            ? this._signOutboundArtifactLinks(
+                replyMarkdown({
+                  ...reply,
+                  ...(reply.title ? { title: undefined } : {}),
+                  content: contentWithoutActions,
+                }),
+              )
+            : this._operationContent(operation);
+        const card = await renderMessageCard(
+          [{ type: "text", text: bodyText }],
+          { streaming: false, ...this._imageRenderOptions(operation) },
+        );
+        card.config!.streaming_mode = false;
+        const actionBlocks = reply.content.filter(b => b.type === "actions");
+        const stackActions = actionBlocks.some(b =>
+          shouldStackActionCardButtons(b.options),
+        );
+        if (hasActions) {
+          card.config!.width_mode = stackActions ? "default" : "compact";
+        }
+        if (reply.title) {
+          card.header = hasActions
+            ? {
+                icon: {
+                  tag: "standard_icon",
+                  token: "bell_outlined",
+                  color: "blue",
+                },
+                title: { tag: "plain_text", content: reply.title },
+                template: "wathet",
+              }
+            : {
+                title: { tag: "plain_text", content: reply.title },
+                template: reply.template === "result" ? "blue" : "indigo",
+              };
+        }
+        for (const block of actionBlocks) {
+          card.body.elements.push({ tag: "hr", margin: "8px 0 4px 0" });
+          const actionButtons: ButtonElement[] = block.options.map((option, idx) => ({
+            tag: "button" as const,
+            text: { tag: "plain_text" as const, content: option },
+            type:
+              idx === 0
+                ? ("primary_filled" as const)
+                : /^(婉拒|拒绝|驳回|decline|reject)$/i.test(option.trim())
+                  ? ("danger" as const)
+                  : ("default" as const),
+            behaviors: [
+              {
+                type: "callback" as const,
+                value: { requestId: block.requestId, option },
+              },
+            ],
+          }));
+          card.body.elements.push(
+            ...buildActionCardElements(actionButtons, stackActions),
+          );
+        }
         return { msg_type: "interactive", content: JSON.stringify(card) };
       }
       const only = reply.content[0];
@@ -3133,7 +3580,7 @@ export class FeishuMessageChannel
     }
     if (this._operationHasMarkdownImage(operation)) return { msg_type: "post",
       content: await this._renderPostContentWithImages(this._operationContent(operation), operation.assetBasePath) };
-    return { msg_type: "text", content: JSON.stringify({ text: this._operationContent(operation) }) };
+    return { msg_type: "post", content: markdownPostContent(this._operationContent(operation)) };
   }
 
   private _operationContent(
@@ -3206,8 +3653,9 @@ export class FeishuMessageChannel
     const path = signedArtifactPreviewUrl({
       artifactId,
       now: Date.now(),
+      ttlMs: resolveArtifactSignedUrlTtlMs(this.config.db),
     });
-    const publicUrl = config.service.publicUrl?.trim();
+    const publicUrl = resolvePublicBaseUrl(this.config.db);
     if (!publicUrl) {
       return path;
     }
@@ -3242,12 +3690,14 @@ export class FeishuMessageChannel
     operation: Pick<OutboundChannelOperation, "assetBasePath">,
   ): {
     uploadImage: (path: string) => Promise<string>;
-    resolveImagePath: (path: string) => string | undefined;
+    resolveImagePath: (imagePath: string) => string | undefined;
+    maxVisibleSteps: number;
   } {
     return {
       uploadImage: this.uploadImage.bind(this),
       resolveImagePath: (imagePath: string) =>
         this._resolveOutboundImagePath(imagePath, operation.assetBasePath),
+      maxVisibleSteps: this._maxVisibleSteps,
     };
   }
 
@@ -3312,7 +3762,7 @@ export class FeishuMessageChannel
       if (normalized === "") {
         return;
       }
-      paragraphs.push([{ tag: "text", text: normalized }]);
+      paragraphs.push([{ tag: "md", text: normalized }]);
     };
 
     for (const match of text.matchAll(imageRegex)) {
@@ -3348,7 +3798,7 @@ export class FeishuMessageChannel
 }
 
 type FeishuPostParagraph = Array<
-  | { readonly tag: "text"; readonly text: string }
+  | { readonly tag: "md"; readonly text: string }
   | { readonly tag: "img"; readonly image_key: string }
 >;
 
@@ -3965,4 +4415,12 @@ async function readDownloadedImageDimensions(path: string): Promise<{
     // A missing or unsupported image can still be represented by its reference.
     return {};
   }
+}
+
+/**
+ * Replies go out as a rich-text post with one `md` element: Feishu renders its Markdown (bold,
+ * lists, code, links, @ mentions), while a `text` message would show the asterisks and backticks.
+ */
+export function markdownPostContent(markdown: string): string {
+  return JSON.stringify({ zh_cn: { content: [[{ tag: "md", text: markdown }]] } });
 }

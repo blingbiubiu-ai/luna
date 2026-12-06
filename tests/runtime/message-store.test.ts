@@ -1,4 +1,4 @@
-import {fixtureSessionOwnership} from "../helpers/platform-fixtures";
+import {fixtureSessionOwnership,fixtureUser} from "../helpers/platform-fixtures";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +19,7 @@ import { MessageStore } from "../../src/sessions/message-store";
 import { SessionStore } from "../../src/sessions/session-store";
 import { SessionTimelineReader } from "../../src/sessions/session-timeline-reader";
 import { SessionTimelineStore } from "../../src/sessions/session-timeline-store";
-import { appendBackfillMessage } from "../../src/work/group-join-backfill-persistence";
+import { appendBackfillMessage } from "../../src/sessions/inbound/group-join-backfill-persistence";
 
 let homes: string[] = [];
 
@@ -29,7 +29,7 @@ async function openFreshDatabase(): Promise<DataConnection<typeof schema>> {
   mkdirSync(join(home, "data"), { recursive: true });
   writeFileSync(
     join(home, "config.yaml"),
-    "messaging:\n  default_channel_id: fake\n  channels: []\n",
+    "{}\n",
   );
   const config = await import("../../src/shared/config/index");
   config.setLunaHome(home);
@@ -933,8 +933,11 @@ function sessionRow(db: import("../../src/data").DrizzleDB,input: {
   readonly threadKey?: string | null;
   readonly parentSessionId?: string | null;
 }): typeof sessions.$inferInsert {
+  const ownership = fixtureSessionOwnership(db,"feishu",input.channelId);
+  // The session's creator is a user of the session's Agent.
+  fixtureUser(db, ownership.agent_id, "user-1");
   return {
-    ...fixtureSessionOwnership(db,"feishu",input.channelId),
+    ...ownership,
     id: input.id,
     surface_key: input.surfaceKey,
     channel_type: "feishu",

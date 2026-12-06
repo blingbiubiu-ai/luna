@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { AgentConfigDashboardView } from "../src/app/settings/agent-config-dashboard";
+import { AgentConfigDashboardView, extractSavedRevisionTarget } from "../src/app/settings/agent-config-dashboard";
 
 const types = [
   { type: "claude", label: "Claude", defaultResumeOnModelChange: true, allowedCustomPrefixes: ["ANTHROPIC_"], envFields: [] },
@@ -24,7 +24,8 @@ describe("AgentConfigDashboardView", () => {
     expect(html).toContain("Claude");
     expect(html).toContain("Codex");
     expect(html).not.toContain("Codex (fixed args)");
-    expect(html).toContain("New Profile");
+    expect(html).toContain("添加模型");
+    expect(html).toContain("手动配置 API");
     expect(html).not.toContain("<textarea");
     expect(html).toContain("Search profiles");
   });
@@ -41,6 +42,7 @@ describe("AgentConfigDashboardView", () => {
         id: "revision-1",
         revisionNumber: 1,
         model: "gpt-5",
+        executionDriver: "pty" as const,
         resumeOnModelChange: true,
         env: { OPENAI_BASE_URL: "https://api.example.test/v1" },
         secrets: { OPENAI_API_KEY: { configured: true, updatedAt: 1 } },
@@ -52,7 +54,7 @@ describe("AgentConfigDashboardView", () => {
       },
     };
     const html = renderToStaticMarkup(createElement(AgentConfigDashboardView, {
-      status: { status: "ready", active: { profileId: "profile-1", revisionId: "revision-0", name: "Primary Codex", agentType: "codex", model: "gpt-5", resumeOnModelChange: true } },
+      status: { status: "ready", active: { profileId: "profile-1", revisionId: "revision-0", name: "Primary Codex", agentType: "codex", model: "old-active-model", resumeOnModelChange: true } },
       types,
       profiles: [profile],
       onCreate: async () => undefined,
@@ -63,6 +65,7 @@ describe("AgentConfigDashboardView", () => {
     expect(html).toContain("Current Agent");
     expect(html).toContain("Primary Codex");
     expect(html).toContain("gpt-5");
+    expect(html).toContain("old-active-model</h2>");
     expect(html).toContain("Configured (write-only)");
     expect(html).toContain("Test connection");
     expect(html).toContain("Test the connection before activation");
@@ -70,6 +73,64 @@ describe("AgentConfigDashboardView", () => {
     expect(html).toContain("Earlier revision active");
     expect(html).toContain("Connection failed");
     expect(html).toContain("Provider rejected credentials (401)");
+    expect(html).toContain("Interactive PTY (pty)");
     expect(html).toContain("Edit");
+    expect(html).toContain("Delete Primary Codex");
+    expect(html).toContain("Active profiles cannot be deleted");
+  });
+
+  test("extractSavedRevisionTarget resolves both create-profile and create-revision payloads", () => {
+    expect(extractSavedRevisionTarget({ profile: { id: "p-1", latestRevision: { id: "r-1" } } })).toEqual({
+      profileId: "p-1",
+      revisionId: "r-1",
+    });
+    expect(extractSavedRevisionTarget({ revision: { id: "r-2", profileId: "p-1" } })).toEqual({
+      profileId: "p-1",
+      revisionId: "r-2",
+    });
+    expect(extractSavedRevisionTarget({ revision: { id: "r-3" } }, "p-fallback")).toEqual({
+      profileId: "p-fallback",
+      revisionId: "r-3",
+    });
+    expect(extractSavedRevisionTarget(undefined)).toBeNull();
+  });
+
+  test("allows managing account-level profiles when no active Agent exists yet", () => {
+    const profile = {
+      id: "profile-ready",
+      name: "Account Codex",
+      agentType: "codex" as const,
+      deletedAt: null,
+      createdAt: 1,
+      updatedAt: 1,
+      latestRevision: {
+        id: "revision-ready",
+        revisionNumber: 1,
+        model: "gpt-5",
+        executionDriver: "pty" as const,
+        resumeOnModelChange: true,
+        env: { OPENAI_BASE_URL: "https://api.example.test/v1" },
+        secrets: {},
+        configFingerprint: "fingerprint",
+        validationState: "valid",
+        validationResult: null,
+        validatedAt: 1,
+        createdAt: 1,
+      },
+    };
+    const html = renderToStaticMarkup(createElement(AgentConfigDashboardView, {
+      status: { status: "setup_required", active: null },
+      types,
+      profiles: [profile],
+      onCreate: async () => undefined,
+      onTest: async () => undefined,
+      onDelete: async () => undefined,
+    }));
+    expect(html).not.toContain("Agent setup required");
+    expect(html).toContain("你可以先添加并测试账号级模型配置；新建启用中的 Agent 后即可设为默认。");
+    expect(html).toContain("Account Codex");
+    expect(html).toContain("添加模型");
+    expect(html).toContain("手动配置 API");
+    expect(html).toContain("新建启用中的 Agent 后即可设为默认");
   });
 });

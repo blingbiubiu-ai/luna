@@ -17,9 +17,41 @@ Dashboard pages consume projections from Service routes:
 
 Projection code should prepare stable UI data while keeping authorization and signing in Service.
 
+List endpoints (`GET /api/sessions`, `GET /api/tasks`, `GET /api/users`, `GET /api/groups`) return lightweight summary projections computed from SQL aggregations and boundary rows without scanning full `messages` payloads or embedding detail subtrees. Heavy detail payloads — session `contextPacks` / `launchContextPacks` / `seedRecords`, task `timeline` / `contextPacks` / `runContextSummaries` / full `runs` (`materializedPrompt`, `inputSnapshot`) / inline `artifacts.content` / `subscriptions`, user group memberships and authorization grants, and group `members` — are returned only by their respective `/:id` detail endpoints.
+
+## Platform Shell
+
+Every page shows a platform rail at the far left: the Luna brand, Agents (`/`; also
+active inside any Agent), the signed-in account's resources — 模型 (`/account/models`),
+插件 (`/account/plugins`) and Workers (`/account/workers`) — then 平台管理
+(`/platform`) only when `GET /api/auth/me` reports `isPlatformAdmin`, and the
+account menu (profile and log out) at the bottom. There is no Agent list page:
+`/` opens the first Agent the user can access, or, when there is none, offers 新建
+Agent. Agent pages (`/agent/*`, Agent router) add a collapsible Agent sidebar beside
+the rail, headed by an Agent switcher (other Agents and 新建 Agent) and grouped into
+运行, 工作空间, 用户与权限 and 运行环境. Account and platform pages show only the rail.
+Account pages hold resources shared by all of the account's Agents. The model page
+manages account-level profiles, connection tests, and Provider logins even before any
+Agent exists; once the account has active Agents, activating a default model applies to
+all of them (and `?agent=` selects which Agent's current default status is shown). The
+plugin page and its model logins are account-level and need no Agent. The
+former Agent addresses (`settings/agents`, `settings/workers`, `plugins`) open the account
+page for that Agent, keeping query parameters such as a model login callback.
+
+平台管理 is an administrator-only console with its own menu: 全局概览 (`/platform/overview`, backed by `GET /api/platform/overview` for cross-account runtime health, active jobs, channels, accounts/Agents/Shadows, global tasks/sessions/messages, platform-managed Worker capacity and pending placements, plugin status, attention alerts, recent active Agents, and Worker pool state), 插件管理 (`/platform/plugins`), 托管容器 (`/platform/hosted`, backed by the unified `/api/workers`, `/api/worker-specs`, and `/api/placements` APIs; see [Workers and Placements](workers-and-placements.md)), 账号管理 (`/platform/accounts`) and 平台设置
+(`/platform/settings`); `/platform` opens the first (`/platform/overview`). The console checks the
+administrator flag before mounting any section.
+The rail stays mounted across all pages and the Agent router and platform pages share
+one browser history, so rail and sidebar navigation switch content without a page load. Platform pages
+check the administrator flag and the platform APIs enforce that authority themselves.
+
 ## Plugins View
 
-The Plugins page presents a searchable list of compact plugin cards and an overview
+Plugin installation is a console section: 插件管理 (`/platform/plugins`, detail at
+`/platform/plugins/:pluginId`) for platform administrators. The account 插件 page only
+enables and configures already-installed plugins for the account.
+
+The platform plugin page presents a searchable list of compact plugin cards and an overview
 of available, running, and pending-restart counts. Running state comes from
 installation `activeState`; the enable switch represents `desiredState`. A
 pending change never implies that the running plugin has already changed.
@@ -29,11 +61,48 @@ version history are shown on the detail page. Mutations disable conflicting acti
 while in flight, display failures inline, and reload installation state after success.
 The service remains the source of truth for installation and restart semantics.
 
+Platform settings (`/platform/settings`) are administrator-only, like platform
+plugins and accounts, and are reached from the console menu. Direct navigation
+checks that authority before mounting the settings workspace or querying its
+configuration. The full `/api/platform-settings` read and all writes require
+administrator authentication. Worker onboarding reads only the advertised
+Service origin from `/api/platform-settings/worker-connection`, which remains
+available to signed-in Dashboard accounts and exposes no other settings.
+
+Agent plugin details use an installed-plugin sidebar and capability-driven overview,
+model directory and configuration sections. Core renders these sections from the
+generic Provider catalog; plugins do not supply Dashboard components. Enablement
+and JSON/secret changes use revision-checked Service writes. Section changes retain
+unsaved configuration and authorization polling, and a dirty draft prevents a
+conflicting enablement change.
+
+## Model Configuration
+
+The model workspace shows the actual active revision separately from the latest
+saved configurations. Saved rows retain connection validation, activation and
+version semantics, while a Provider directory and account sidebar share the
+Agent/plugin/Provider/Worker-scoped catalog with plugin details.
+
+Adding a model uses two steps: choose a logged-in Provider model or enter manual
+API connection fields, then confirm the name and execution options. Provider
+selection binds the existing account/credential/release reference automatically.
+Deep links preselect only an owned, ready source and a model in its catalog.
+Manual edits preserve write-only secrets unless explicitly replaced; switching
+to a Worker Provider clears retained manual gateway URL/Key. Saving creates a
+revision; the real connection test must pass before that revision can activate.
+
+The confirmation step exposes terminal type directly: TUI maps to the existing
+`pty` execution driver, and stdio maps to `stdio`. New Dashboard configurations
+default to TUI. Editing preserves the revision's saved driver, and legacy
+revisions without a driver retain their stdio behavior. Existing configuration
+and activation records are not migrated by this UI default.
+
 ## Session View
 
-The session list defaults to current conversations and keeps sessions from retired bot bindings available under Historical Bindings. Both views use the selected Shadow and search filter. Feishu group conversations and topics have distinct labels.
+The session workspace is a two-column Feishu-style chat workbench (collapsing into separate list and detail screens below `760px`):
 
-Session views show the conversation timeline, referenced messages, context packs, Main Runner decisions, prompts, actions, and related artifacts.
+- **Left conversation list**: mixes group chats, direct chats, and local Dashboard sessions in one activity-ordered stream with filter tabs (`全部 / 群聊 / 私聊 / 旁听中`), search, and optional Historical Bindings toggle when retired bindings exist. Main topic sessions (`parentSessionId`) nest inline under their parent group chat: collapsed groups summarize topic and attention counts, while expanded groups rank active/waiting/failed topics ahead of idle ones (`3` shown initially, `+10` per expansion, keeping the currently open topic visible).
+- **Right conversation detail**: displays the group/peer avatar, member count, topic breadcrumb back to the parent group, Shadow/channel/Worker metadata, per-group ambient listening switch (`旁听` / `旁听整个群`), Open TUI link, and a `⋯` menu (`复制会话 ID`, `查看 Runner 上下文`, and secondary-confirmed `删除会话`). Messages render as Feishu-style bubbles with inline quote blocks (`replyQuote`), dashed ambient-listening batch cards, rich status/final-answer cards, hover timestamps, and hover debug copy controls for timeline entry/message IDs and turn Main Runner prompts. The composer sends on `Enter` and inserts a newline on `Shift+Enter`.
 
 The session timeline loads the newest page from Service on entry, then requests older pages with a cursor as the operator scrolls up. Pages preserve chronological order and keep turn groups intact. The dashboard preserves the visible position when prepending older entries.
 
@@ -54,12 +123,14 @@ These distinctions matter for debugging because they explain why a message was v
 
 ## Task View
 
-Task views show durable work state:
+Task views show durable work state across two coordinated screens:
 
-- task status, title, summary, context, and subscriptions.
-- task runs, materialized prompts, runner status, and terminal state.
-- source context packs and task timeline events.
-- artifact outputs, including reports, images, files, and previews.
+- **Task list (`/agent/:agentId/tasks`)**: displays live queue pulse status, clickable status summary tiles, segmented status tabs (`All / Running / Waiting / Completed / Failed / Cancelled`, deriving `Waiting` when `taskContext.pendingQuestions` is non-empty while idle, and distinguishing `Suspended` (`waiting_external` or scheduled `wakeAt`) from `Waiting` (`waiting_user` / confirmation questions) on individual task badges), type/priority/Shadow filters, and a toggle between grouped focus/archive view (`Active & needs attention` ahead of `Recently finished`) and flat activity-stream view. Each row surfaces linked session provenance, pause reason and next scheduled wake-up time (`wakeAt`) when suspended, latest run/runner/duration, artifact counts, participant avatars, and an `Open TUI` shortcut; clicking anywhere on a row opens its full task detail page directly.
+- **Task detail (`/agent/:agentId/tasks/:taskId`)**: uses a full-width two-column workbench with a unified hero header (`Back to tasks`, status/type/priority pills distinguishing `Suspended` vs `Waiting`, vital run/artifact/activity metrics, `Open TUI`, copyable Task ID, contextual suspension/wake-up/waiting/error callouts, and `Operation Trace` summaries), localized main-stage tabs (`Timeline` with per-run filtering, `Report`, `Runs`, `Artifacts`, and `Context`), and a persistent right-hand inspector rail showing task overview metadata (including `blockReason` and next `wakeAt` timestamp when waiting), linked sessions (distinguishing `Primary session` from `Silent watcher` / `Result watcher` / `Progress watcher` and `Source session`), work session, participants, and channel notification subscriptions:
+  - task status, block/wake metadata (`blockReason`, `wakeAt`, `wakeReason`), title, summary, context, and subscriptions.
+  - task runs, materialized prompts, runner status, pause/cancel/error reasons, and terminal state.
+  - source context packs and task timeline events.
+  - artifact outputs, including reports, patches, logs, images, files, and previews.
 
 Task artifacts should be listed independently from the LLM text body. Status cards may include direct LLM output, but complete report links should come from recorded task artifacts when they exist.
 
@@ -109,6 +180,8 @@ Rules:
 - `src/dashboard-api/tasks.ts`
 - `src/dashboard-api/local-paths.ts`
 - `apps/dashboard/src/app/sessions/session-detail-view.tsx`
+- `apps/dashboard/src/app/tasks/index.tsx`
+- `apps/dashboard/src/app/tasks/task-detail-view.tsx`
 - `apps/dashboard/src/artifact-preview-main.tsx`
 
 ## Removed usage dashboard
@@ -119,15 +192,17 @@ lookup and macOS Keychain credential reader have been removed. Runner token
 accounting and shared model-context UI components are independent of this page.
 
 Knowledge search debounces input for 300 ms and waits for IME composition to finish.
-The search form supports Enter and the search button, with filename filtering and
-workspace content grep results presented separately. Pending, empty, and failed
+The search form supports Enter and the search button. File browsing loads one
+directory at a time on expansion. Filename and content search run on Service,
+independent of expanded directories, and return bounded results separately; the
+browser no longer downloads a recursive glob to filter filenames. Pending, empty, and failed
 requests have explicit feedback; failed queries can be retried by submitting again.
 
 The dashboard pages, shared forms and dialogs, and standalone artifact preview use a React locale context with
 English and Simplified Chinese dictionaries. A header language menu persists the
 choice in `luna-ui-language`; first use follows the browser language. Translation
 applies to UI labels only, preserving document contents, paths, IDs, and raw errors.
-The service-rendered login page shares the same language preference and provides its own selector.
+The service-rendered login page (`/login`) shares the same language preference and provides its own selector. When Feishu OAuth is configured and enabled, `/login` promotes the primary Feishu Login button (`/api/auth/feishu/start`) and keeps local access-token login inside a collapsible fallback disclosure; when Feishu OAuth is not yet configured, `/login` leads with the access-token form and renders a secondary Feishu Login entry that guides the operator to configure Feishu credentials in `/platform/settings`. Platform administrators and the built-in Super Administrator (`local-dashboard-user`) manage platform-wide runtime settings on `/platform/settings` without restarting Service: general access & timezone (`general.publicBaseUrl` shared by Feishu OAuth callbacks and signed Feishu artifact preview links, `general.artifactSignedUrlTtlMs` controlling signed artifact preview/content link expiry across Dashboard, API, and Feishu, plus `general.timezone`), Feishu OAuth credentials (`App ID`, encrypted `App Secret`, `feishuHost`, and copyable Redirect URI), plugin marketplace Git source (`marketplace.gitUrl` and `branch`), execution & retry limits (`execution.containerTimeoutMs`, `execution.taskTimeoutMs`, and `maxTransientRetries`), memory maintenance intervals & quotas (`memory.*`), Feishu card step cap & `union_id` developer mappings (`messaging.maxVisibleSteps` and `feishuDevelopers`), expired process-data pruning (`retention.enabled`, `retention.retentionDays`, and `retention.intervalMinutes`), and orphan cleanup, along with the administrator entry to `/platform/accounts` for viewing platform accounts, granting/revoking Feishu platform administrators, and disabling or deleting accounts.
 Dynamic presentation labels and counts use the locale context; authorization paths,
 API payloads, user-entered names, models, document contents and diagnostics remain unchanged.
 
@@ -145,10 +220,30 @@ routes. Release packages and systemd use the same static asset location.
 
 ## Workers
 
-The Agent owner manages the default Dashboard identity and digital Shadows at `/agent/<agentId>/settings/channels`. The creation form accepts a Shadow name and optional Feishu bot settings. If the bot cannot be bound after the Shadow is created, the form can retry the binding on the same Shadow.
+The Agent owner manages the default Dashboard identity and digital Shadows at `/agent/<agentId>/settings/channels`. Each
+Shadow (the body first) is one card: name, bot binding and a "⋯" menu (edit settings, reset system
+disk, disable or resume, delete), then its runtime environment: state (running, stopped or not
+created), the root switch, Worker, resources, whether the image is current, active tasks, and
+Terminal / Desktop / Root terminal buttons. Opening a console narrows the cards to a compact
+column and shows the consoles as tabs beside it; a stopped or not-yet-created container is
+provisioned first. There is no separate Containers page; `/settings/containers` redirects here. Live AI pseudo-terminal (PTY) sessions and dormant resumable runner contexts are inspected separately in the TUI Workbench at `/agent/<agentId>/terminals`, which resolves session titles from the live channel directory (group surface name or P2P peer identity/user display name) and task titles without duplicating the Shadow shell/desktop launcher cards. The creation form accepts a Shadow name and optional Feishu bot settings. If the bot cannot be bound after the Shadow is created, the form can retry the binding on the same Shadow.
 
-Each Shadow card opens an editor with the bot settings and the Shadow’s lifecycle actions. Removing the bot ends its binding and keeps the Shadow and its history. A saved bot configuration can be selected once its prior binding has been removed or its Shadow has been deleted.
+Each Shadow card opens an editor with bot settings, lifecycle actions, and a unified **「运行位置」** placement section backed by `/api/agents/:agentId/shadows/:shadowId/placement`: owners switch between **我的 Worker** (automatic scheduling or a specific owned Worker, optional preset spec or custom CPU/memory/disk limits, and a release confirmation with an opt-in data-purge checkbox defaulting to off) and **平台托管** (spec selection, pending/active/releasing status, disk usage, and release). Removing the bot ends its binding and keeps the Shadow and its history. Deleting a Shadow (or
+Agent) warns that its Worker data — container, HOME (login state, git/ssh, browser data,
+files), installed software, resource snapshots and `/data` volume — is removed for good
+while history stays, and requires typing the name to confirm. A saved bot configuration can be selected once its prior binding has been removed or its Shadow has been deleted.
 
-At `/agent/<agentId>/settings/workers`, the Agent owner can create a pairing code for that Agent, and see assigned Workers. The Worker CLI redeems the code and the Service assigns the Worker to that Agent. To assign an existing private Worker to another Agent, get a new code from that Agent and run bind again on the same Worker. The owner can remove an assignment from that Agent.
+The Workers page (`/account/workers`) and the platform hosted-nodes tab (`/platform/hosted`) share the same Worker card component (online/ready status, capacity bars, isolation badges, pause/resume, capacity editing, upgrade, and unbind) and the same binding dialog (parameterized by `manager: "account" | "platform"`). A pairing code binds a Worker to the account or to the platform manager. Running bind again with another code of the same manager keeps the Worker's identity. Unbinding removes a Worker from its manager (refused for the local Worker or while reserved/releasing placements exist).
 
-Platform administrators can pause or resume an assigned Worker from their Agent’s Workers page. The action applies to that Worker across its assignments.
+Pausing or resuming a Worker stops or reopens new placements for all of the account's Agents; accepted Jobs finish. The 插件 and 模型 pages on the rail show account-level data the same way.
+
+
+Task timeline uses `/api/tasks/:id/timeline/page`, polling loaded pages and loading older records on demand. Tool status updates one row and public text can be inspected in full. See [Progress notifications](progress-notifications.md).
+
+## Proactivity Center, Settings And Direct Task Schedules
+
+The Proactivity Center (`/agent/<agentId>/proactivity`, backed by `GET /api/proactivity/overview`, `POST /api/proactivity/heartbeats/:shadowId/trigger`, `POST /api/proactivity/requests/:requestId/answer`, and `POST /api/proactivity/requests/:requestId/cancel`) gives the Agent owner live visibility and manual controls over the Agent's self-layer and proactive communication loop without duplicating the Schedules page: per-Shadow heartbeat cursor, pending unread activity digest, latest summary, dedicated `"心跳"` session link and on-demand manual heartbeat wake-up; correlated `ask` and `handoff` ledger with interactive option buttons for pending asks, resolution status and cancellation; and quiet-hours `deferred` outbound queue plus recent `outbound_throttled` / `outbound_deferred` governance events. All scheduled work (`message.send`, `session.invoke`, and `task.run`) stays unified on `/agent/<agentId>/schedules`. The Agent Overview page (`/agent/<agentId>/`) also summarizes live proactivity counts, and the Sessions sidebar marks and filters self-driven (`心跳` / `记忆整理`) sessions under `自驱`.
+
+Platform administrators configure platform-wide proactivity defaults (`proactivity.heartbeatIntervalMs`, `heartbeatApprovalRequired`, `outboundPerSessionPerHour`, `outboundPerRecipientPerDay`, `outboundDedupWindowMs`, `quietHours`, `askDefaultExpiresMs`, and `scheduleFailureNotifyIntervalMs`) on `/platform/settings`. Each Agent owner can inherit those defaults, override individual intervals/quotas or the heartbeat approval switch (`heartbeatApprovalRequired`), or explicitly disable platform quiet hours (`quietHours: false`) under `/agent/<agentId>/settings/general` ("主动").
+
+The Schedules page (`/agent/<agentId>/schedules`) supports creating and editing direct background Task inspection schedules (`action.kind = "task.run"`, selecting a target Task of the scope) in addition to `message.send` and `session.invoke`, and displays a failure badge and detail banner whenever `lastFailure` is present on a schedule. Session timelines also surface `outbound_throttled` and `outbound_deferred` control events when proactive outbound governance intervenes. See [Agent Proactivity](agent-proactivity.md).

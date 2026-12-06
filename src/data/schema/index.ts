@@ -21,7 +21,9 @@ export * from "./sessions";
 export * from "./task-runs";
 export * from "./task-run-notifications";
 export * from "./tasks";
+export * from "./task-inbox-events";
 export * from "./timeline";
+export * from "./accounts";
 export * from "./users";
 export * from "./session-triggers";
 export * from "./session-commands";
@@ -43,10 +45,19 @@ export * from "./identity-bindings";
 export * from "./shadow-bot-bindings";
 export * from "./agent-lifecycle";
 
-export * from "./agent-documents";
 
-export * from "./agent-plugin-configs";
+export * from "./account-plugin-configs";
 export * from "./runner-resources";
-export * from "./agent-worker-access";
-export * from "./shadow-worker-routing";
+export * from "./workers";
 export * from "./shadow-model-selection";
+export * from "./agent-task-roles";
+
+export * from "./agent-memories";
+export * from "./lineage-memories";
+export * from "./shadow-root-access";
+export * from "./agent-settings";
+export * from "./chat-listening";
+export * from "./platform-auth-settings";
+export * from "./platform-settings";
+export * from "./proactivity";
+export * from "./registration-invites";

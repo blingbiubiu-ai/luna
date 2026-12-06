@@ -27,7 +27,8 @@ test("verified bots use distinct Shadow identities and keep credentials encrypte
  const second=new AgentStore(db.db).createShadow(actor,agentId,{name:"Second"},"second");
  const two=await store.save({...scoped(),shadowId:second.id,id:"second",appId:"cli_second"},actor);
  expect(one.botUserId).toBe(new AgentStore(db.db).shadow(shadowId).replyUserId);
- expect(one.shadow).toEqual({id:shadowId,name:"Bot Shadow",status:"active"});
+ // The Shadow takes its verified bot's name until the owner renames it.
+ expect(one.shadow).toEqual({id:shadowId,name:"Feishu Name",status:"active"});
  expect(two.botUserId).toBe(second.replyUserId);
  expect(two.botUserId).not.toBe(one.botUserId);
  const mergedBots = db.db.select().from(schema.users).where(eq(schema.users.kind, "bot")).all();
@@ -40,7 +41,8 @@ test("verified bots use distinct Shadow identities and keep credentials encrypte
 });
 test("blank secret preserves credentials, invalid changes are not persisted, offline disable works",async()=>{
  await store.save(scoped(),actor);await store.save({...scoped(),appSecret:"",name:"Renamed"},actor);expect(verified.at(-1)).toBe(input.appSecret);
- await expect(store.save({...scoped(),appSecret:"invalid"},actor)).rejects.toThrow();expect(store.list()[0]?.name).toBe("Renamed");
+ // A verified bot names its channel; a name typed in the form does not stick.
+ await expect(store.save({...scoped(),appSecret:"invalid"},actor)).rejects.toThrow();expect(store.list()[0]?.name).toBe("Feishu Name");
  const count=verified.length;await store.save({...scoped(),appSecret:"",enabled:false},actor);expect(verified.length).toBe(count);expect(store.runtimeConfigs()).toHaveLength(0);
 });
 test("binding retirement preserves history and stops runtime loading until explicitly rebound",async()=>{
@@ -82,11 +84,10 @@ test("replacing a Shadow's Feishu application preserves history and rejects old 
  expect(() => sessions.requireReplyUserId(otherSession.id)).toThrow("session_binding_mismatch");
  expect(sessions.requireReplyUserId(newSession.id)).toBe(agents.shadow(shadowId).replyUserId);
 });
-test("owner, default Shadow and active binding constraints are transactional",async()=>{
+test("owner and active binding constraints are transactional",async()=>{
  const other=fixtureAgent(db.db,"other-owner");
  await expect(store.save(scoped(),"other-owner")).rejects.toThrow("agent_access_denied");
  await expect(store.save({...scoped(),shadowId:other.defaultShadowId},actor)).rejects.toThrow("scope_mismatch");
- await expect(store.save({...scoped(),shadowId:new AgentStore(db.db).get(agentId).defaultShadowId},actor)).rejects.toThrow("default_shadow_dashboard_only");
  expect(store.list()).toHaveLength(0);
  await store.save(scoped(),actor);
  await expect(store.save({...scoped(),id:"duplicate",appId:"cli_duplicate"},actor)).rejects.toThrow("shadow_already_bound");
@@ -95,7 +96,7 @@ test("owner, default Shadow and active binding constraints are transactional",as
 test("configuration endpoints require Agent owner and apply saved configuration",async()=>{
  let reloaded="";const routes=createChannelConfigRoutes({db:db.db,store,reload:async id=>{reloaded=id;}});
  expect((await routes.request("/")).status).toBe(401);
- const app=new Hono().use("*",async(c,next)=>{c.set("dashboardAuthSession" as never,{authenticated:true,user:{id:actor,name:"Owner",provider:"local"}} as never);c.set("lunaRequestAuthKind" as never,"dashboard-cookie" as never);await next();}).route("/channels",routes);
+ const app=new Hono().use("*",async(c,next)=>{c.set("dashboardAuthSession" as never,{authenticated: true, account: {id:actor,name:"Owner",provider:"local"}} as never);c.set("lunaRequestAuthKind" as never,"dashboard-cookie" as never);await next();}).route("/channels",routes);
  const result=await app.request("/channels",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(scoped())});expect(result.status).toBe(200);expect(await result.text()).not.toContain(input.appSecret);expect(reloaded).toBe(input.id);
  expect((await app.request("/channels")).status).toBe(400);
  const own = await app.request(`/channels?agentId=${agentId}`);
@@ -175,7 +176,8 @@ test("adding a Feishu bot creates its Shadow only after verification and retries
  expect(store.list()).toHaveLength(0);
 
  const added = await store.save(request, actor);
- expect(added.shadow).toMatchObject({name: input.name, status:"active"});
+ // A new Shadow is called what its bot is called in Feishu.
+ expect(added.shadow).toMatchObject({name: "Feishu Name", status:"active"});
  expect(agents.listShadows(actor, agentId)).toHaveLength(initialCount + 1);
  const edited = await store.save({...request, name:"Updated", appSecret:""}, actor);
  expect(edited.bindingId).toBe(added.bindingId);
@@ -202,4 +204,30 @@ test("a saved bot can move to an existing Shadow after its original Shadow is de
  expect(rebound.bindingId).not.toBe(original.bindingId);
  expect(agents.shadow(shadowId).status).toBe("deleted");
  expect(store.runtimeConfigs()).toHaveLength(1);
+});
+test("a channel whose secret cannot be decrypted is reported on its own; the others still run",async()=>{
+ await store.save(scoped(),actor);
+ const second=new AgentStore(db.db).createShadow(actor,agentId,{name:"Second"},"second-bot");
+ await store.save({...scoped(),shadowId:second.id,id:"second",appId:"cli_second"},actor);
+ // Corrupt one saved secret, as a lost or changed master key would.
+ db.db.update(schema.channelConfigs).set({secret:{...db.db.select().from(schema.channelConfigs).where(eq(schema.channelConfigs.id,input.id)).get()!.secret,authTag:Buffer.alloc(16).toString("base64")}}).where(eq(schema.channelConfigs.id,input.id)).run();
+ const runtime=store.runtimeChannels();
+ expect(runtime.unreadable).toEqual([{id:input.id,type:"feishu"}]);
+ expect(runtime.configs.map(config=>config.id)).toEqual(["second"]);
+ // Saving without a new secret says so instead of failing vaguely.
+ await expect(store.save({...scoped(),appSecret:""},actor)).rejects.toMatchObject({code:"channel_secret_unreadable"});
+ await expect(store.setEnabled(actor,agentId,input.id,true)).rejects.toMatchObject({code:"channel_secret_unreadable"});
+});
+test("turning a bot off and on leaves its Shadow active and re-checks the bot with Feishu",async()=>{
+ await store.save(scoped(),actor);
+ await store.setEnabled(actor,agentId,input.id,false);
+ expect(store.list()[0]?.enabled).toBe(false);
+ expect(new AgentStore(db.db).shadow(shadowId).status).toBe("active");
+ expect(store.runtimeConfigs()).toHaveLength(0);
+ const count=verified.length;
+ await store.setEnabled(actor,agentId,input.id,true);
+ expect(verified.length).toBe(count+1);
+ expect(store.list()[0]?.enabled).toBe(true);
+ expect(store.runtimeConfigs()).toHaveLength(1);
+ await expect(store.setEnabled("someone-else",agentId,input.id,false)).rejects.toThrow();
 });

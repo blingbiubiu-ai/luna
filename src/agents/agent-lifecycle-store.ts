@@ -11,14 +11,14 @@ export type AgentLifecycleJob = typeof agentLifecycleJobs.$inferSelect;
 export class AgentLifecycleStore {
   constructor(private readonly db: DrizzleDB) {}
 
-  request(actorUserId: string, target: {agentId: string; shadowId?: string}, status: AgentLifeStatus, key: string): AgentLifecycleJob {
+  request(accountId: string, target: {agentId: string; shadowId?: string}, status: AgentLifeStatus, key: string): AgentLifecycleJob {
     if (!key || key.trim() !== key || key.length > 200) throw new AgentError("invalid_idempotency_key", 400);
     const shadowId = target.shadowId ?? null;
     const hash = createHash("sha256").update(JSON.stringify([target.agentId, shadowId, status])).digest("hex");
     return this.db.transaction(tx => {
       const agents = new AgentStore(tx);
-      const agent = agents.requireOwner(actorUserId, target.agentId, {includeDeleted: true});
-      const prior = tx.select().from(agentLifecycleJobs).where(and(eq(agentLifecycleJobs.actorUserId, actorUserId), eq(agentLifecycleJobs.idempotencyKey, key))).get();
+      const agent = agents.requireOwner(accountId, target.agentId, {includeDeleted: true});
+      const prior = tx.select().from(agentLifecycleJobs).where(and(eq(agentLifecycleJobs.actorAccountId, accountId), eq(agentLifecycleJobs.idempotencyKey, key))).get();
       if (prior) {
         if (prior.requestHash !== hash) throw new AgentError("idempotency_conflict", 409);
         return prior;
@@ -36,7 +36,7 @@ export class AgentLifecycleStore {
       )).get();
       if (unfinished) throw new AgentError("lifecycle_pending", 409);
       const now = Date.now();
-      const job: AgentLifecycleJob = {id: randomUUID(), agentId: agent.id, shadowId, actorUserId,
+      const job: AgentLifecycleJob = {id: randomUUID(), agentId: agent.id, shadowId, actorAccountId: accountId,
         idempotencyKey: key, requestHash: hash, targetStatus: status,
         status: status === "active" ? "completed" : "pending", lastError: null,
         createdAt: now, completedAt: status === "active" ? now : null};
@@ -85,7 +85,34 @@ export class AgentLifecycleStore {
       target.shadowId ? eq(shadowBotBindings.shadowId, target.shadowId) : undefined)).all().map(row => row.id);
   }
 
-  async reconcile(job: AgentLifecycleJob, reloadChannel: (id: string) => Promise<void>, drainShadow: (scope: AgentScope) => Promise<void>): Promise<void> {
+  /**
+   * Of the placed Shadows, those that are deleted (or whose Agent is) with no lifecycle job
+   * still pending: their Worker data is left over and can be purged.
+   */
+  purgeable(placed: readonly AgentScope[]): AgentScope[] {
+    return placed.filter(scope => {
+      const shadow = this.db.select({status: agentShadows.status}).from(agentShadows).where(eq(agentShadows.id, scope.shadowId)).get();
+      const agent = this.db.select({status: lunaAgents.status}).from(lunaAgents).where(eq(lunaAgents.id, scope.agentId)).get();
+      if (shadow?.status !== "deleted" && agent?.status !== "deleted") return false;
+      return !this.db.select({id: agentLifecycleJobs.id}).from(agentLifecycleJobs)
+        .where(and(eq(agentLifecycleJobs.agentId, scope.agentId), eq(agentLifecycleJobs.status, "pending"))).get();
+    });
+  }
+
+  /**
+   * Of the Shadows a Worker holds, those this Service still knows: the Shadow belongs to
+   * the Agent and neither is deleted. A Worker removes the data of the rest.
+   */
+  live(scopes: readonly AgentScope[]): AgentScope[] {
+    return scopes.filter(scope => {
+      const shadow = this.db.select({agentId: agentShadows.agentId, status: agentShadows.status}).from(agentShadows).where(eq(agentShadows.id, scope.shadowId)).get();
+      const agent = this.db.select({status: lunaAgents.status}).from(lunaAgents).where(eq(lunaAgents.id, scope.agentId)).get();
+      return shadow !== undefined && agent !== undefined && shadow.agentId === scope.agentId && shadow.status !== "deleted" && agent.status !== "deleted";
+    });
+  }
+
+  async reconcile(job: AgentLifecycleJob, reloadChannel: (id: string) => Promise<void>, drainShadow: (scope: AgentScope) => Promise<void>,
+    purgeShadow?: (scope: AgentScope) => Promise<void>): Promise<void> {
     try {
       for (const id of this.channels(job)) await reloadChannel(id);
       if (this.db.select({id: runnerInvocations.id}).from(runnerInvocations).where(and(
@@ -98,6 +125,8 @@ export class AgentLifecycleStore {
       const shadows = job.shadowId ? [job.shadowId] : this.db.select({id: agentShadows.id}).from(agentShadows)
         .where(eq(agentShadows.agentId, job.agentId)).all().map(row => row.id);
       for (const shadowId of shadows) await drainShadow({agentId: job.agentId, shadowId});
+      // Deleting removes the Shadows' Worker data for good; Service history stays.
+      if (job.targetStatus === "deleted" && purgeShadow) for (const shadowId of shadows) await purgeShadow({agentId: job.agentId, shadowId});
       this.db.update(agentLifecycleJobs).set({status: "completed", lastError: null, completedAt: Date.now()})
         .where(and(eq(agentLifecycleJobs.id, job.id), eq(agentLifecycleJobs.status, "pending"))).run();
     } catch (error) {

@@ -61,6 +61,8 @@ export interface MainRunnerUserMessagesInput {
   readonly activationSourceMessage?: ActivationContextMessage;
   readonly activationContextMessages?: readonly ActivationContextMessage[];
   readonly requesterUserId?: string;
+  /** A listening turn: `messages` were overheard in a group chat and nobody addressed the Agent. */
+  readonly ambient?: true;
 }
 
 /**
@@ -70,6 +72,9 @@ export interface MainRunnerTaskResultInput {
   readonly type: "task_result";
   readonly sessionId: string;
   readonly taskId: string;
+  readonly surface?: "p2p" | "group" | "thread";
+  readonly requesterUserId?: string;
+  readonly sourceMessageId?: string;
   readonly result: TaskResultForMainRunner;
   readonly context: MainRunnerSessionContext;
 }
@@ -122,6 +127,9 @@ export interface MainRunnerContextPackItem {
   readonly source?: "message" | "reference";
   readonly reason: string;
   readonly displayOrder: number;
+  readonly via?: "request" | "message" | "schedule" | "routine" | "service";
+  readonly originSessionId?: string;
+  readonly correlationId?: string;
 }
 
 /**
@@ -132,6 +140,7 @@ export interface MainRunnerContextPack {
   readonly kind: string;
   readonly selectionStrategy: string;
   readonly items: readonly MainRunnerContextPackItem[];
+  readonly omittedOutOfBandCount?: number;
 }
 
 /**
@@ -141,15 +150,6 @@ export interface MainRunnerSessionContext {
   readonly sessionId: string;
   readonly launchSeed?: MainRunnerContextPack;
   readonly deltaContext?: MainRunnerContextPack;
-  readonly boundTask?: {
-    readonly taskId: string;
-    readonly taskType: TaskType;
-    readonly status: TaskStatus;
-    readonly title: string;
-    readonly summary: string;
-    readonly conclusion?: string;
-    readonly latestCardState?: string;
-  };
   readonly clarification?: SessionClarificationState;
   readonly candidateOpenTasks: readonly {
     readonly taskId: string;

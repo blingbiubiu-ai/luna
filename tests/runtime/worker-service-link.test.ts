@@ -16,7 +16,7 @@ test("reverse Worker becomes ready with v2 handshake and local health, without g
   globalDownloads++;return new Response(null,{status:500});
  },websocket:{open(ws){ws.send(JSON.stringify({type:"desired",protocolVersion:2}));},message(_ws,raw){heartbeats.push(JSON.parse(String(raw)));}}});
  let finishHealth!:()=>void;const health=new Promise<void>(resolve=>{finishHealth=resolve;});
- const manager={store:new EnvironmentStore(db),driver:{layout:{home:root},config:{dataRoot:root,workerId:"worker",imageDigest:"image",capacity:2,projects:[]},health:()=>health}} as unknown as EnvironmentManager;
+ const manager={store:new EnvironmentStore(db),driver:{layout:{home:root},config:{dataRoot:root,workerId:"worker",imageDigest:"image",capacity:2,projects:[]},isolation:{readiness:{dataDiskQuota:true,systemDiskLimit:false,networkIsolation:true,reasons:["system disk: Docker data is on extfs, not XFS"]}},health:()=>health}} as unknown as EnvironmentManager;
  const link=new ServiceLink(manager,new TokenAuthority(db),server.url.origin,"t".repeat(43));
  try{
   link.start();
@@ -26,7 +26,9 @@ test("reverse Worker becomes ready with v2 handshake and local health, without g
   for(let i=0;i<100 && !heartbeats.some(x=>x.health?.ready);i++)await Bun.sleep(10);
   expect(link.ready).toBe(true);
   const ready=heartbeats.find(x=>x.health?.ready).health;
-  expect(ready.capabilities).toEqual(["shadow-scope-v2"]);
+  expect(ready.capabilities).toEqual(["shadow-scope-v2","container-streams-v1","scope-reconcile-v1","home-upload-v1","owner-workspace-v1"]);
+  expect(ready.isolation).toEqual({dataDiskQuota:true,systemDiskLimit:false,networkIsolation:true,reasons:["system disk: Docker data is on extfs, not XFS"]});
+  expect(ready.hosted).toBeUndefined();
   expect(ready.revision).toBeUndefined();expect(ready.desiredRevision).toBeUndefined();expect(globalDownloads).toBe(0);
   expect(db.prepare("SELECT name FROM sqlite_master WHERE name IN ('worker_resource_state','worker_prepared_inputs')").all()).toEqual([]);
  }finally{finishHealth();link.stop();server.stop(true);db.close();rmSync(root,{recursive:true,force:true});}

@@ -1,10 +1,13 @@
+import {proxyExecutor} from "./executor-proxy";
 import {ShadowPreparation} from "./shadow-preparation";
 import { statSync } from "node:fs";
 import { z } from "zod";
 import { ExecutionClient, type TokenAuthority } from "@luna/execution-transport";
 import { ExecutionError } from "@luna/execution-store";
-import { Id } from "@luna/runner-protocol";
+import { CONTAINER_STREAM_PATH, CONTAINER_STREAM_TOKEN_HEADER, Id } from "@luna/runner-protocol";
+import { ContainerStreams } from "./container-streams";
 import type { EnvironmentManager } from "./environment-manager";
+import type { WorkerUpgradeManager } from "./upgrade";
 
 export class ServiceLink {
   private readonly shadowPreparation:ShadowPreparation;
@@ -17,8 +20,13 @@ export class ServiceLink {
   private localError: string | undefined;
   private healthCheck: Promise<void> | undefined;
   private requests = new Set<string>();
-  constructor(private manager: EnvironmentManager, private grants: TokenAuthority, readonly origin: string, private token: string) {
-    this.shadowPreparation=new ShadowPreparation(manager.store.db,manager.driver.config.dataRoot,manager.driver.config.workerId,origin,token);
+  readonly streams: ContainerStreams;
+  constructor(private manager: EnvironmentManager, private grants: TokenAuthority, readonly origin: string, private token: string, private upgrade?: WorkerUpgradeManager) {
+    this.streams = new ContainerStreams(manager, manager.driver.config, (streamId, token) => {
+      const url = new URL(CONTAINER_STREAM_PATH + streamId, this.origin); url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      return new WebSocket(url, { headers: { authorization: `Bearer ${this.token}`, [CONTAINER_STREAM_TOKEN_HEADER]: token } });
+    });
+    this.shadowPreparation=new ShadowPreparation(manager.store.db,manager.driver.config.dataRoot,manager.driver.config.workerId,origin,token,manager.driver.config.modelGatewayUrl);
   }
   get ready(): boolean { return this.localChecked && !this.localError && this.socket?.readyState === WebSocket.OPEN && this.protocolReady; }
   start(): void {
@@ -26,7 +34,7 @@ export class ServiceLink {
     this.healthCheck = this.checkLocalHealth().finally(() => { this.healthCheck = undefined; });
     this.timer = setInterval(() => { if (!this.socket || this.socket.readyState === WebSocket.CLOSED) this.connect(); this.heartbeat(); this.healthCheck ??= this.checkLocalHealth().finally(() => { this.healthCheck = undefined; }); }, 10000);
   }
-  stop(): void { this.stopped = true; clearInterval(this.timer); this.socket?.close(); }
+  stop(): void { this.stopped = true; clearInterval(this.timer); this.streams.closeAll(); this.socket?.close(); }
   private connect(): void {
     if (this.stopped) return;
     const url = new URL("/api/worker/connect", this.origin); url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -43,6 +51,7 @@ export class ServiceLink {
           this.protocolReady = true;
           if (changed) this.heartbeat();
         } else if (message.type === "request") void this.request(ws, message);
+        else if (message.type === "stream.open") this.streams.open(message);
         else ws.close();
       } catch { ws.close(); }
     };
@@ -50,9 +59,19 @@ export class ServiceLink {
   private send(value: unknown): void { if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(value)); }
   heartbeat(): void {
     const config = this.manager.driver.config;
-    this.send({ type: "heartbeat", health: { workerId: config.workerId, imageDigest: config.imageDigest, capacity: config.capacity,
+    const upgradeStatus = this.upgrade?.status;
+    this.send({ type: "heartbeat", health: { workerId: config.workerId, imageDigest: config.imageDigest,
+      ...(this.manager.driver.imageRepoDigest ? { imageRepoDigest: this.manager.driver.imageRepoDigest } : {}),
+      ...(config.imageRef ? { imageRef: config.imageRef } : {}),
+      ...(config.imageVariant ? { imageVariant: config.imageVariant } : {}),
+      ...(this.upgrade?.workerVersion ? { workerVersion: this.upgrade.workerVersion } : {}),
+      ...(this.upgrade ? { managedBinary: this.upgrade.managedBinary } : {}),
+      ...(upgradeStatus && upgradeStatus.state !== "idle" ? { upgrade: upgradeStatus } : {}),
+      capacity: config.capacity,
       occupied: this.manager.store.list().reduce((n, e) => n + this.manager.store.active(e.id).length, 0), ready: this.ready,
-      capabilities:["shadow-scope-v2"], error: this.localError ?? this.error, projects: config.projects.map(p => p.projectId) } });
+      capabilities:["shadow-scope-v2","container-streams-v1","scope-reconcile-v1","home-upload-v1","owner-workspace-v1",...(this.upgrade ? ["worker-upgrade-v1"] : [])],
+      error: this.localError ?? this.error, projects: config.projects.map(p => p.projectId),
+      ...(this.manager.driver.isolation ? { isolation: this.manager.driver.isolation.readiness } : {}) } });
   }
   events(jobId: string, instanceId: string, body: unknown): void {
     if (this.socket?.readyState !== WebSocket.OPEN) throw new ExecutionError(503, "service_disconnected");
@@ -78,17 +97,9 @@ export class ServiceLink {
       if (request.path === "/v2/context-prepare") result = await this.shadowPreparation.prepare(request.body);
       else if(request.path==="/v2/context-preparations/release")result=this.shadowPreparation.store.release(request.body);
       else if (request.path === "/v1/executor") {
-        const call = z.object({ environmentId: Id, method: z.enum(["GET", "POST", "PUT", "DELETE"]), path: z.string(), body: z.unknown().optional(), token: z.string() }).parse(request.body);
-        this.manager.store.require(call.environmentId);
-        if (!/^\/v1\/(health|contexts|ingest-credentials|jobs)(\/|$)/.test(call.path)) throw new ExecutionError(403, "executor_route_denied");
-        if (call.path === "/v1/ingest-credentials" && call.method === "PUT") {
-          const body = z.object({ credentialId: Id, token: z.string(), runtimeId: Id }).parse(call.body);
-          const env = this.manager.store.require(call.environmentId);
-          this.grants.register(body.credentialId, body.token, { role: "executor", id: env.instanceId });
-        }
-        result = await new ExecutionClient(this.manager.driver.endpoint(call.environmentId), call.token).call(call.method, call.path, call.body);
+        result = await proxyExecutor(this.manager,this.grants,request.body);
       } else {
-        if (["/v1/environments/prepare", "/v1/files"].includes(request.path) && !this.ready) throw new ExecutionError(503, "worker_not_ready");
+        if (["/v1/environments/prepare", "/v1/files", "/v1/containers/provision"].includes(request.path) && !this.ready) throw new ExecutionError(503, "worker_not_ready");
         result = await new ExecutionClient(`http://127.0.0.1:${this.manager.driver.config.port}`, this.manager.driver.config.controlToken).call(request.method, request.path, request.body);
       }
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "response", id: request.id, status: 200, body: result }));

@@ -1,19 +1,37 @@
+import { createAccountRoutes } from "./routes/accounts";
+import { createPlatformSettingsRoutes } from "./routes/platform-settings";
 import {createPlatformAgentRoutes} from "./routes/platform-agents";
+import {createLineageInvitePublicRoutes} from "./routes/agent-lineages";
 import type {AgentLifecycleJob} from "@/agents/agent-lifecycle-store";
 import { getKernel } from "@/server/routes/kernel";
-import type { WorkerSocketData } from "@/runtime/worker-gateway";
+import {ModelProviderService} from "@/model-providers/service";
+import {createModelProviderRoutes,createModelProviderCallbackRoutes} from "./routes/model-providers";
+import { createWorkerRoutes, createWorkerSpecRoutes, createPlacementRoutes } from "./routes/workers";
+import { createPlatformOverviewRoutes } from "./routes/platform-overview";
+import { createAccountPluginRoutes } from "./routes/account-plugins";
+import type { WorkerSocketData, WorkerStreamSocketData } from "@/runtime/worker-gateway";
+import type { ContainerConsoleSocketData } from "./container-console";
+import { CONTAINER_STREAM_PATH } from "@luna/runner-protocol";
+
 import { createTaskReportRoutes } from "./routes/task-reports";
 import { createRunnerOperationRoutes } from "./routes/runner-operations";
 import { createChannelConfigRoutes } from "./routes/channel-config";
 import { createRunnerGroupRoutes } from "./routes/runner-groups";
 import { createRunnerUserRoutes } from "./routes/runner-users";
+import { createRunnerMemoryRoutes } from "./routes/runner-memory";
+import { createRunnerChatRoutes } from "./routes/runner-chat";
+import { createRunnerRootRoutes } from "./routes/runner-root";
 import { createSessionCommandAdminRoutes } from "./routes/session-commands";
 import { createRunnerMessageRoutes } from "./routes/runner-messages";
+import { createRunnerProactivityRoutes } from "./routes/runner-proactivity";
+import { createAgentProactivityRoutes } from "./routes/agent-proactivity";
+import { createRunnerProtocolV2Routes } from "./routes/runner-protocol-v2";
+import { createRunnerRequestRoutes } from "./routes/runner-requests";
 import { loginDotMatrixScript } from "./login-dot-matrix";
-import { existsSync } from "node:fs";
-import { extname, join } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { extname, join, resolve, sep } from "node:path";
 
-import type { Server } from "bun";
+import type { Server, ServerWebSocket } from "bun";
 import { Hono } from "hono";
 import { serveStatic } from "hono/bun";
 import { cors } from "hono/cors";
@@ -35,8 +53,11 @@ import {
   createDashboardAuthMiddleware,
   dashboardAuthSessionFromContext,
   DashboardAuthService,
+  normalizeDashboardNextPath,
 } from "./auth";
 import { hashAccessToken } from "./auth/access-token-service";
+import { FeishuAuthConfigStore, type FeishuFetch } from "./auth/feishu-oauth";
+import { PlatformSettingsStore } from "@/platform/platform-settings-store";
 import {
   agentRoutes,
   artifactsRoutes,
@@ -78,28 +99,76 @@ function createApp(
   db?: DrizzleDB,
   pluginRegistry?: PluginRegistry,
   resumeChannels?: (job: AgentLifecycleJob) => Promise<void>,
+  feishuFetch?: FeishuFetch,
 ) {
+  const modelProviders=db && pluginRegistry ? new ModelProviderService(db,pluginRegistry) : undefined;
   return (
     new Hono()
-      // CORS middleware
+      // CORS & gzip compression middleware
       .use("/api/*", cors({ origin: "*" }))
+      .use("/api/*", async (c, next) => {
+        await next();
+        if (c.req.method !== "GET" && c.req.method !== "HEAD") return;
+        if (!(c.req.header("accept-encoding") ?? "").includes("gzip")) return;
+        const res = c.res;
+        if (!res || res.headers.has("content-encoding")) return;
+        const ct = (res.headers.get("content-type") ?? "").toLowerCase();
+        if (
+          !ct.startsWith("application/json") &&
+          !(ct.startsWith("text/") && !ct.startsWith("text/event-stream"))
+        ) {
+          return;
+        }
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (bytes.byteLength < 1024) {
+          c.res = new Response(c.req.method === "HEAD" ? null : bytes, {
+            status: res.status,
+            statusText: res.statusText,
+            headers: res.headers,
+          });
+          return;
+        }
+        const gz = Bun.gzipSync(bytes);
+        const headers = new Headers(res.headers);
+        headers.set("content-encoding", "gzip");
+        headers.set("content-length", String(gz.byteLength));
+        headers.append("vary", "Accept-Encoding");
+        c.res = new Response(c.req.method === "HEAD" ? null : gz, {
+          status: res.status,
+          statusText: res.statusText,
+          headers,
+        });
+      })
       .use(
         "*",
         createDashboardAuthMiddleware(auth, db === undefined ? {} : { db }),
       )
       // Routes
       .route("/api", healthRoutes)
-      .route("/api/auth", createAuthRoutes(auth, db === undefined ? {} : { db }))
+      .route(
+        "/api/auth",
+        createAuthRoutes(auth, {
+          ...(db === undefined ? {} : { db }),
+          ...(feishuFetch === undefined ? {} : { feishuFetch }),
+        }),
+      )
       .route(
         "/api/artifacts",
         db === undefined ? artifactsRoutes : createArtifactsRoutes({ db }),
       )
       .route("/api/runtime", runtimeRoutes)
+      .route("/api/runner", createRunnerProtocolV2Routes(db === undefined ? {} : { db }))
       .route("/api/runner", createRunnerGroupRoutes(db === undefined ? {} : { db }))
       .route("/api/runner", createRunnerUserRoutes(db === undefined ? {} : { db }))
+      .route("/api/runner", createRunnerMemoryRoutes(db === undefined ? {} : { db }))
+      .route("/api/runner", createRunnerChatRoutes(db === undefined ? {} : { db }))
+      .route("/api/runner", createRunnerRootRoutes(db === undefined ? {} : { db }))
       .route("/api/runner", createRunnerOperationRoutes())
       .route("/api/runner/task-reports", createTaskReportRoutes())
       .route("/api/runner", createRunnerMessageRoutes(db === undefined ? {} : { db }))
+      .route("/api/runner", createRunnerProactivityRoutes(db === undefined ? {} : { db }))
+      .route("/api/proactivity", createAgentProactivityRoutes(db === undefined ? {} : { db }))
+      .route("/api/runner", createRunnerRequestRoutes(db === undefined ? {} : { db }))
       .route("/api/session-commands", createSessionCommandAdminRoutes(db === undefined ? {} : { db }))
       .route(
         "/api/tasks",
@@ -149,7 +218,18 @@ function createApp(
       .route("/mcp", db === undefined ? mcpRoutes : createMcpRoutes({ db }))
       .route("/api/channel-config", db === undefined ? new Hono() : createChannelConfigRoutes({db}))
       .route("/api/agent", agentRoutes)
-      .route("/api/agents",db === undefined ? new Hono() : createPlatformAgentRoutes(db,pluginRegistry,resumeChannels))
+      .route("/api/accounts", db === undefined ? new Hono() : createAccountRoutes(db))
+      .route("/api/account", db === undefined ? new Hono() : new Hono()
+        .route("/", pluginRegistry ? createAccountPluginRoutes(db, pluginRegistry, modelProviders) : new Hono()))
+      .route("/api/workers", db === undefined ? new Hono() : createWorkerRoutes(db))
+      .route("/api/worker-specs", db === undefined ? new Hono() : createWorkerSpecRoutes(db))
+      .route("/api/placements", db === undefined ? new Hono() : createPlacementRoutes(db))
+      .route("/api/platform-settings", db === undefined ? new Hono() : createPlatformSettingsRoutes(db))
+      .route("/api/platform/overview", db === undefined ? new Hono() : createPlatformOverviewRoutes(db))
+      .route("/api/agents",db === undefined ? new Hono() : createPlatformAgentRoutes(db,resumeChannels))
+      .route("/api/lineages", db === undefined ? new Hono() : createLineageInvitePublicRoutes(db))
+      .route("/",modelProviders ? createModelProviderCallbackRoutes(modelProviders) : new Hono())
+      .route("/api/model-providers",modelProviders ? createModelProviderRoutes(modelProviders) : new Hono())
       .route(
         "/api/agent-config",
         db === undefined
@@ -157,6 +237,7 @@ function createApp(
           : createAgentConfigRoutes({
             db,
             cipher: AgentSecretCipher.tryFromEnvironment(),
+            ...(modelProviders ? {modelProviders} : {}),
           }),
       )
   );
@@ -175,15 +256,19 @@ export type AppType = ReturnType<typeof createApp>;
  * Serves RESTful API routes under `/api` and static files from the built
  * React SPA at `apps/dashboard/dist/` when the dashboard has been built.
  */
+/** Worker control links, Worker stream data sockets and Dashboard container consoles share one listener. */
+type ServiceSocketData = WorkerSocketData | WorkerStreamSocketData | ContainerConsoleSocketData;
+
 export class HonoServer {
   private _app: AppType;
-  private _server: Server<WorkerSocketData> | undefined;
+  private _server: Server<ServiceSocketData> | undefined;
   private _logger: Logger;
 
   constructor(input: {
     readonly db?: DrizzleDB;
     readonly pluginRegistry?: PluginRegistry;
     readonly resumeChannels?: (job: AgentLifecycleJob) => Promise<void>;
+    readonly feishuFetch?: FeishuFetch;
   } = {}) {
     this._logger = createLogger("hono-server");
     const auth = new DashboardAuthService();
@@ -192,9 +277,15 @@ export class HonoServer {
         "LUNA_DASHBOARD_TOKEN is not configured; using the local development dashboard login token",
       );
     }
-    this._app = createApp(auth, input.db, input.pluginRegistry, input.resumeChannels);
+    this._app = createApp(
+      auth,
+      input.db,
+      input.pluginRegistry,
+      input.resumeChannels,
+      input.feishuFetch,
+    );
     this._setupStaticServing();
-    this._setupLoginPage();
+    this._setupLoginPage(input.db);
     this._setupCliAuthPage(input.db, auth);
   }
 
@@ -217,12 +308,22 @@ export class HonoServer {
 
     assertSafeDashboardBinding(hostname, Bun.env.LUNA_DASHBOARD_TOKEN);
 
+    const socketKeepalives = new WeakMap<ServerWebSocket<ServiceSocketData>, ReturnType<typeof setInterval>>();
+
     this._server = Bun.serve({
       fetch: (request, server) => {
         if (new URL(request.url).pathname.startsWith("/api/worker/")) {
           const gateway = getKernel().executionRuntime?.gateway;
           if (!gateway) return Response.json({ code: "runtime_not_ready" }, { status: 503 });
-          if (new URL(request.url).pathname === "/api/worker/connect") {
+          const pathname = new URL(request.url).pathname;
+          if (pathname.startsWith(CONTAINER_STREAM_PATH)) {
+            try {
+              const data = gateway.authenticateStream(request, pathname.slice(CONTAINER_STREAM_PATH.length));
+              if (server.upgrade(request, { data })) return;
+              return new Response("WebSocket required", { status: 400 });
+            } catch { return new Response("Unauthorized", { status: 401 }); }
+          }
+          if (pathname === "/api/worker/connect") {
             try {
               const workerId = gateway.authenticate(request);
               if (server.upgrade(request, { data: { workerId, gateway } })) return;
@@ -236,9 +337,32 @@ export class HonoServer {
       websocket: {
         maxPayloadLength: 16 * 1024 * 1024,
         idleTimeout: 40,
-        open: (ws: import("bun").ServerWebSocket<WorkerSocketData>) => ws.data.gateway.open(ws),
-        message: (ws: import("bun").ServerWebSocket<WorkerSocketData>, message: string | Buffer) => ws.data.gateway.message(ws, message),
-        close: (ws: import("bun").ServerWebSocket<WorkerSocketData>) => ws.data.gateway.closed(ws),
+        sendPings: true,
+        open: (ws: ServerWebSocket<ServiceSocketData>) => {
+          // Protocol-level RFC 6455 pings keep quiet terminal/VNC and Worker stream sockets
+          // alive across Bun's 40s idleTimeout without injecting application frames.
+          const timer = setInterval(() => { try { ws.ping(); } catch { clearInterval(timer); } }, 15000);
+          timer.unref?.();
+          socketKeepalives.set(ws, timer);
+          const data = ws.data;
+          if (!("kind" in data)) data.gateway.open(ws as ServerWebSocket<WorkerSocketData>);
+          else if (data.kind === "worker-stream") data.gateway.streamOpened(ws as ServerWebSocket<WorkerStreamSocketData>);
+          else data.session.open(ws as ServerWebSocket<ContainerConsoleSocketData>);
+        },
+        message: (ws: ServerWebSocket<ServiceSocketData>, message: string | Buffer) => {
+          const data = ws.data;
+          if (!("kind" in data)) data.gateway.message(ws as ServerWebSocket<WorkerSocketData>, message);
+          else if (data.kind === "worker-stream") data.gateway.streamMessage(ws as ServerWebSocket<WorkerStreamSocketData>, message);
+          else data.session.message(ws as ServerWebSocket<ContainerConsoleSocketData>, message);
+        },
+        close: (ws: ServerWebSocket<ServiceSocketData>) => {
+          const timer = socketKeepalives.get(ws);
+          if (timer) { clearInterval(timer); socketKeepalives.delete(ws); }
+          const data = ws.data;
+          if (!("kind" in data)) data.gateway.closed(ws as ServerWebSocket<WorkerSocketData>);
+          else if (data.kind === "worker-stream") data.gateway.streamClosed(ws as ServerWebSocket<WorkerStreamSocketData>);
+          else data.session.closed();
+        },
       },
       port,
       hostname,
@@ -271,7 +395,10 @@ export class HonoServer {
       const artifactPreviewShellPath = join(webRoot, "artifact-preview.html");
       const serveAgentShell = () =>
         new Response(Bun.file(agentShellPath), {
-          headers: { "content-type": "text/html; charset=utf-8" },
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-cache",
+          },
         });
       const serveArtifactPreviewShell = () =>
         new Response(
@@ -286,7 +413,27 @@ export class HonoServer {
         );
 
       this._app.get("/", serveAgentShell);
+      // Platform administration and account resource pages (outside any Agent) share the Dashboard shell.
+      this._app.get("/platform", serveAgentShell);
+      this._app.get("/platform/*", serveAgentShell);
+      this._app.get("/invite/*", serveAgentShell);
+      this._app.get("/account/*", serveAgentShell);
       this._app.get("/artifacts/:id/preview", serveArtifactPreviewShell);
+      const resolvedWebRoot = resolve(webRoot);
+      const gzipAssetCache = new Map<
+        string,
+        { etag: string; gzipped: Uint8Array<ArrayBuffer>; contentType: string }
+      >();
+      const compressibleMimeByExt: Record<string, string> = {
+        ".js": "text/javascript; charset=utf-8",
+        ".mjs": "text/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".json": "application/json; charset=utf-8",
+        ".map": "application/json; charset=utf-8",
+        ".html": "text/html; charset=utf-8",
+        ".txt": "text/plain; charset=utf-8",
+      };
       const serveAgentAsset = serveStatic({
         root: webRoot,
         rewriteRequestPath: (path) => path.slice("/agent".length),
@@ -296,21 +443,90 @@ export class HonoServer {
         if (!pathname.startsWith("/agent/") || pathname === "/agent/") {
           return next();
         }
+        const ext = extname(pathname).toLowerCase();
         if (
           (c.req.method === "GET" || c.req.method === "HEAD") &&
-          extname(pathname) === ""
+          ext === ""
         ) {
           return serveAgentShell();
         }
-        return serveAgentAsset(c, next);
+        let etag: string | undefined;
+        if (c.req.method === "GET" || c.req.method === "HEAD") {
+          const targetPath = resolve(resolvedWebRoot, `.${pathname.slice("/agent".length)}`);
+          if (targetPath.startsWith(`${resolvedWebRoot}${sep}`)) {
+            const stat = statSync(targetPath, { throwIfNoEntry: false });
+            if (stat?.isFile()) {
+              etag = `W/"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+              if (c.req.header("if-none-match") === etag) {
+                return new Response(null, {
+                  status: 304,
+                  headers: {
+                    "cache-control": "no-cache",
+                    etag,
+                    vary: "Accept-Encoding",
+                  },
+                });
+              }
+              const mime = compressibleMimeByExt[ext];
+              if (
+                c.req.method === "GET" &&
+                mime !== undefined &&
+                stat.size >= 1024 &&
+                (c.req.header("accept-encoding") ?? "").includes("gzip")
+              ) {
+                let cached = gzipAssetCache.get(targetPath);
+                if (!cached || cached.etag !== etag) {
+                  const gzipped = Bun.gzipSync(new Uint8Array(readFileSync(targetPath)));
+                  cached = { etag, gzipped, contentType: mime };
+                  gzipAssetCache.set(targetPath, cached);
+                  if (gzipAssetCache.size > 32) {
+                    const oldest = gzipAssetCache.keys().next().value;
+                    if (oldest !== undefined) gzipAssetCache.delete(oldest);
+                  }
+                }
+                return new Response(cached.gzipped, {
+                  status: 200,
+                  headers: {
+                    "content-type": cached.contentType,
+                    "content-encoding": "gzip",
+                    "content-length": String(cached.gzipped.byteLength),
+                    "cache-control": "no-cache",
+                    etag,
+                    vary: "Accept-Encoding",
+                  },
+                });
+              }
+            }
+          }
+        }
+        const res = await serveAgentAsset(c, next);
+        if (res) {
+          res.headers.set("cache-control", "no-cache");
+          res.headers.set("vary", "Accept-Encoding");
+          if (etag) {
+            res.headers.set("etag", etag);
+          }
+        }
+        return res;
       });
     }
   }
 
-  private _setupLoginPage(): void {
-    this._app.get("/login", (c) =>
-      c.html(renderLoginPage(new URL(c.req.url).searchParams.get("next"))),
-    );
+  private _setupLoginPage(db?: DrizzleDB): void {
+    this._app.get("/login", (c) => {
+      const url = new URL(c.req.url);
+      const feishuConfigured = new FeishuAuthConfigStore(db === undefined ? {} : { db }).isEnabled();
+      const inviteOnly = db !== undefined && new PlatformSettingsStore(db).get().general.inviteOnlyRegistration;
+      return c.html(
+        renderLoginPage({
+          next: url.searchParams.get("next"),
+          errorCode: url.searchParams.get("error"),
+          feishuConfigured,
+          inviteOnly,
+          invite: url.searchParams.get("invite"),
+        }),
+      );
+    });
   }
 
   private _setupCliAuthPage(
@@ -331,7 +547,7 @@ export class HonoServer {
       return c.html(renderCliAuthPage({
         userCode,
         authenticated: session?.authenticated === true,
-        userName: session?.user?.name ?? "",
+        userName: session?.account?.name ?? "",
         status: authSession?.status ?? "unknown",
       }));
     });
@@ -374,14 +590,56 @@ function uniquePaths(paths: readonly (string | undefined)[]): string[] {
   return result;
 }
 
-function renderLoginPage(next: string | null): string {
-  const safeNext = normalizeNextPath(next);
+function renderLoginPage(input: {
+  readonly next: string | null;
+  readonly errorCode?: string | null;
+  readonly feishuConfigured: boolean;
+  readonly inviteOnly?: boolean;
+  readonly invite?: string | null;
+}): string {
+  const safeNext = normalizeDashboardNextPath(input.next);
+  const oauthErrorKey = loginOAuthErrorMessage(input.errorCode ?? null);
+  const initialInvite = input.invite?.trim() ?? "";
+  const hasLineageInviteNext = /^\/invite\/[^/?#]+/.test(safeNext);
+  const feishuStartBase = `/api/auth/feishu/start?next=${encodeURIComponent(safeNext)}`;
+  const feishuStartHref = initialInvite
+    ? `${feishuStartBase}&invite=${encodeURIComponent(initialInvite)}`
+    : feishuStartBase;
+  const inviteFieldMarkup = input.inviteOnly
+    ? `<div class="form-field" data-testid="invite-code-section">
+              ${hasLineageInviteNext || initialInvite
+                ? `<p class="invite-badge" data-i18n="Invite link detected. Sign in with Feishu to continue.">Invite link detected. Sign in with Feishu to continue.</p>`
+                : ""}
+              ${hasLineageInviteNext && !initialInvite
+                ? ""
+                : `<label for="invite-code" class="field-label" data-i18n="Invite code (required for new accounts)">Invite code (required for new accounts)</label>
+              <input id="invite-code" name="invite" type="text" value="${escapeHtml(initialInvite)}" placeholder="Paste invite code or invite link" autocomplete="off" />`}
+            </div>`
+    : "";
+  const tokenFormMarkup = `<form id="login-form">
+            <div class="form-field">
+              <label for="token" class="field-label" data-i18n="Access token">Access token</label>
+              <div class="token-field">
+                <input id="token" name="token" type="password" placeholder="Enter your access token" autocomplete="current-password"${input.feishuConfigured ? "" : " autofocus"} />
+                <button class="token-visibility" id="token-visibility" type="button" aria-controls="token" aria-label="Show access token" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/>
+                    <circle cx="12" cy="12" r="2.5"/>
+                    <path class="eye-slash" d="m3 3 18 18"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <p id="error" role="alert"></p>
+            <button type="submit" data-i18n="Login">Login</button>
+          </form>`;
   return `<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Luna Login</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40' fill='none'%3E%3Crect x='1' y='1' width='38' height='38' rx='9' fill='%23f7f8f5' stroke='%23d6d8cf' stroke-width='2'/%3E%3Crect x='11.5' y='9.5' width='6' height='21' rx='3' fill='%232c2d27'/%3E%3Cpath d='M19.5 24.5H25.5C27.16 24.5 28.5 25.84 28.5 27.5C28.5 29.16 27.16 30.5 25.5 30.5H19.5C17.84 30.5 16.5 29.16 16.5 27.5C16.5 25.84 17.84 24.5 19.5 24.5Z' fill='%237f987a'/%3E%3Ccircle cx='25.5' cy='13' r='3' fill='%23a3b69e'/%3E%3C/svg%3E" />
     <style>
       :root {
         color-scheme: light;
@@ -395,6 +653,8 @@ function renderLoginPage(next: string | null): string {
         --ink-text: #fafaf9;
         --dots: #83877e;
         --danger: #b24739;
+        --danger-bg: rgb(178 71 57 / .08);
+        --danger-border: rgb(178 71 57 / .25);
         --field-bg: rgb(28 25 23 / .025);
         --field-focus-bg: #fff;
         --field-border: rgb(28 25 23 / .12);
@@ -417,6 +677,8 @@ function renderLoginPage(next: string | null): string {
           --ink-text: #252720;
           --dots: #929c83;
           --danger: #f1b0a6;
+          --danger-bg: rgb(241 176 166 / .1);
+          --danger-border: rgb(241 176 166 / .3);
           --field-bg: rgb(255 255 255 / .03);
           --field-focus-bg: rgb(255 255 255 / .05);
           --field-border: rgb(255 255 255 / .1);
@@ -492,12 +754,12 @@ function renderLoginPage(next: string | null): string {
       }
       .brand svg {
         flex: none;
-        padding: 4px;
         width: 28px;
         height: 28px;
-        border-radius: 6px;
-        color: #334155;
-        background: linear-gradient(135deg, #fef3c7, #d1fae5, #7dd3fc);
+        border-radius: 8px;
+        background: linear-gradient(135deg, #ffffff, #eceee8);
+        border: 1px solid #d6d8cf;
+        box-shadow: 0 1px 2px rgb(0 0 0 / .04);
       }
       .language { position: relative; flex: none; z-index: 1; font-size: 13px; }
       .language summary {
@@ -565,10 +827,14 @@ function renderLoginPage(next: string | null): string {
         font-size: 14px;
         line-height: 1.5;
       }
-      form {
+      .login-stack {
         margin-top: 28px;
         display: grid;
         gap: 20px;
+      }
+      form {
+        display: grid;
+        gap: 16px;
       }
       .form-field {
         display: grid;
@@ -591,7 +857,7 @@ function renderLoginPage(next: string | null): string {
         font: 13px ui-monospace, monospace;
         overflow-wrap: anywhere;
       }
-      #token, button[type="submit"], a.sso {
+      #token, button[type="submit"], a.feishu-login {
         width: 100%;
         min-height: 44px;
         border-radius: 10px;
@@ -633,30 +899,115 @@ function renderLoginPage(next: string | null): string {
       .token-visibility:hover { background: var(--subtle); color: var(--foreground); }
       .token-visibility svg { width: 16px; height: 16px; }
       .token-visibility[aria-pressed="false"] .eye-slash { display: none; }
-      :is(button, summary, a.sso):focus-visible {
+      :is(button, summary, a.feishu-login):focus-visible {
         outline: 2px solid var(--dots);
         outline-offset: 2px;
       }
-      button[type="submit"], a.sso {
+      button[type="submit"], a.feishu-login {
         font-weight: 600;
         letter-spacing: .01em;
         text-align: center;
         text-decoration: none;
       }
-      button[type="submit"] {
+      button[type="submit"], a.feishu-login {
         border: 1px solid var(--ink);
         background: var(--ink);
         color: var(--ink-text);
         cursor: pointer;
       }
-      button[type="submit"]:hover { opacity: .88; }
-      a.sso {
-        display: block;
-        margin-top: 12px;
-        border: 1px solid var(--border);
+      button[type="submit"]:hover, a.feishu-login:hover { opacity: .88; }
+      a.feishu-login {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+      }
+      a.feishu-login.secondary {
+        border-color: var(--border);
+        background: transparent;
         color: var(--foreground);
       }
-      a.sso:hover { background: var(--subtle); }
+      a.feishu-login.secondary:hover {
+        background: var(--subtle);
+        opacity: 1;
+      }
+      a.feishu-login svg {
+        width: 18px;
+        height: 18px;
+        flex: none;
+      }
+      .token-fallback {
+        border-top: 1px solid var(--border);
+        padding-top: 14px;
+      }
+      .token-fallback summary {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 2px;
+        color: var(--muted);
+        font-size: 13px;
+        font-weight: 500;
+        list-style: none;
+        cursor: pointer;
+        user-select: none;
+      }
+      .token-fallback summary::-webkit-details-marker { display: none; }
+      .token-fallback summary:hover { color: var(--foreground); }
+      .token-fallback summary svg {
+        width: 14px;
+        height: 14px;
+        flex: none;
+        transition: transform .15s ease;
+      }
+      .token-fallback[open] summary svg { transform: rotate(180deg); }
+      .token-fallback form { margin-top: 12px; }
+      .token-fallback button[type="submit"] {
+        border-color: var(--border);
+        background: var(--subtle);
+        color: var(--foreground);
+      }
+      .token-fallback button[type="submit"]:hover {
+        border-color: var(--field-hover-border);
+        opacity: 1;
+      }
+      #oauth-error {
+        margin: 0;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--danger-border);
+        background: var(--danger-bg);
+        color: var(--danger);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      #invite-code {
+        width: 100%;
+        height: 40px;
+        padding: 0 12px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--background);
+        color: var(--foreground);
+        font: inherit;
+        font-size: 13px;
+        box-sizing: border-box;
+      }
+      #invite-code:focus-visible {
+        outline: 2px solid var(--ink);
+        outline-offset: 1px;
+      }
+      .invite-badge {
+        margin: 0 0 6px;
+        padding: 8px 10px;
+        border-radius: 9px;
+        background: #f2f6f0;
+        border: 1px solid #cfe0c9;
+        color: #2f5233;
+        font-size: 12px;
+        line-height: 1.4;
+      }
       #error {
         margin: 0;
         color: var(--danger);
@@ -705,8 +1056,10 @@ function renderLoginPage(next: string | null): string {
       <div class="login-panel">
         <header class="login-header">
           <div class="brand">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M20.9 13.4A9 9 0 0 1 10.6 3.1 9 9 0 1 0 20.9 13.4Z" />
+            <svg viewBox="0 0 40 40" fill="none" aria-hidden="true">
+              <rect x="12.5" y="10" width="5.5" height="20" rx="2.75" fill="#2c2d27" />
+              <path d="M19.8 24.5H25.2C26.75 24.5 28 25.75 28 27.25C28 28.77 26.75 30 25.2 30H19.8C18.25 30 17 28.77 17 27.25C17 25.75 18.25 24.5 19.8 24.5Z" fill="#7f987a" />
+              <circle cx="25.2" cy="13.2" r="2.75" fill="#a3b69e" />
             </svg>
             <span data-i18n="Luna Management Console">Luna Management Console</span>
           </div>
@@ -724,34 +1077,69 @@ function renderLoginPage(next: string | null): string {
         <main>
           <h1 data-i18n="Dashboard Login">Dashboard Login</h1>
           <p class="description" data-i18n="Sign in to manage your Luna workspace.">Sign in to manage your Luna workspace.</p>
-          <form id="login-form">
+          <div class="login-stack">
             <div class="form-field">
               <span class="field-label" id="server-label" data-i18n="Current URL">Current URL</span>
               <output id="server-url" class="server-url" aria-labelledby="server-label"></output>
             </div>
-            <div class="form-field">
-              <label for="token" class="field-label" data-i18n="Access token">Access token</label>
-              <div class="token-field">
-                <input id="token" name="token" type="password" placeholder="Enter your access token" autocomplete="current-password" autofocus />
-                <button class="token-visibility" id="token-visibility" type="button" aria-controls="token" aria-label="Show access token" aria-pressed="false">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/>
-                    <circle cx="12" cy="12" r="2.5"/>
-                    <path class="eye-slash" d="m3 3 18 18"/>
-                  </svg>
-                </button>
-              </div>
-            </div>
-            <p id="error" role="alert"></p>
-            <button type="submit" data-i18n="Login">Login</button>
-          </form>
-          <a class="sso" href="/api/auth/sso/start?next=${encodeURIComponent(safeNext)}" data-i18n="SSO Login">SSO Login</a>
+            ${oauthErrorKey
+              ? `<p id="oauth-error" role="alert" data-i18n="${escapeHtml(oauthErrorKey)}">${escapeHtml(oauthErrorKey)}</p>`
+              : ""}
+            ${inviteFieldMarkup}
+            ${input.feishuConfigured
+              ? `<a class="feishu-login primary" data-testid="feishu-login-button" data-configured="true" href="${escapeHtml(feishuStartHref)}">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M5.4 4.6c3.7 1.2 7.8 4.2 10.6 7.8-2.6.8-5.4 1.1-8.2.5L4.3 6c-.3-.8.3-1.6 1.1-1.4Z" fill="#00D6B9"/>
+                <path d="M7.8 12.9c3.7-.3 7.7-1.8 11.7-4.8.5-.4 1.2.1 1 .8l-2.4 8.3c-.4 1.4-1.9 2.2-3.3 1.7-3.1-1-5.6-3.1-7-6Z" fill="#3370FF"/>
+                <path d="M7.8 12.9c1.2 2.4 3.2 4.3 5.8 5.5l-4.5 1.5c-.8.3-1.6-.5-1.3-1.3l1.7-4.9c-.6-.2-1.2-.5-1.7-.8Z" fill="#1456F0"/>
+              </svg>
+              <span data-i18n="Continue with Feishu">Continue with Feishu</span>
+            </a>
+            <details class="token-fallback" data-testid="token-login-disclosure">
+              <summary>
+                <span data-i18n="Sign in with access token">Sign in with access token</span>
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+              </summary>
+              ${tokenFormMarkup}
+            </details>`
+              : `${tokenFormMarkup}
+            <a class="feishu-login secondary" data-testid="feishu-login-button" data-configured="false" href="${escapeHtml(feishuStartHref)}">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M5.4 4.6c3.7 1.2 7.8 4.2 10.6 7.8-2.6.8-5.4 1.1-8.2.5L4.3 6c-.3-.8.3-1.6 1.1-1.4Z" fill="#00D6B9"/>
+                <path d="M7.8 12.9c3.7-.3 7.7-1.8 11.7-4.8.5-.4 1.2.1 1 .8l-2.4 8.3c-.4 1.4-1.9 2.2-3.3 1.7-3.1-1-5.6-3.1-7-6Z" fill="#3370FF"/>
+                <path d="M7.8 12.9c1.2 2.4 3.2 4.3 5.8 5.5l-4.5 1.5c-.8.3-1.6-.5-1.3-1.3l1.7-4.9c-.6-.2-1.2-.5-1.7-.8Z" fill="#1456F0"/>
+              </svg>
+              <span data-i18n="Continue with Feishu">Continue with Feishu</span>
+            </a>`}
+          </div>
         </main>
       </div>
     </div>
     <script>${loginDotMatrixScript}</script>
     <script>
-      const translations = {"Dashboard Login": "登录控制台", "Sign in to manage your Luna workspace.": "登录以管理你的 Luna 工作空间。", "SSO Login": "SSO 登录", "Luna Management Console": "Luna 管理控制台", "Current URL": "当前地址", "Access token": "访问令牌", "Login": "登录", "Enter your access token": "输入访问令牌", "Show access token": "显示访问令牌", "Invalid token": "访问令牌无效"};
+      const translations = {
+        "Dashboard Login": "登录控制台",
+        "Sign in to manage your Luna workspace.": "登录以管理你的 Luna 工作空间。",
+        "Continue with Feishu": "飞书登录",
+        "Sign in with access token": "使用访问令牌登录",
+        "Luna Management Console": "Luna 管理控制台",
+        "Current URL": "当前地址",
+        "Access token": "访问令牌",
+        "Login": "登录",
+        "Enter your access token": "输入访问令牌",
+        "Show access token": "显示访问令牌",
+        "Invalid token": "访问令牌无效",
+        "Account is disabled or deleted. Contact an administrator.": "账号已停用或删除，请联系管理员。",
+        "Feishu authorization was cancelled.": "飞书授权已取消。",
+        "Login state expired or invalid. Please try again.": "登录校验已过期或无效，请重试。",
+        "Feishu login failed. Check app settings or try again.": "飞书登录失败，请检查应用配置或稍后重试。",
+        "Feishu login is not configured yet. Sign in with your access token and configure Feishu App ID & App Secret in Settings.": "飞书登录尚未配置，请先使用访问令牌登录并在左下角「设置」中填写飞书应用 App ID 与 App Secret。",
+        "Registration is invite-only. Please open an invite link or enter an invite code.": "当前为邀请制，暂不支持自主注册，请通过邀请链接访问或填写邀请码。",
+        "Invite code is invalid, expired, or has reached its usage limit.": "邀请码无效、已过期或已达到使用上限，请联系管理员重新获取。",
+        "Invite code (required for new accounts)": "邀请码（新用户注册必填，已有账号可直接登录）",
+        "Paste invite code or invite link": "粘贴邀请码或邀请链接",
+        "Invite link detected. Sign in with Feishu to continue.": "已识别邀请链接，点击下方飞书登录即可注册使用。"
+      };
       let language = navigator.language.startsWith("zh") ? "zh-CN" : "en";
       try {
         const savedLanguage = localStorage.getItem("luna-ui-language");
@@ -763,12 +1151,27 @@ function renderLoginPage(next: string | null): string {
       const languageOptions = languageMenu.querySelectorAll("[data-language]");
       const tokenInput = document.getElementById("token");
       const tokenVisibility = document.getElementById("token-visibility");
+      const tokenDisclosure = document.querySelector(".token-fallback");
+      const inviteInput = document.getElementById("invite-code");
+      const feishuLoginButton = document.querySelector("[data-testid='feishu-login-button']");
+      const feishuBaseHref = ${JSON.stringify(feishuStartBase)};
+      const syncFeishuHref = () => {
+        if (!feishuLoginButton || !inviteInput) return;
+        const val = inviteInput.value.trim();
+        feishuLoginButton.href = val ? feishuBaseHref + "&invite=" + encodeURIComponent(val) : feishuBaseHref;
+      };
+      inviteInput?.addEventListener("input", syncFeishuHref);
+      syncFeishuHref();
       document.getElementById("server-url").textContent = window.location.origin;
       tokenVisibility.addEventListener("click", () => {
         const show = tokenInput.type === "password";
         tokenInput.type = show ? "text" : "password";
         tokenVisibility.setAttribute("aria-pressed", String(show));
       });
+      tokenDisclosure?.addEventListener("toggle", () => {
+        if (tokenDisclosure.open) tokenInput.focus();
+      });
+      const error = document.getElementById("error");
       function applyLanguage() {
         document.documentElement.lang = language;
         languageOptions.forEach(option => {
@@ -778,8 +1181,9 @@ function renderLoginPage(next: string | null): string {
         });
         document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = translate(el.dataset.i18n); });
         tokenInput.placeholder = translate("Enter your access token");
+        if (inviteInput) inviteInput.placeholder = translate("Paste invite code or invite link");
         tokenVisibility.setAttribute("aria-label", translate("Show access token"));
-        if (document.getElementById("error").textContent) document.getElementById("error").textContent = translate("Invalid token");
+        if (error.dataset.errorKey) error.textContent = translate(error.dataset.errorKey);
       }
       languageOptions.forEach(option => option.addEventListener("click", () => {
         language = option.dataset.language;
@@ -799,10 +1203,10 @@ function renderLoginPage(next: string | null): string {
       });
       applyLanguage();
       const form = document.getElementById("login-form");
-      const error = document.getElementById("error");
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
         error.textContent = "";
+        delete error.dataset.errorKey;
         tokenInput.removeAttribute("aria-invalid");
         const response = await fetch("/api/auth/login", {
           method: "POST",
@@ -811,7 +1215,11 @@ function renderLoginPage(next: string | null): string {
         });
         if (!response.ok) {
           tokenInput.setAttribute("aria-invalid", "true");
-          error.textContent = translate("Invalid token");
+          const errorKey = response.status === 403
+            ? "Account is disabled or deleted. Contact an administrator."
+            : "Invalid token";
+          error.dataset.errorKey = errorKey;
+          error.textContent = translate(errorKey);
           return;
         }
         window.location.assign(${JSON.stringify(safeNext)});
@@ -819,6 +1227,27 @@ function renderLoginPage(next: string | null): string {
     </script>
   </body>
 </html>`;
+}
+
+function loginOAuthErrorMessage(errorCode: string | null): string | null {
+  switch (errorCode) {
+    case "feishu_access_denied":
+      return "Feishu authorization was cancelled.";
+    case "feishu_invalid_state":
+      return "Login state expired or invalid. Please try again.";
+    case "feishu_exchange_failed":
+      return "Feishu login failed. Check app settings or try again.";
+    case "feishu_not_configured":
+      return "Feishu login is not configured yet. Sign in with your access token and configure Feishu App ID & App Secret in Settings.";
+    case "account_inactive":
+      return "Account is disabled or deleted. Contact an administrator.";
+    case "invite_required":
+      return "Registration is invite-only. Please open an invite link or enter an invite code.";
+    case "invite_invalid":
+      return "Invite code is invalid, expired, or has reached its usage limit.";
+    default:
+      return null;
+  }
 }
 
 function renderCliAuthPage(input: {
@@ -836,6 +1265,7 @@ function renderCliAuthPage(input: {
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Luna CLI Authorization</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40' fill='none'%3E%3Crect x='1' y='1' width='38' height='38' rx='9' fill='%23f7f8f5' stroke='%23d6d8cf' stroke-width='2'/%3E%3Crect x='11.5' y='9.5' width='6' height='21' rx='3' fill='%232c2d27'/%3E%3Cpath d='M19.5 24.5H25.5C27.16 24.5 28.5 25.84 28.5 27.5C28.5 29.16 27.16 30.5 25.5 30.5H19.5C17.84 30.5 16.5 29.16 16.5 27.5C16.5 25.84 17.84 24.5 19.5 24.5Z' fill='%237f987a'/%3E%3Ccircle cx='25.5' cy='13' r='3' fill='%23a3b69e'/%3E%3C/svg%3E" />
     <style>
       :root {
         color-scheme: dark;
@@ -950,13 +1380,6 @@ function renderCliAuthPage(input: {
     </script>
   </body>
 </html>`;
-}
-
-function normalizeNextPath(value: string | null): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//")) {
-    return "/";
-  }
-  return value;
 }
 
 function escapeHtml(value: string): string {

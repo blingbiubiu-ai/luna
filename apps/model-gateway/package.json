@@ -1,0 +1,22 @@
+{
+  "name": "@luna/model-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "luna-model-gateway": "dist/luna-model-gateway.js"
+  },
+  "scripts": {
+    "build": "bun build src/main.ts --outfile dist/luna-model-gateway.js --target bun",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@luna/runner-protocol": "workspace:*",
+    "@luna/execution-store": "workspace:*",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.0.0"
+  }
+}

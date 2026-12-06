@@ -76,7 +76,6 @@ function configToEnv(config: unknown): Record<string, string> {
   return compactEnv({
     LUNA_SERVICE_HOST: readPath(config, ["service", "host"]),
     LUNA_SERVICE_PORT: readPath(config, ["service", "port"]),
-    LUNA_SERVICE_URL: readPath(config, ["service", "publicUrl"]),
     LUNA_REPO_ROOT: readPath(config, ["paths", "repoRoot"]),
     LUNA_RUNTIME_DIR: readPath(config, ["paths", "runtimeDir"]),
     LUNA_ARTIFACTS_DIR: readPath(config, ["paths", "artifactsDir"]),

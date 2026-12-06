@@ -14,7 +14,7 @@ import { drizzle } from "drizzle-orm/bun-sqlite";
 import { eq } from "drizzle-orm";
 import { closeExecutionServer, TokenAuthority } from "@luna/execution-transport";
 import { openPlatformExecutionDatabase, writePrivateJson, contentHash } from "@luna/execution-store";
-import { runnerContexts, runnerContextOrigins,  sessionTurns, tasks, taskRuns } from "../../src/data/schema";
+import { runnerContexts, runnerContextOrigins,  sessionTurns, tasks, taskRuns, timelineEvents } from "../../src/data/schema";
 import { ActiveAgentConfigService } from "../../src/agent-config/active-agent-config-service";
 import { AgentProfileStore } from "../../src/agent-config/agent-profile-store";
 import { AgentSecretCipher } from "../../src/agent-config/secret-cipher";
@@ -45,7 +45,6 @@ test("Service process restart settles a cancelled intent and reattaches an activ
   writePrivateJson(connection, { ...scheduler.config, port: (runtime.address() as { port: number }).port });
   await closeExecutionServer(runtime);
   writeFileSync(join(root, "config.yaml"), [
-    "messaging:", "  default_channel_id: ''", "  channels: []",
     "sandbox:", "  runtimeConfigFile: " + JSON.stringify(connection),
     "paths:", "  sharedWorkspaceDir: " + JSON.stringify(join(root, "absent-project")), "",
   ].join("\n"));
@@ -102,19 +101,20 @@ test("Service process restart settles a cancelled intent and reattaches an activ
     const resources = new InvocationResources(db, root);
     const jobScope = (id: string) => {
       const {selection} = resources.pin(id, builder);
-      return {scope: {...scope, placementGeneration: 1}, resources: selection, resourceRevision: selection.digest};
+      return {scope: {agentId: scope.agentId, shadowId: scope.shadowId, placementGeneration: 1}, resources: selection, resourceRevision: selection.digest};
     };
     db.insert(sessionTurns).values({ id: "turn", session_id: "session", turn_kind: "execution", status: "running", runner_invoked: true, reason: "addressed", started_at: 0, created_at: 0, updated_at: 0 }).run();
+    const ctxRow = db.select().from(runnerContexts).where(eq(runnerContexts.id, "context")).get()!;
     const invocations = new InvocationService(db);
-    invocations.store.register({ id: "inv", runnerKind: "work", actorUserId: "actor", runnerContextId: "context",
+    invocations.store.register({ id: "inv", runnerKind: "main", actorUserId: scope.ownerUserId, runnerContextId: "context",
       sessionId: "session", taskId: null, taskRunId: null, originId: "turn", contextPackIds: [],
-      inputSnapshot: encodeInvocation("work", { sessionId: "session", runnerContextId: "context", turnId: "turn" }) });
+      inputSnapshot: encodeInvocation("main", { input: { type: "session_trigger", triggerId: "turn", instruction: "Unsubmitted intent", requesterUserId: scope.ownerUserId, context: { sessionId: "session", candidateOpenTasks: [] }, artifactRefs: [], sourceSessionId: "session", correlationId: "corr", hops: 0 }, runnerContext: { ...ctxRow, workspacePath: join(root, "workspace"), ipcPath: join(root, "ipc") }, turnId: "turn" }) });
     invocations.store.createJob("runtime", { version: 2, ...jobScope("inv"), jobId: "job", invocationId: "inv",
-      environmentId: "luna", runnerContextId: "context", scopeKey: "session:context", runnerKind: "work",
+      environmentId: "luna", runnerContextId: "context", scopeKey: "session:context", runnerKind: "main",
       sessionId: "session", input: { runnerType: "codex", prompt: "Unsubmitted intent" }, credentialsRevision: 1, timeoutMs: 30000 });
     const tokens = new AccessTokenService({ db, signingSecret });
-    const issued = tokens.issueToken({ userId: "actor", name: "Work test", source: "runner", role: "runner",
-      runnerKind: "work", sourceRunnerJobId: "context", sourceSessionId: "session", metadata: { invocationId: "inv" }, ttlMs: 60000, now: Date.now() });
+    const issued = tokens.issueToken({ userId: scope.ownerUserId, name: "Main test", source: "runner", role: "runner",
+      runnerKind: "main", sourceRunnerJobId: "context", sourceSessionId: "session", metadata: { invocationId: "inv" }, ttlMs: 60000, now: Date.now() });
     invocations.store.bindToken("inv", issued.record.id);
     const commandRequest = () => fetch(url + "/api/runner/commands/absent", {
       headers: { Authorization: "Bearer " + issued.token },
@@ -146,7 +146,7 @@ test("Service process restart settles a cancelled intent and reattaches an activ
     // Service process must discover it from its ledger and attach through the embedded interface.
     scheduler.mode.resume();
     const cipher = AgentSecretCipher.fromEnvironment({ LUNA_AGENT_CONFIG_MASTER_KEY: masterKey });
-    const profiles = new AgentProfileStore(db, cipher, scope.agentId);
+    const profiles = new AgentProfileStore(db, cipher, "actor");
     const profile = profiles.createProfile({
       name: "Recovery fixture", agentType: "codex", model: "gpt-5",
       env: { OPENAI_BASE_URL: "http://127.0.0.1:9" }, secrets: { OPENAI_API_KEY: { set: "unused-fixture-key" } },
@@ -158,7 +158,7 @@ test("Service process restart settles a cancelled intent and reattaches an activ
     const taskId = "active-task", taskRunId = "active-run", contextId = "task-context";
     db.insert(tasks).values({
       id: taskId, type: "execution", title: "Recovery test", status: "running",
-      context_json: { requestedByIdentity: { provider: "local", externalUserId: "actor" } },
+      context_json: { requestedByIdentity: { provider: "local", externalUserId: scope.ownerUserId } },
       created_at: 1, updated_at: 1, last_activity_at: 1, agent_id: scope.agentId, shadow_id: scope.shadowId}).run();
     db.insert(runnerContexts).values(fixtureRunnerContext(db, {
       id: contextId, owner_type: "task", owner_id: taskId, runner_type: "codex",
@@ -169,12 +169,12 @@ test("Service process restart settles a cancelled intent and reattaches an activ
     db.update(taskRuns).set({ materialized_prompt: "Original Task prompt" }).where(eq(taskRuns.id, taskRunId)).run();
     const invocationId = "task-invocation";
     invocations.store.register({
-      id: invocationId, runnerKind: "task", actorUserId: "actor", runnerContextId: contextId,
+      id: invocationId, runnerKind: "task", actorUserId: scope.ownerUserId, runnerContextId: contextId,
       sessionId: null, taskId, taskRunId, originId: taskRunId, contextPackIds: [], agentConfig,
       inputSnapshot: encodeInvocation("task", { taskId, taskRunId, runnerContextId: contextId }),
     });
     const expired = tokens.issueToken({
-      userId: "actor", name: "Old Task token", source: "runner", role: "runner", runnerKind: "task",
+      userId: scope.ownerUserId, name: "Old Task token", source: "runner", role: "runner", runnerKind: "task",
       sourceRunnerJobId: contextId, sourceTaskId: taskId, sourceTaskRunId: taskRunId,
       metadata: { invocationId }, ttlMs: 60000, now: Date.now() - 120000,
     });
@@ -200,12 +200,16 @@ test("Service process restart settles a cancelled intent and reattaches an activ
     executor.transition(taskJob.jobId, "starting");
     executor.transition(taskJob.jobId, "running");
     executor.output(taskJob.jobId, { status: "init", sessionId: "provider-session" });
+    const savedProgress = "Checked the build; waiting for the next result.";
+    executor.output(taskJob.jobId, { status: "stream", text: savedProgress });
     const publish = () => scheduler.events.ingest(taskJob.jobId, assignment.instanceId, {
       version: 1, assignmentId: assignment.assignmentId, instanceId: assignment.instanceId,
       streamId: executor.snapshot(taskJob.jobId).streamId, events: executor.takeLiveEvents().get(taskJob.jobId),
     });
     publish();
     for (const event of scheduler.events.list(taskJob.jobId)) invocations.store.consume(event, () => {});
+    db.insert(timelineEvents).values({id: "saved-progress", task_id: taskId, type: "runner.step",
+      summary: savedProgress, data: {taskRunId, publicProgress: true}, visibility: "full", created_at: Date.now()}).run();
     const priorCursor = invocations.store.job(taskJob.jobId)!.cursor;
     let reissuedToken: string | undefined;
     await stop();
@@ -222,9 +226,24 @@ test("Service process restart settles a cancelled intent and reattaches an activ
     expect(resumed.status, resumed.error ?? "Task remains active").toBe("running");
     expect(Boolean(reissuedToken && reissuedToken !== expired.token)).toBe(true);
     expect(tokens.verifyBearer(reissuedToken!, { now: Date.now() }).claims).toMatchObject({
-      actorUserId: "actor", runnerKind: "task", taskId, taskRunId, runnerJobId: contextId,
+      actorUserId: scope.ownerUserId, runnerKind: "task", taskId, taskRunId, runnerJobId: contextId,
     });
     expect(invocations.store.job(taskJob.jobId)!.cursor).toBeGreaterThanOrEqual(priorCursor);
+    executor.output(taskJob.jobId, {status:"tool_start",id:"read",name:"Read",title:"读取配置"});
+    executor.output(taskJob.jobId, {status:"tool_result",id:"read",text:"工具调用已结束"});
+    executor.output(taskJob.jobId, {status:"tool_start",id:"bash",name:"Bash",title:"检查编译"});
+    executor.output(taskJob.jobId, {status:"tool_result",id:"bash",text:"工具调用已结束"});
+    const liveProgress = "Both checks finished; preparing the report.";
+    executor.output(taskJob.jobId, {status:"stream",text:liveProgress});
+    publish();
+    const progressDeadline = Date.now() + 15000;
+    while (!db.select().from(timelineEvents).all().some(row => row.data && typeof row.data === "object" && "nativeText" in row.data && row.data.nativeText === liveProgress)
+      && Date.now() < progressDeadline) await delay(100);
+    const progressRows = db.select().from(timelineEvents).all().filter(row => row.summary.includes(liveProgress));
+    expect(progressRows).toHaveLength(1);
+    expect(progressRows[0]!.summary).toBe(liveProgress);
+    expect(progressRows[0]!.data).toMatchObject({nativeText:liveProgress,publicProgress:true});
+    expect(db.select().from(timelineEvents).all().some(row=>JSON.stringify(row.data).includes('"toolCallId"'))).toBe(false);
     const report = () => fetch(url + "/api/runner/task-reports", {
       method: "POST",
       headers: { Authorization: "Bearer " + reissuedToken, "Content-Type": "application/json", "Idempotency-Key": "final" },
@@ -246,6 +265,7 @@ test("Service process restart settles a cancelled intent and reattaches an activ
     expect(invocations.store.jobsFor(invocationId)).toHaveLength(1);
     expect(invocations.store.job(taskJob.jobId)).toMatchObject({ state: "settled" });
     expect(scheduler.jobs.require(taskJob.jobId).assignmentId).toBe(assignment.assignmentId);
+    expect(db.select().from(timelineEvents).where(eq(timelineEvents.summary, savedProgress)).all()).toHaveLength(1);
 
   } finally {
     await stop();

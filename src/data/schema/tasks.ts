@@ -1,5 +1,7 @@
 import {lunaAgents,agentShadows} from "./luna-agents";
+import { agentTaskRoles } from "./agent-task-roles";
 import {
+  index,
   integer,
   sqliteTable,
   text,
@@ -14,10 +16,14 @@ export const tasks = sqliteTable("tasks", {
   agent_id: text("agent_id").notNull().references(()=>lunaAgents.id),
   shadow_id: text("shadow_id").notNull().references(()=>agentShadows.id),
   type: text("type").notNull(),
+  task_role_id: text("task_role_id").references(() => agentTaskRoles.id, { onDelete: "set null" }),
+  task_role_slug: text("task_role_slug"),
   title: text("title").notNull(),
   summary: text("summary"),
   status: text("status").notNull(),
   block_reason: text("block_reason"),
+  wake_at: integer("wake_at"),
+  wake_reason: text("wake_reason"),
   priority: text("priority").notNull().default("medium"),
   severity: text("severity"),
   creator_user_id: text("creator_user_id"),
@@ -28,7 +34,9 @@ export const tasks = sqliteTable("tasks", {
   created_at: integer("created_at").notNull(),
   updated_at: integer("updated_at").notNull(),
   last_activity_at: integer("last_activity_at").notNull(),
-});
+}, (table) => [
+  index("tasks_wake_at_idx").on(table.status, table.wake_at),
+]);
 
 /**
  * Drizzle table definition for users participating in a task.

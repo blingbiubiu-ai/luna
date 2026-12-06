@@ -5,7 +5,7 @@ import type { Element, IconElement, PlainTextElement } from "./elements";
  */
 export interface CardConfig {
   streaming_mode: boolean;
-  width_mode?: "fill" | "compact";
+  width_mode?: "default" | "fill" | "compact";
   use_custom_translation?: boolean;
   enable_forward?: boolean;
   enable_forward_interaction?: boolean;

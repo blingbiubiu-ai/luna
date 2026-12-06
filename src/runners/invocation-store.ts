@@ -1,8 +1,9 @@
+import {TaskProgressStore} from "@/timeline/task-progress-store";
 import {executionReferenceSchema} from "@/agent-config/execution-reference";
 import {resolveInvocationScope, validateInvocationSnapshot} from "./invocation-scope";
 import { and, eq, isNull } from "drizzle-orm";
 import type { DrizzleDB } from "@/data";
-import { agentProfiles, agentProfileRevisions, runnerInvocations, runnerJobs, invocationResourceSnapshots, runnerResourceSnapshots } from "@/data/schema";
+import { agentProfiles, agentProfileRevisions, lunaAgents, runnerInvocations, runnerJobs, invocationResourceSnapshots, runnerResourceSnapshots } from "@/data/schema";
 import { RunnerContextStore } from "./runner-context-store";
 import { contentHash, ExecutionError } from "@luna/execution-store";
 import { Credentials, ExecutorEvent, Id, JobRequest, type RuntimeEvent } from "@luna/runner-protocol";
@@ -22,19 +23,24 @@ export class InvocationStore {
     return this.db.transaction(() => {
       const scope=resolveInvocationScope(this.db,input);
       validateInvocationSnapshot(input, scope);
+      const previous = this.find(input.id);
+      if (previous) {
+        // Recovery registers a running invocation again. Its Agent configuration stays the one it
+        // started with, even when a newer Service describes that configuration with more fields.
+        const identity = Object.keys(input).filter(key => key !== "agentConfig");
+        const original = Object.fromEntries(identity.map((key) => [key, previous[key as keyof InvocationRecord]]));
+        if (contentHash(original) !== contentHash(Object.fromEntries(identity.map(key => [key, input[key as keyof typeof input]]))))
+          throw new ExecutionError(409, "invocation_conflict");
+        return previous; // Registration never revives revoked or settled authority.
+      }
       if(input.agentConfig) {
         const ref=executionReferenceSchema.parse(input.agentConfig);
         const revision=this.db.select().from(agentProfileRevisions).where(eq(agentProfileRevisions.id,ref.revisionId)).get();
         const profile=this.db.select().from(agentProfiles).where(eq(agentProfiles.id,ref.profileId)).get();
-        if(ref.agentId!==scope.agentId || profile?.agent_id!==scope.agentId || profile.deleted_at!==null || revision?.validation_state!=="validated" || revision?.profile_id!==profile.id ||
+        const ownerAccountId=this.db.select({id:lunaAgents.ownerAccountId}).from(lunaAgents).where(eq(lunaAgents.id,scope.agentId)).get()?.id;
+        if(ref.agentId!==scope.agentId || !ownerAccountId || profile?.account_id!==ownerAccountId || profile.deleted_at!==null || revision?.validation_state!=="validated" || revision?.profile_id!==profile.id ||
           revision.config_fingerprint!==ref.configFingerprint || profile.agent_type!==ref.agentType || revision.model!==ref.model)
           throw new ExecutionError(409,"invocation_config_mismatch");
-      }
-      const previous = this.find(input.id);
-      if (previous) {
-        const original = Object.fromEntries(Object.keys(input).map((key) => [key, previous[key as keyof InvocationRecord]]));
-        if (contentHash(original) !== contentHash(input)) throw new ExecutionError(409, "invocation_conflict");
-        return previous; // Registration never revives revoked or settled authority.
       }
       this.db.insert(runnerInvocations).values({ ...input, ...scope, state: "active", createdAt: Date.now() }).run();
       return this.require(input.id);
@@ -52,7 +58,7 @@ export class InvocationStore {
   }
   active(): InvocationRecord[] { return this.db.select().from(runnerInvocations).where(eq(runnerInvocations.state, "active")).all(); }
   pending(): InvocationRecord[] { return this.db.select().from(runnerInvocations).where(isNull(runnerInvocations.settledAt)).all(); }
-  findActive(input: { runnerKind: "main" | "work" | "task"; originId?: string; sessionId?: string; taskRunId?: string }): InvocationRecord | undefined {
+  findActive(input: { runnerKind: "main" | "task"; originId?: string; sessionId?: string; taskRunId?: string }): InvocationRecord | undefined {
     return this.db.select().from(runnerInvocations).where(and(eq(runnerInvocations.state, "active"), eq(runnerInvocations.runnerKind, input.runnerKind),
       ...(input.originId ? [eq(runnerInvocations.originId, input.originId)] : []), ...(input.sessionId ? [eq(runnerInvocations.sessionId, input.sessionId)] : []),
       ...(input.taskRunId ? [eq(runnerInvocations.taskRunId, input.taskRunId)] : []))).get();
@@ -72,7 +78,7 @@ export class InvocationStore {
     });
   }
   /** Business state and every provider attempt settle together in Service. */
-  finishOrigin(input: { originId: string; sessionId?: string; runnerKind?: "main" | "work" | "task" }, complete: () => void): void {
+  finishOrigin(input: { originId: string; sessionId?: string; runnerKind?: "main" | "task" }, complete: () => void): void {
     this.db.transaction(() => {
       const invocations = this.db.select().from(runnerInvocations).where(and(eq(runnerInvocations.originId, input.originId),
         ...(input.sessionId ? [eq(runnerInvocations.sessionId, input.sessionId)] : []),
@@ -82,9 +88,13 @@ export class InvocationStore {
     });
   }
   revoke(id: string, reason: string): void {
-    this.require(id);
-    this.db.update(runnerInvocations).set({ state: "revoked", revokedAt: Date.now(), revokeReason: reason })
-      .where(and(eq(runnerInvocations.id, id), eq(runnerInvocations.state, "active"))).run();
+    this.db.transaction(() => {
+      const invocation=this.require(id);
+      if(invocation.state!=="active")return;
+      if(invocation.taskRunId)new TaskProgressStore(this.db).interrupt(invocation.taskRunId);
+      this.db.update(runnerInvocations).set({ state: "revoked", revokedAt: Date.now(), revokeReason: reason })
+        .where(and(eq(runnerInvocations.id, id), eq(runnerInvocations.state, "active"))).run();
+    });
   }
   bindToken(id: string, tokenId: string): void {
     if (this.require(id).state !== "active") throw new ExecutionError(409, "invocation_inactive");
@@ -151,11 +161,8 @@ export class InvocationStore {
         }
         if (execution.kind === "state" && execution.data.state === "starting" && (execution.data.retry?.attempt ?? 0) > 1) {
           delete providerState.text; delete providerState.error;
-        }
-        if (execution.kind === "state" && execution.data.state === "retry_wait"
-          && execution.data.retry?.reason === "session_unusable" && job.request.runnerKind === "work") {
-          delete providerState.sessionId; delete providerState.checkpoint;
-          new RunnerContextStore(this.db).clearRunnerSessionId(job.request.runnerContextId);
+          if(job.request.runnerKind === "task" && job.request.taskRunId) new TaskProgressStore(this.db).interrupt(job.request.taskRunId);
+          providerState.progressAttempt=execution.data.retry?.attempt ?? 1;
         }
         if (execution.kind === "provider") {
           const output = execution.data;
@@ -168,6 +175,7 @@ export class InvocationStore {
           } else if (output.status === "error") providerState.error = output;
         }
       }
+      new TaskProgressStore(this.db).consume(job,event,providerState.progressAttempt ?? 1);
       project(event, job);
       this.db.update(runnerJobs).set({ cursor: event.seq, providerState, state: terminal ? "terminal" : "active", lastEvent: event,
         terminalSequence: terminal ? event.seq : null, updatedAt: Date.now() }).where(eq(runnerJobs.id, job.id)).run();
@@ -175,7 +183,7 @@ export class InvocationStore {
     });
   }
 
-  /** Existing Main/Work/Task business settlement runs in this same transaction. */
+  /** Existing Main/Task business settlement runs in this same transaction. */
   settle(id: string, settleBusiness: (job: RunnerJobRecord, invocation: InvocationRecord) => void): number {
     return this.db.transaction(() => {
       const job = this.job(id);

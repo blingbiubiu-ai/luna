@@ -1,10 +1,17 @@
-import { useAgentBasePath } from "@/lib/agent-route";
-import { UiText } from "@/lib/i18n";
-import { useTranslation } from "@/lib/i18n";
-import { CircleDot } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import {
+  ArrowUpRight,
+  Clock,
+  FileCode2,
+  FileJson,
+  FileText,
+  MessageSquare,
+  Play,
+  ScrollText,
+} from "lucide-react";
+import { useState, type MouseEvent, type ReactNode } from "react";
 import { Streamdown } from "streamdown";
 
+import { avatarColorForKey } from "@/app/sessions/session-avatar";
 import {
   ContextPackList,
   RunContextSummaryInline,
@@ -13,14 +20,48 @@ import {
 } from "@/components/context-pack-list";
 import { CopyTextButton } from "@/components/copy-text-button";
 import { IdentityLink } from "@/components/identity-link";
-import type { DashboardIdentity } from "@/components/identity-link";
 import { InspectableText } from "@/components/inspectable-text";
-import type { DashboardCanonicalUser, DashboardContextPack, DashboardRunnerContextSeedRecord, DashboardTaskRunContextSummary } from "@/lib/api";
+import { useAgentBasePath } from "@/lib/agent-route";
+import type {
+  DashboardCanonicalUser,
+  DashboardContextPack,
+  DashboardRunnerContextSeedRecord,
+  DashboardTaskRunContextSummary,
+} from "@/lib/api";
+import { appHistory } from "@/lib/app-history";
+import { UiText, useTranslation } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+
+import {
+  formatRunDuration,
+  formatTaskFullTime,
+  formatTaskWakeTime,
+  identityForCanonicalUser,
+  isPausedWaitingTask,
+  parseTaskContext,
+  resolveTaskEffectiveState,
+  suspendedTaskClasses,
+  TaskPriorityPill,
+  taskStateClasses,
+  TaskStateIcon,
+  TaskStatusPill,
+  TaskTypePill,
+} from "./task-visuals";
 
 export interface TaskDetailData {
   id: string;
   type: string;
+  taskRoleId?: string | null;
+  taskRoleSlug?: string | null;
   status: string;
+  block_reason?: string | null;
+  blockReason?: string | null;
+  wake_at?: number | null;
+  wakeAt?: number | null;
+  wake_reason?: string | null;
+  wakeReason?: string | null;
+  primary_session_id?: string | null;
+  primarySessionId?: string | null;
   priority: string | null;
   severity: string | null;
   title: string;
@@ -68,6 +109,7 @@ export interface TaskDetailData {
     thread_id: string | null;
     thread_key?: string | null;
     visibility: string;
+    notification_level?: string;
     created_at: number;
     updated_at: number;
   }>;
@@ -142,6 +184,8 @@ export interface TaskRunData {
   startedAt: number;
   finished_at: number | null;
   finishedAt: number | null;
+  pause_reason?: string | null;
+  pauseReason?: string | null;
   cancel_reason: string | null;
   cancelReason: string | null;
   error: string | null;
@@ -187,6 +231,11 @@ export interface TaskDetailViewProps {
   taskDetail: TaskDetailData | undefined;
   runs: TaskRunData[] | undefined;
   timeline: TaskTimelineEventData[] | undefined;
+  prunedTools?: {
+    totalCount: number;
+    byRunIndex: Record<string, number>;
+  } | undefined;
+  timelinePagination?: {hasMore: boolean; loading: boolean; loadMore: () => void};
   artifacts: TaskArtifactData[] | undefined;
   loading: {
     taskDetail: boolean;
@@ -200,28 +249,81 @@ export interface TaskDetailViewProps {
     timeline?: unknown;
     artifacts?: unknown;
   };
+  backSlot?: ReactNode;
+  actionsSlot?: ReactNode;
 }
 
-const tabs = ["Runs", "Timeline", "Report", "Artifacts", "Context"] as const;
+const tabs = ["Timeline", "Report", "Runs", "Artifacts", "Context"] as const;
 type TaskDetailTab = (typeof tabs)[number];
 const artifactGroupOrder = ["report", "patch", "log", "json", "text"] as const;
 type ArtifactGroup = (typeof artifactGroupOrder)[number];
+
+const cardSurfaceClass =
+  "rounded-2xl border border-border bg-card shadow-[0_2px_6px_#00000006]";
+const sageCardSurfaceClass =
+  "relative overflow-hidden rounded-2xl border border-border bg-card shadow-[0_2px_6px_#00000006] before:absolute before:top-0 before:left-5 before:h-[3px] before:w-6 before:rounded-xs before:bg-[#a3b69e] dark:before:bg-[#8ea487]";
+
+function navigateClient(event: MouseEvent<HTMLAnchorElement>, href: string) {
+  if (
+    event.button === 0 &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey
+  ) {
+    event.preventDefault();
+    appHistory.push(href);
+  }
+}
 
 export function TaskDetailView({
   taskDetail,
   runs,
   timeline,
+  prunedTools,
+  timelinePagination,
   artifacts,
   loading,
   errors,
+  backSlot,
+  actionsSlot,
 }: TaskDetailViewProps) {
   const base = useAgentBasePath();
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [activeTab, setActiveTab] = useState<TaskDetailTab>("Timeline");
+  const [timelineRunFilter, setTimelineRunFilter] = useState<number | "all">("all");
+
   const displayRuns = runs ?? taskDetail?.runs ?? [];
+  const orderedRuns = [...displayRuns].sort((a, b) => b.runIndex - a.runIndex);
   const displayTimeline = timeline ?? taskDetail?.timeline ?? [];
+  const orderedTimeline = [...displayTimeline].sort(
+    (a, b) => b.created_at - a.created_at,
+  );
+  const filteredTimeline =
+    timelineRunFilter === "all"
+      ? orderedTimeline
+      : orderedTimeline.filter((event) => event.runIndex === timelineRunFilter);
+  const totalVisibleTimelineCount = displayTimeline.filter(
+    (event) => event.type !== "timeline.tools_pruned",
+  ).length;
+  const visibleTimelineCount = filteredTimeline.filter(
+    (event) => event.type !== "timeline.tools_pruned",
+  ).length;
+  const inlinePrunedToolCount = filteredTimeline.reduce(
+    (sum, event) => sum + extractPrunedToolCount(event),
+    0,
+  );
+  const activePrunedToolCount = prunedTools
+    ? timelineRunFilter === "all"
+      ? prunedTools.totalCount
+      : (prunedTools.byRunIndex[String(timelineRunFilter)] ?? inlinePrunedToolCount)
+    : inlinePrunedToolCount;
+
   const displayArtifacts = artifacts ?? taskDetail?.artifacts ?? [];
   const latestRun = latestTaskRun(displayRuns);
+  const latestRunDuration = latestRun
+    ? formatRunDuration(latestRun.startedAt, latestRun.finishedAt)
+    : null;
   const currentReportArtifactId =
     latestRun?.status === "completed" ? latestRun.finalReportArtifactId : null;
   const reportArtifacts =
@@ -234,13 +336,39 @@ export function TaskDetailView({
         );
   const groupedArtifacts = groupArtifacts(displayArtifacts);
   const operationTraces = displayTimeline.flatMap(toOperationTrace);
-  const taskContext = taskContextView(taskDetail?.taskContext);
+  const taskContext = parseTaskContext(taskDetail?.taskContext);
+  const effectiveState = resolveTaskEffectiveState({
+    status: taskDetail?.status ?? "new",
+    taskContext: taskDetail?.taskContext,
+  });
+  const isSuspended = isPausedWaitingTask(taskDetail);
+  const blockReason = taskDetail?.blockReason ?? taskDetail?.block_reason ?? null;
+  const wakeAt = taskDetail?.wakeAt ?? taskDetail?.wake_at ?? null;
+  const pauseReason =
+    taskDetail?.wakeReason ??
+    taskDetail?.wake_reason ??
+    latestRun?.pauseReason ??
+    latestRun?.pause_reason ??
+    null;
+  const wakeDisplay =
+    taskDetail?.status === "waiting" && typeof wakeAt === "number" && wakeAt > 0
+      ? formatTaskWakeTime(wakeAt, locale)
+      : null;
   const sourceMessages = taskDetail?.sourceMessages ?? [];
   const sourceTurnMessages = taskDetail?.sourceTurnMessages ?? [];
   const sourceSessionIds = new Set(sourceMessages.map((item) => item.sessionId));
-  const notificationSessionIds = new Set(
-    (taskDetail?.subscriptions ?? []).map((subscription) => subscription.session_id),
+  const primarySessionId =
+    taskDetail?.primarySessionId ??
+    taskDetail?.primary_session_id ??
+    taskDetail?.workSession?.id ??
+    null;
+  const subscriptionBySessionId = new Map(
+    (taskDetail?.subscriptions ?? []).map((subscription) => [
+      subscription.session_id,
+      subscription,
+    ]),
   );
+  const notificationSessionIds = new Set(subscriptionBySessionId.keys());
   const linkedSessions =
     taskDetail?.linkedSessions ??
     taskDetail?.linked_sessions.map((session) => ({
@@ -265,9 +393,10 @@ export function TaskDetailView({
   if (errors?.taskDetail && !loading.taskDetail) {
     return (
       <article
-        className="flex h-full flex-1 flex-col"
+        className="flex h-full flex-1 flex-col p-5 md:p-7"
         data-testid="task-detail"
       >
+        {backSlot ? <div className="mb-4">{backSlot}</div> : null}
         <DashboardErrorState
           title={t("Task failed to load")}
           error={errors.taskDetail}
@@ -276,542 +405,1330 @@ export function TaskDetailView({
     );
   }
 
+  const tabCounts: Record<TaskDetailTab, number | null> = {
+    Timeline: totalVisibleTimelineCount,
+    Report: reportArtifacts.length > 0 ? reportArtifacts.length : null,
+    Runs: displayRuns.length,
+    Artifacts: displayArtifacts.length,
+    Context:
+      (taskContext.hasContent ? 1 : 0) +
+      sourceMessages.length +
+      (taskDetail?.contextPacks.length ?? 0),
+  };
+
   return (
-    <article className="flex h-full flex-1 flex-col" data-testid="task-detail">
-      <header className="border-b px-4 py-3" data-testid="task-header">
-        <div className="flex items-start gap-3">
-          <div className="min-w-0 flex-1">
-            <h1
-              className="truncate text-sm font-semibold"
-              title={taskDetail?.title ?? "Loading task"}
-            >
-              {taskDetail?.title ?? "Loading task"}
-            </h1>
-            <div className="mt-1 flex flex-wrap gap-1 text-xs text-muted-foreground">
-              <span>{taskDetail?.id ?? "task"}</span>
-              <span>{taskDetail?.status ?? "loading"}</span>
-              <span>{taskDetail?.type ?? "type"}</span>
-              {taskDetail?.priority ? <span><UiText>{taskDetail.priority}</UiText></span> : null}
-              {taskDetail?.severity ? <span>{taskDetail.severity}</span> : null}
+    <article
+      className="@container flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background @[1040px]:overflow-hidden"
+      data-testid="task-detail"
+    >
+      {/* Unified Full-Width Identity Hero Header */}
+      <header
+        className="shrink-0 border-b border-border bg-card px-5 pt-4 pb-0 md:px-7"
+        data-testid="task-header"
+      >
+        <div className="space-y-3">
+          {/* Row 1: Navigation + Status Pills + Primary Actions */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              {backSlot ? (
+                <>
+                  {backSlot}
+                  <span aria-hidden="true" className="h-4 w-px bg-border" />
+                </>
+              ) : null}
+
+              <TaskStatusPill
+                status={taskDetail?.status === "waiting" ? "Waiting" : (taskDetail?.status ?? "loading")}
+                effectiveState={
+                  effectiveState === "waiting" && taskDetail?.status !== "waiting"
+                    ? "completed"
+                    : effectiveState
+                }
+                paused={isSuspended}
+                showDot
+                className="rounded-full px-2.5 py-0.5 text-xs font-semibold"
+              />
+              {effectiveState === "waiting" && taskDetail?.status !== "waiting" ? (
+                <TaskStatusPill
+                  status="Waiting"
+                  effectiveState="waiting"
+                  showDot
+                  className="rounded-full px-2.5 py-0.5 text-xs font-semibold"
+                />
+              ) : null}
+              <TaskTypePill
+                type={taskDetail?.type ?? "type"}
+                className="px-2.5 py-0.5 text-xs"
+              />
+              {taskDetail?.taskRoleSlug ? (
+                <span className="rounded-full border border-border bg-secondary px-2.5 py-0.5 font-mono text-xs text-secondary-foreground">
+                  role:{taskDetail.taskRoleSlug}
+                </span>
+              ) : null}
+              {taskDetail?.priority ? (
+                <TaskPriorityPill
+                  priority={taskDetail.priority}
+                  alwaysShow
+                  className="rounded-full px-2.5 py-0.5 text-xs"
+                />
+              ) : null}
+              {taskDetail?.severity ? (
+                <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground">
+                  {taskDetail.severity}
+                </span>
+              ) : null}
+              {!actionsSlot ? (
+                <span className="font-mono text-muted-foreground">
+                  {taskDetail?.id ?? "task"}
+                </span>
+              ) : null}
             </div>
-            {taskDetail ? (
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <span className="inline-flex items-center gap-1">{t("Creator")}{" "}
-                  <IdentityLink
-                    className="text-xs"
-                    identity={identityForCanonicalUser(taskDetail.creatorUser)}
-                    showKind={false}
-                  />
-                </span>
-                <span className="inline-flex flex-wrap items-center gap-1">{t("Participants")}{taskDetail.participants.length === 0 ? (
-                    <span>-</span>
-                  ) : (
-                    taskDetail.participants.map((participant) => (
-                      <span
-                        className="inline-flex items-center gap-1"
-                        key={`${participant.userId}:${participant.role}`}
-                      >
-                        <span><UiText>{participant.role}</UiText></span>
-                        <IdentityLink
-                          className="text-xs"
-                          fallbackKind={
-                            participant.role === "agent" ? "bot" : "user"
-                          }
-                          identity={identityForCanonicalUser(participant.user)}
-                          showKind={false}
-                        />
+
+            {actionsSlot ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {actionsSlot}
+              </div>
+            ) : (
+              <div className="text-xs tabular-nums text-muted-foreground">
+                {t("Last activity")}{" "}
+                {taskDetail ? formatTaskFullTime(taskDetail.last_activity_at) : "-"}
+              </div>
+            )}
+          </div>
+
+          {/* Row 2: Title + Compact Provenance + Right Vital Metric Tiles */}
+          <div className="flex flex-col gap-3 @[960px]:flex-row @[960px]:items-center @[960px]:justify-between">
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <h1
+                className="m-0 text-[20px] leading-snug font-semibold tracking-tight break-words text-foreground md:text-[22px]"
+                title={taskDetail?.title ?? "Loading task"}
+              >
+                {taskDetail?.title ?? t("Loading task")}
+              </h1>
+
+              {taskDetail ? (
+                <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>{t("Creator")}:</span>
+                    <IdentityLink
+                      className="text-xs"
+                      identity={identityForCanonicalUser(taskDetail.creatorUser)}
+                      showAvatar
+                      showKind={false}
+                    />
+                  </span>
+
+                  {linkedSessionDetails[0] ? (
+                    <a
+                      href={`${base}/sessions/${encodeURIComponent(linkedSessionDetails[0].id)}`}
+                      onClick={(event) =>
+                        navigateClient(
+                          event,
+                          `${base}/sessions/${encodeURIComponent(linkedSessionDetails[0]!.id)}`,
+                        )
+                      }
+                      className="inline-flex max-w-64 items-center gap-1 rounded-[6px] bg-muted px-2 py-0.5 font-medium text-foreground transition-colors hover:bg-accent hover:no-underline"
+                    >
+                      <MessageSquare className="size-3 shrink-0 text-muted-foreground" />
+                      <span className="truncate">
+                        {linkedSessionDetails[0].displayTitle ??
+                          linkedSessionDetails[0].title ??
+                          "Untitled session"}
                       </span>
-                    ))
-                  )}
-                </span>
+                    </a>
+                  ) : null}
+
+                  <span className="font-mono text-[11px] opacity-75">
+                    {taskDetail.id}
+                  </span>
+                </div>
+              ) : null}
+            </div>
+
+            {/* Right Vital Summary Strip (Desktop) */}
+            {taskDetail ? (
+              <div className="hidden shrink-0 grid-cols-3 gap-2 @[960px]:grid">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("Runs")}
+                  className="relative min-w-[8.5rem] cursor-pointer overflow-hidden rounded-xl border border-border bg-background/65 px-3 py-2 text-left transition-colors before:absolute before:top-0 before:left-3.5 before:h-[2.5px] before:w-5 before:rounded-xs before:bg-[#a3b69e] hover:bg-accent/45 dark:before:bg-[#8ea487]"
+                >
+                  <div className="flex items-center justify-between gap-1.5 text-[11px] text-muted-foreground">
+                    <span>{t("Latest run")}</span>
+                    <Play className="size-3 opacity-70" />
+                  </div>
+                  <div className="mt-0.5 truncate text-[13px] font-semibold tabular-nums text-foreground">
+                    {latestRun
+                      ? `#${latestRun.runIndex} · ${latestRun.runnerType}`
+                      : "-"}
+                  </div>
+                  <div className="truncate text-[11px] tabular-nums text-muted-foreground">
+                    {latestRunDuration ?? `${displayRuns.length} ${t("Runs")}`}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("Artifacts")}
+                  className="min-w-[7rem] cursor-pointer rounded-xl border border-border bg-background/65 px-3 py-2 text-left transition-colors hover:bg-accent/45"
+                >
+                  <div className="flex items-center justify-between gap-1.5 text-[11px] text-muted-foreground">
+                    <span>{t("Artifacts")}</span>
+                    <FileText className="size-3 text-[#5b8a72] dark:text-[#7fb096]" />
+                  </div>
+                  <div className="mt-0.5 text-[15px] font-semibold tabular-nums text-foreground">
+                    {displayArtifacts.length}
+                  </div>
+                  <div className="truncate text-[11px] tabular-nums text-muted-foreground">
+                    {totalVisibleTimelineCount} {t("events")}
+                  </div>
+                </button>
+
+                <div className="min-w-[9rem] rounded-xl border border-border bg-background/65 px-3 py-2 text-left">
+                  <div className="flex items-center justify-between gap-1.5 text-[11px] text-muted-foreground">
+                    <span>{t("Last activity")}</span>
+                    <Clock className="size-3 opacity-70" />
+                  </div>
+                  <div className="mt-0.5 truncate text-[12.5px] font-semibold tabular-nums text-foreground">
+                    {formatTaskFullTime(taskDetail.last_activity_at)}
+                  </div>
+                  <div className="truncate text-[11px] tabular-nums text-muted-foreground">
+                    {t("Created")} {formatTaskFullTime(taskDetail.created_at)}
+                  </div>
+                </div>
               </div>
             ) : null}
-            {operationTraces.length > 0 ? (
-              <section
-                className="mt-3 grid gap-2 rounded-md border bg-muted/20 p-3 text-xs"
-                data-testid="task-operation-trace"
-              >
-                <h2 className="text-sm font-medium">{t("Operation Trace")}</h2>
+          </div>
+
+          {/* Contextual Callout Banners */}
+          {taskContext.pendingQuestions.length > 0 ? (
+            <div
+              className={cn(
+                "rounded-xl border px-4 py-3 text-xs",
+                taskStateClasses("waiting").calloutClass,
+              )}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold">{t("Waiting for confirmation")}</div>
+                {wakeDisplay ? (
+                  <span
+                    data-testid="task-next-wake-badge"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-current/25 bg-background/65 px-2.5 py-0.5 text-[11.5px] font-semibold tabular-nums"
+                  >
+                    <Clock className="size-3 shrink-0" />
+                    <span>
+                      {t("Next wake-up")}: {wakeDisplay.full} · {wakeDisplay.relative}
+                    </span>
+                  </span>
+                ) : null}
+              </div>
+              <div className="mt-1 space-y-1 text-[13px] leading-relaxed">
+                {taskContext.pendingQuestions.map((question, idx) => (
+                  <div key={idx} className="break-words">
+                    {question}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : taskDetail?.status === "waiting" &&
+            (isSuspended || pauseReason || wakeDisplay || blockReason) ? (
+            <div
+              data-testid="task-suspension-callout"
+              className={cn(
+                "rounded-xl border px-4 py-3 text-xs",
+                isSuspended
+                  ? suspendedTaskClasses().calloutClass
+                  : taskStateClasses("waiting").calloutClass,
+              )}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold">
+                    {isSuspended ? t("Task suspended") : t("Waiting for input")}
+                  </span>
+                  {blockReason ? (
+                    <span className="rounded bg-background/60 px-1.5 py-0.5 text-[11px] font-medium">
+                      <UiText>{blockReason}</UiText>
+                    </span>
+                  ) : null}
+                </div>
+                {wakeDisplay ? (
+                  <span
+                    data-testid="task-next-wake-badge"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-current/25 bg-background/65 px-2.5 py-0.5 text-[11.5px] font-semibold tabular-nums"
+                  >
+                    <Clock className="size-3 shrink-0" />
+                    <span>
+                      {t("Next wake-up")}: {wakeDisplay.full} · {wakeDisplay.relative}
+                    </span>
+                  </span>
+                ) : null}
+              </div>
+              {pauseReason ? (
+                <div className="mt-1.5 text-[13px] leading-relaxed break-words whitespace-pre-wrap">
+                  {pauseReason}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {latestRun?.status === "failed" && latestRun.error ? (
+            <div
+              className={cn(
+                "rounded-xl border px-4 py-3 text-xs",
+                taskStateClasses("failed").calloutClass,
+              )}
+            >
+              <div className="font-semibold">{t("Latest run error")}</div>
+              <div className="mt-1 font-mono leading-relaxed break-all">
+                {latestRun.error}
+              </div>
+            </div>
+          ) : null}
+
+          {/* Operation Trace Banner */}
+          {operationTraces.length > 0 ? (
+            <section
+              className="grid gap-2 rounded-xl border border-border bg-muted/40 p-3 text-xs"
+              data-testid="task-operation-trace"
+            >
+              <h2 className="m-0 text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                {t("Operation Trace")}
+              </h2>
+              <div className="grid gap-2 @[900px]:grid-cols-2">
                 {operationTraces.map((trace) => (
                   <div
-                    className="grid gap-1 sm:grid-cols-[14rem_1fr]"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-3 py-2"
                     key={`${trace.requestId}:${trace.operation}`}
                   >
-                    <div className="font-mono text-muted-foreground">
-                      {trace.requestId}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="break-all font-mono">
-                        {trace.operation}
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-semibold text-foreground break-all">
+                          {trace.operation}
+                        </span>
+                        <span className="rounded bg-[#5b8a72]/14 px-1.5 py-0.5 text-[11px] font-medium text-[#5b8a72] dark:bg-[#7fb096]/16 dark:text-[#7fb096]">
+                          <UiText>{trace.status}</UiText>
+                        </span>
                       </div>
-                      <div className="mt-1 flex flex-wrap gap-2 text-muted-foreground">
-                        <span><UiText>{trace.status}</UiText></span>
+                      <div className="font-mono text-[11px] text-muted-foreground">
+                        {trace.requestId}
+                      </div>
+                    </div>
+                    {trace.artifactIds.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
                         {trace.artifactIds.map((artifactId) => (
                           <a
-                            className="text-primary hover:underline"
+                            className="inline-flex items-center gap-1 rounded-[6px] border border-border bg-background px-2 py-0.5 font-mono text-foreground transition-colors hover:bg-accent hover:no-underline"
                             href={`#artifact-${artifactId}`}
                             key={artifactId}
+                            onClick={() => setActiveTab("Artifacts")}
                           >
-                            {artifactId}
+                            <FileText className="size-3 text-muted-foreground" />
+                            <span>{artifactId}</span>
                           </a>
                         ))}
                       </div>
-                    </div>
+                    ) : null}
                   </div>
                 ))}
-              </section>
-            ) : null}
-          </div>
-          <div className="text-right text-xs text-muted-foreground">{t("Last activity")}{" "}
-            {taskDetail ? formatTime(taskDetail.last_activity_at) : "-"}
-          </div>
+              </div>
+            </section>
+          ) : null}
+
+          {/* Flush Underline Tab Navigation */}
+          <nav
+            aria-label={t("Task detail sections")}
+            className="flex items-center gap-1 overflow-x-auto pt-0.5"
+            role="tablist"
+          >
+            {tabs.map((tab) => {
+              const isSelected = activeTab === tab;
+              const count = tabCounts[tab];
+              return (
+                <div
+                  key={tab}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-[13px] whitespace-nowrap transition-colors",
+                    isSelected
+                      ? "border-[#a3b69e] text-foreground dark:border-[#8ea487]"
+                      : "border-transparent text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <button
+                    aria-controls={tab.toLowerCase()}
+                    aria-selected={isSelected}
+                    className={cn(
+                      "cursor-pointer text-left outline-none",
+                      isSelected ? "font-semibold text-foreground" : "font-normal",
+                    )}
+                    onClick={() => setActiveTab(tab)}
+                    role="tab"
+                    type="button"
+                  >
+                    {t(tab)}
+                  </button>
+                  {count !== null && count > 0 ? (
+                    <span
+                      aria-hidden="true"
+                      onClick={() => setActiveTab(tab)}
+                      className="cursor-pointer rounded-full bg-muted px-1.5 py-0.5 text-[11px] leading-none font-normal tabular-nums text-muted-foreground"
+                    >
+                      {count}
+                    </span>
+                  ) : null}
+                </div>
+              );
+            })}
+          </nav>
         </div>
       </header>
 
-      <nav
-        aria-label={t("Task detail sections")}
-        className="flex gap-2 border-b px-4 py-2 text-sm"
-        role="tablist"
-      >
-        {tabs.map((tab) => (
-          <button
-            key={tab}
-            aria-controls={tab.toLowerCase()}
-            aria-selected={activeTab === tab}
-            className="rounded-md px-2 py-1 text-left hover:bg-accent aria-selected:bg-accent aria-selected:text-accent-foreground"
-            onClick={() => setActiveTab(tab)}
-            role="tab"
-            type="button"
-          >
-            {tab}
-          </button>
-        ))}
-      </nav>
+      {/* Full-Bleed Two-Column Split Workbench */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 @[1040px]:grid-cols-[minmax(0,1fr)_340px] @[1400px]:grid-cols-[minmax(0,1fr)_380px]">
+        {/* Left Fluid Main Stage */}
+        <div className="min-w-0 px-5 py-5 md:px-7 md:py-6 @[1040px]:overflow-y-auto">
+          {activeTab === "Runs" ? (
+            <section
+              id="runs"
+              className="space-y-3.5 pb-4"
+              data-testid="task-runs"
+              role="tabpanel"
+            >
+              <h2 className="sr-only">{t("Runs")}</h2>
+              {loading.runs ? (
+                <p className="text-sm text-muted-foreground">{t("Loading runs")}</p>
+              ) : errors?.runs ? (
+                <DashboardErrorState
+                  title={t("Runs failed to load")}
+                  error={errors.runs}
+                />
+              ) : orderedRuns.length === 0 ? (
+                <div className={cn(cardSurfaceClass, "p-6 text-sm text-muted-foreground")}>
+                  -
+                </div>
+              ) : (
+                orderedRuns.map((run) => {
+                  const runState = resolveTaskEffectiveState({ status: run.status });
+                  const runPauseReason = run.pauseReason ?? run.pause_reason ?? null;
+                  const runPaused =
+                    runState === "waiting" &&
+                    (Boolean(runPauseReason) || (run.id === latestRun?.id && isSuspended));
+                  const duration = formatRunDuration(run.startedAt, run.finishedAt);
+                  return (
+                    <div
+                      key={run.id}
+                      className={cn(cardSurfaceClass, "space-y-3.5 p-5")}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <TaskStateIcon state={runState} paused={runPaused} />
+                          <span className="text-[15px] font-semibold text-foreground">
+                            #{run.runIndex}
+                          </span>
+                          <TaskStatusPill
+                            status={run.status}
+                            effectiveState={runState}
+                            paused={runPaused}
+                          />
+                          <span className="rounded-full bg-secondary px-2.5 py-0.5 font-mono text-xs text-secondary-foreground">
+                            {run.runnerType}
+                          </span>
+                          <span className="text-xs text-muted-foreground">
+                            {t("Reason")}: <UiText>{run.reason}</UiText>
+                          </span>
+                        </div>
 
-      <div className="min-h-0 flex-1 overflow-auto p-4">
-        {activeTab === "Runs" ? (
-          <section
-            id="runs"
-            className="mb-6"
-            data-testid="task-runs"
-            role="tabpanel"
-          >
-            <h2 className="mb-2 text-sm font-semibold">{t("Runs")}</h2>
-            {loading.runs ? (
-              <p>{t("Loading runs")}</p>
-            ) : errors?.runs ? (
-              <DashboardErrorState
-                title={t("Runs failed to load")}
-                error={errors.runs}
-              />
-            ) : (
-              <table className="w-full table-fixed text-sm">
-                <thead>
-                  <tr>
-                    <th className="w-16 text-left">{t("Run")}</th>
-                    <th className="w-28 text-left">{t("Status")}</th>
-                    <th className="w-28 text-left">{t("Reason")}</th>
-                    <th className="w-36 text-left">{t("Runner")}</th>
-                    <th className="w-36 text-left">{t("Started")}</th>
-                    <th className="w-36 text-left">{t("Finished")}</th>
-                    <th className="text-left">{t("Input")}</th>
-                    <th className="w-40 text-left">{t("Report")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {displayRuns.map((run) => (
-                    <tr key={run.id}>
-                      <td className="align-top">#{run.runIndex}</td>
-                      <td className="align-top"><UiText>{run.status}</UiText></td>
-                      <td className="align-top">{run.reason}</td>
-                      <td className="align-top">{run.runnerType}</td>
-                      <td className="align-top text-xs text-muted-foreground">
-                        {formatTime(run.startedAt)}
-                      </td>
-                      <td className="align-top text-xs text-muted-foreground">
-                        {run.finishedAt ? formatTime(run.finishedAt) : "-"}
-                      </td>
-                      <td
-                        className="whitespace-normal break-words align-top font-mono text-xs"
-                        data-testid={`task-run-input-${run.id}`}
-                      >
-                        {runMaterializedPromptText(run) ? (
-                          <div className="mb-2 font-sans">
+                        <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums text-muted-foreground">
+                          <span>
+                            {formatTaskFullTime(run.startedAt)}
+                            {run.finishedAt
+                              ? ` → ${formatTaskFullTime(run.finishedAt)}`
+                              : ""}
+                            {duration ? ` · ${duration}` : ""}
+                          </span>
+                          {runMaterializedPromptText(run) ? (
                             <CopyTextButton
-                              className="h-6 px-2 text-xs"
+                              className="h-7 rounded-[7px] px-2.5 font-sans text-xs"
                               label={`Copy LLM prompt for run #${run.runIndex}`}
                               text={runMaterializedPromptText(run) ?? ""}
-                            >{t("Copy LLM prompt")}</CopyTextButton>
-                          </div>
-                        ) : null}
+                            >
+                              {t("Copy LLM prompt")}
+                            </CopyTextButton>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      {run.error ? (
+                        <div
+                          className={cn(
+                            "rounded-xl border p-3 font-mono text-xs break-all",
+                            taskStateClasses("failed").calloutClass,
+                          )}
+                        >
+                          {t("Error:")} {run.error}
+                        </div>
+                      ) : null}
+
+                      {run.cancelReason ? (
+                        <div className="rounded-xl border border-border bg-muted/50 p-3 text-xs text-muted-foreground">
+                          {t("Cancelled:")} {run.cancelReason}
+                        </div>
+                      ) : null}
+
+                      {runPauseReason ? (
+                        <div
+                          className={cn(
+                            "rounded-xl border p-3 text-xs break-words whitespace-pre-wrap",
+                            runPaused
+                              ? suspendedTaskClasses().calloutClass
+                              : taskStateClasses("waiting").calloutClass,
+                          )}
+                        >
+                          <span className="font-semibold">{t("Pause reason")}:</span>{" "}
+                          {runPauseReason}
+                        </div>
+                      ) : null}
+
+                      <div
+                        className="space-y-2 rounded-xl border border-border bg-muted/35 p-3.5 font-mono text-xs break-words whitespace-normal"
+                        data-testid={`task-run-input-${run.id}`}
+                      >
                         <InspectableText
                           label={t("Input")}
-                          previewLength={180}
+                          previewLength={260}
                           previewClassName="font-mono"
                           text={formatInspectableValue(run.inputSnapshot)}
                         />
-                        <RunContextSummaryInline run={run} />
-                        {run.cancelReason ? (
-                          <div className="mt-1 text-muted-foreground">{t("Cancelled:")}{" "}{run.cancelReason}
-                          </div>
-                        ) : null}
-                        {run.error ? (
-                          <div className="mt-1 text-destructive">{t("Error:")}{" "}{run.error}
-                          </div>
-                        ) : null}
-                      </td>
-                      <td className="align-top">
-                        {run.finalReportArtifactId ? (
+                        <div className="font-sans">
+                          <RunContextSummaryInline run={run} />
+                        </div>
+                      </div>
+
+                      {run.finalReportArtifactId ? (
+                        <div className="flex items-center justify-end text-xs">
                           <a
-                            className="text-primary hover:underline"
+                            className="inline-flex items-center gap-1 font-medium text-[#5b8a72] hover:underline dark:text-[#7fb096]"
                             href={`#artifact-${run.finalReportArtifactId}`}
+                            onClick={() => setActiveTab("Artifacts")}
                           >
-                            {run.finalReportArtifactId}
+                            <FileText className="size-3.5" />
+                            <span>{run.finalReportArtifactId}</span>
                           </a>
-                        ) : (
-                          "-"
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </section>
-        ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })
+              )}
+            </section>
+          ) : null}
 
-        {activeTab === "Timeline" ? (
-          <section
-            id="timeline"
-            className="mb-6"
-            data-testid="task-timeline"
-            role="tabpanel"
-          >
-            <h2 className="mb-2 text-sm font-semibold">{t("Timeline")}</h2>
-            {loading.timeline ? (
-              <p>{t("Loading timeline")}</p>
-            ) : errors?.timeline ? (
-              <DashboardErrorState
-                title={t("Timeline failed to load")}
-                error={errors.timeline}
-              />
-            ) : (
-              <table className="w-full table-fixed text-sm">
-                <thead>
-                  <tr>
-                    <th className="w-10 text-left">{t("Icon")}</th>
-                    <th className="w-36 text-left">{t("Time")}</th>
-                    <th className="w-40 text-left">{t("Type")}</th>
-                    <th className="w-20 text-left">{t("Run")}</th>
-                    <th className="text-left">{t("Summary")}</th>
-                    <th className="w-40 text-left">{t("Actor")}</th>
-                    <th className="w-24 text-left">{t("Visibility")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {displayTimeline.map((event) => (
-                    <tr key={event.id}>
-                      <td className="align-top text-muted-foreground">
-                        <CircleDot className="size-4" aria-hidden="true" />
-                      </td>
-                      <td className="align-top text-xs text-muted-foreground">
-                        {formatTime(event.created_at)}
-                      </td>
-                      <td className="align-top">{event.type}</td>
-                      <td className="align-top">
-                        {event.runIndex ? `#${event.runIndex}` : "-"}
-                      </td>
-                      <td
-                        className="whitespace-normal break-words align-top"
-                        data-testid={`task-timeline-summary-${event.id}`}
-                      >
-                        <InspectableText
-                          label={t("Summary")}
-                          previewLength={180}
-                          text={event.summary}
-                        />
-                      </td>
-                      <td className="align-top text-xs text-muted-foreground">
-                        <IdentityLink
-                          className="max-w-36 text-xs"
-                          fallbackKind="user"
-                          identity={identityForCanonicalUser(event.actorUser)}
-                        />
-                      </td>
-                      <td className="align-top">{event.visibility}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </section>
-        ) : null}
+          {activeTab === "Timeline" ? (
+            <section
+              id="timeline"
+              className="pb-4"
+              data-testid="task-timeline"
+              role="tabpanel"
+            >
+              {loading.timeline ? (
+                <p className="text-sm text-muted-foreground">{t("Loading timeline")}</p>
+              ) : errors?.timeline ? (
+                <DashboardErrorState
+                  title={t("Timeline failed to load")}
+                  error={errors.timeline}
+                />
+              ) : (
+                <div className={cn(cardSurfaceClass, "p-5 md:p-6")}>
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3.5">
+                    <div className="flex items-center gap-2">
+                      <h2 className="m-0 text-sm font-semibold text-foreground">
+                        {t("Timeline")}
+                      </h2>
+                      <span className="rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
+                        {visibleTimelineCount}
+                      </span>
+                    </div>
 
-        {activeTab === "Report" ? (
-          <section
-            id="report"
-            className="mb-6"
-            data-testid="task-report"
-            role="tabpanel"
-          >
-            <h2 className="mb-2 text-sm font-semibold">{t("Report")}</h2>
-            <p className="mb-4 whitespace-pre-wrap break-words text-sm leading-6 text-muted-foreground">
-              {taskDetail?.summary ?? "No report summary is available."}
-            </p>
-            {reportArtifacts.map((artifact) => (
-              <div key={artifact.id} className="space-y-2">
-                <h3 className="text-sm font-medium">{artifact.name}</h3>
-                <div
-                  className="max-w-full overflow-hidden whitespace-pre-wrap break-words rounded-md border bg-muted/30 p-3 text-sm leading-6"
-                  data-testid="task-report-content"
-                >
-                  <Streamdown className="break-words">
-                    {artifact.content ?? ""}
-                  </Streamdown>
-                </div>
-              </div>
-            ))}
-          </section>
-        ) : null}
+                    {orderedRuns.length > 1 ? (
+                      <div className="inline-flex flex-wrap items-center gap-0.5 rounded-[8px] bg-muted p-0.5 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setTimelineRunFilter("all")}
+                          className={cn(
+                            "cursor-pointer rounded-[6px] px-2.5 py-1 transition-colors",
+                            timelineRunFilter === "all"
+                              ? "bg-card font-medium text-foreground shadow-2xs"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          {t("All runs")}
+                        </button>
+                        {orderedRuns.map((run) => (
+                          <button
+                            key={run.id}
+                            type="button"
+                            onClick={() => setTimelineRunFilter(run.runIndex)}
+                            className={cn(
+                              "cursor-pointer rounded-[6px] px-2 py-1 font-mono transition-colors",
+                              timelineRunFilter === run.runIndex
+                                ? "bg-card font-semibold text-foreground shadow-2xs"
+                                : "text-muted-foreground hover:text-foreground",
+                            )}
+                          >
+                            #{run.runIndex}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
 
-        {activeTab === "Artifacts" ? (
-          <section
-            id="artifacts"
-            className="mb-6"
-            data-testid="task-artifacts"
-            role="tabpanel"
-          >
-            <h2 className="mb-2 text-sm font-semibold">{t("Artifacts")}</h2>
-            {loading.artifacts ? (
-              <p>{t("Loading artifacts")}</p>
-            ) : errors?.artifacts ? (
-              <DashboardErrorState
-                title={t("Artifacts failed to load")}
-                error={errors.artifacts}
-              />
-            ) : (
-              <div className="space-y-5">
-                {artifactGroupOrder.map((group) => {
-                  const groupArtifacts = groupedArtifacts[group];
-                  if (groupArtifacts.length === 0) {
-                    return null;
-                  }
-                  return (
-                    <section key={group}>
-                      <h3 className="mb-2 text-xs font-semibold uppertask text-muted-foreground">
-                        {group}
-                      </h3>
-                      <table className="w-full table-fixed text-sm">
-                        <thead>
-                          <tr>
-                            <th className="text-left">{t("Name")}</th>
-                            <th className="w-40 text-left">{t("Type")}</th>
-                            <th className="w-36 text-left">{t("Status")}</th>
-                            <th className="w-48 text-left">{t("Link")}</th>
-                            <th className="w-36 text-left">{t("Created")}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {groupArtifacts.map((artifact) => {
-                            const artifactHref = artifact.href;
-                            return (
-                              <tr key={artifact.id}>
-                                <td className="whitespace-normal break-words">
-                                  {artifact.name}
-                                </td>
-                                <td>{artifact.type}</td>
-                                <td>{artifact.status ?? "active"}</td>
-                                <td>
-                                  {artifactHref ? (
-                                    <a
-                                      className="text-primary hover:underline"
-                                      data-testid="task-artifact-link"
-                                      href={artifactHref}
+                  {activePrunedToolCount > 0 ? (
+                    <div
+                      data-testid="task-timeline-pruned-notice"
+                      className="mb-4 flex items-start gap-2 rounded-[8px] border border-border/80 bg-muted/45 px-3 py-2 text-xs leading-5 text-muted-foreground"
+                    >
+                      <Clock className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                      <span>
+                        {locale === "zh-CN"
+                          ? `已按平台保留策略自动清理 ${activePrunedToolCount} 条过期工具调用明细（runner.tool）；任务关键状态、阶段摘要与产物记录仍完整保留。`
+                          : `${activePrunedToolCount} expired tool-call entries (runner.tool) were automatically pruned by the retention policy; key task states, step summaries, and artifacts remain intact.`}
+                      </span>
+                    </div>
+                  ) : null}
+
+                  {filteredTimeline.length === 0 ? (
+                    <p className="m-0 text-sm text-muted-foreground">-</p>
+                  ) : (
+                    <div className="relative space-y-5 pl-6">
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-2 bottom-2 left-[11px] w-px bg-border"
+                      />
+                      {filteredTimeline.map((event) => {
+                        if (event.type === "timeline.tools_pruned") {
+                          const count = extractPrunedToolCount(event);
+                          return (
+                            <div
+                              key={event.id}
+                              data-testid={`task-timeline-pruned-marker-${event.id}`}
+                              className="relative rounded-lg border border-dashed border-border bg-muted/25 px-3 py-2 text-xs text-muted-foreground"
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="absolute top-2.5 -left-6 inline-grid size-[22px] place-items-center rounded-full bg-card ring-4 ring-card"
+                              >
+                                <span className="size-2 rounded-full bg-muted-foreground/50" />
+                              </span>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {event.runIndex ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setActiveTab("Runs")}
+                                      className="cursor-pointer rounded bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground transition-opacity hover:opacity-80"
                                     >
-                                      {artifact.name}
-                                    </a>
-                                  ) : (
-                                    "-"
-                                  )}
-                                </td>
-                                <td className="text-xs text-muted-foreground">
-                                  {formatTime(artifact.created_at)}
-                                </td>
-                              </tr>
+                                      #{event.runIndex}
+                                    </button>
+                                  ) : null}
+                                  <span>
+                                    {locale === "zh-CN"
+                                      ? `此处原有的 ${count > 0 ? `${count} 条` : ""}工具调用明细（runner.tool）已按保留策略自动清理`
+                                      : `${count > 0 ? `${count} ` : ""}expired tool-call entries (runner.tool) at this point were automatically pruned`}
+                                  </span>
+                                </div>
+                                <span className="tabular-nums text-muted-foreground/80">
+                                  {formatTaskFullTime(event.created_at)}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        }
+                        return (
+                        <div
+                          key={event.id}
+                          className="relative rounded-xl px-2.5 py-1.5 transition-colors hover:bg-muted/35"
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="absolute top-2.5 -left-6 inline-grid size-[22px] place-items-center rounded-full bg-card ring-4 ring-card"
+                          >
+                            <span
+                              className={cn(
+                                "size-2.5 rounded-full",
+                                timelineEventDotClass(event.type),
+                              )}
+                            />
+                          </span>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                                {event.type}
+                              </span>
+                              {event.runIndex ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveTab("Runs")}
+                                  className="cursor-pointer rounded bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground transition-opacity hover:opacity-80"
+                                >
+                                  #{event.runIndex}
+                                </button>
+                              ) : null}
+                              {event.actorUser ? (
+                                <>
+                                  <IdentityLink
+                                    className="max-w-52 text-xs"
+                                    fallbackKind="user"
+                                    identity={identityForCanonicalUser(event.actorUser)}
+                                    showAvatar
+                                    showKind={false}
+                                  />
+                                  <span className="text-muted-foreground">·</span>
+                                </>
+                              ) : null}
+                              <span className="text-muted-foreground">
+                                <UiText>{event.visibility}</UiText>
+                              </span>
+                            </div>
+                            <span className="tabular-nums text-muted-foreground">
+                              {formatTaskFullTime(event.created_at)}
+                            </span>
+                          </div>
+
+                          {event.type === "runner.tool" && event.data && typeof event.data === "object" ? (
+                            <div className="mt-1 text-xs text-muted-foreground" data-testid={`task-tool-status-${event.id}`}>
+                              {toolProgressLabel(event.data as Record<string, unknown>)}
+                            </div>
+                          ) : null}
+
+                          <div
+                            className="mt-1.5 text-[13.5px] leading-relaxed break-words whitespace-normal text-foreground"
+                            data-testid={`task-timeline-summary-${event.id}`}
+                          >
+                            <InspectableText
+                              label={t("Summary")}
+                              previewLength={280}
+                              text={
+                                event.type === "runner.step" &&
+                                event.data &&
+                                typeof event.data === "object" &&
+                                "text" in event.data &&
+                                typeof event.data.text === "string"
+                                  ? event.data.text
+                                  : event.summary
+                              }
+                            />
+                          </div>
+                        </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {timelinePagination?.hasMore ? (
+                    <button
+                      type="button"
+                      className="mt-4 rounded-[8px] border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+                      disabled={timelinePagination.loading}
+                      onClick={timelinePagination.loadMore}
+                    >
+                      {timelinePagination.loading ? "加载中…" : "加载更早记录"}
+                    </button>
+                  ) : null}
+                </div>
+              )}
+            </section>
+          ) : null}
+
+          {activeTab === "Report" ? (
+            <section
+              id="report"
+              className="space-y-4 pb-4"
+              data-testid="task-report"
+              role="tabpanel"
+            >
+              <div className={cn(sageCardSurfaceClass, "space-y-2 p-5 md:p-6")}>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="m-0 text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                    {t("Summary")}
+                  </h2>
+                  {taskDetail?.summary ? (
+                    <CopyTextButton
+                      className="h-7 rounded-[7px] px-2.5 text-xs"
+                      label={t("Copy")}
+                      text={taskDetail.summary}
+                    >
+                      {t("Copy")}
+                    </CopyTextButton>
+                  ) : null}
+                </div>
+                <p className="m-0 text-sm leading-6 break-words whitespace-pre-wrap text-foreground">
+                  {taskDetail?.summary ?? t("No report summary is available.")}
+                </p>
+              </div>
+
+              {reportArtifacts.map((artifact) => (
+                <div
+                  key={artifact.id}
+                  className={cn(cardSurfaceClass, "overflow-hidden")}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/50 px-5 py-3">
+                    <div className="flex items-center gap-2 text-xs">
+                      <FileText className="size-4 text-[#5b8a72] dark:text-[#7fb096]" />
+                      <h3 className="m-0 font-mono text-sm font-medium text-foreground">
+                        {artifact.name}
+                      </h3>
+                    </div>
+                    {artifact.href ? (
+                      <a
+                        href={artifact.href}
+                        className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:no-underline"
+                      >
+                        <span>{t("Open preview")}</span>
+                        <ArrowUpRight className="size-3.5" />
+                      </a>
+                    ) : null}
+                  </div>
+                  <div
+                    className="max-w-full overflow-hidden p-5 text-sm leading-7 break-words whitespace-pre-wrap md:p-6"
+                    data-testid="task-report-content"
+                  >
+                    <Streamdown className="break-words">
+                      {artifact.content ?? ""}
+                    </Streamdown>
+                  </div>
+                </div>
+              ))}
+            </section>
+          ) : null}
+
+          {activeTab === "Artifacts" ? (
+            <section
+              id="artifacts"
+              className="pb-4"
+              data-testid="task-artifacts"
+              role="tabpanel"
+            >
+              <h2 className="sr-only">{t("Artifacts")}</h2>
+              {loading.artifacts ? (
+                <p className="text-sm text-muted-foreground">
+                  {t("Loading artifacts")}
+                </p>
+              ) : errors?.artifacts ? (
+                <DashboardErrorState
+                  title={t("Artifacts failed to load")}
+                  error={errors.artifacts}
+                />
+              ) : displayArtifacts.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-border bg-card/60 px-6 py-14 text-center text-sm text-muted-foreground">
+                  {t("No artifacts recorded.")}
+                </div>
+              ) : (
+                <div className="space-y-5">
+                  {artifactGroupOrder.map((group) => {
+                    const items = groupedArtifacts[group];
+                    if (items.length === 0) {
+                      return null;
+                    }
+                    return (
+                      <section key={group} className="space-y-2.5">
+                        <div className="flex items-center gap-2 px-1">
+                          <h3 className="m-0 text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                            <UiText>{group}</UiText>
+                          </h3>
+                          <span className="text-xs tabular-nums text-muted-foreground">
+                            {items.length}
+                          </span>
+                        </div>
+                        <div className="grid gap-3 @[760px]:grid-cols-2">
+                          {items.map((artifact) => {
+                            const artifactHref = artifact.href;
+                            const Icon = artifactGroupIcon(group);
+                            return (
+                              <div
+                                id={`artifact-${artifact.id}`}
+                                key={artifact.id}
+                                className={cn(
+                                  cardSurfaceClass,
+                                  "flex items-center justify-between gap-3 p-4 transition-colors hover:bg-muted/35",
+                                )}
+                              >
+                                <div className="flex min-w-0 items-center gap-3">
+                                  <span
+                                    aria-hidden="true"
+                                    className={cn(
+                                      "inline-grid size-9 shrink-0 place-items-center rounded-xl",
+                                      artifactGroupBadgeClass(group),
+                                    )}
+                                  >
+                                    <Icon className="size-4" />
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="font-mono text-[13.5px] font-medium break-words whitespace-normal text-foreground">
+                                      {artifactHref ? (
+                                        <a
+                                          className="text-foreground hover:underline"
+                                          data-testid="task-artifact-link"
+                                          href={artifactHref}
+                                        >
+                                          {artifact.name}
+                                        </a>
+                                      ) : (
+                                        artifact.name
+                                      )}
+                                    </div>
+                                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                                      <span>{artifact.type}</span>
+                                      <span>·</span>
+                                      <span>
+                                        <UiText>{artifact.status ?? "active"}</UiText>
+                                      </span>
+                                      <span>·</span>
+                                      <span>
+                                        {formatTaskFullTime(artifact.created_at)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {artifactHref ? (
+                                  <a
+                                    href={artifactHref}
+                                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-[7px] border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:no-underline"
+                                  >
+                                    <span>{t("Open preview")}</span>
+                                    <ArrowUpRight className="size-3.5" />
+                                  </a>
+                                ) : null}
+                              </div>
                             );
                           })}
-                        </tbody>
-                      </table>
-                    </section>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        ) : null}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ) : null}
 
-        {activeTab === "Context" ? (
-          <section
-            id="context"
-            className="space-y-6"
-            data-testid="task-context"
-            role="tabpanel"
-          >
-            <h2 className="text-sm font-semibold">{t("Context")}</h2>
-            <section className="space-y-2">
-              <h3 className="text-xs font-semibold uppercase text-muted-foreground">{t("Participants")}</h3>
-              <div className="grid gap-2 text-sm">
-                {(taskDetail?.participants ?? []).map((participant) => (
-                  <div
-                    className="grid gap-1 rounded-md border bg-muted/20 p-3 sm:grid-cols-[8rem_1fr]"
-                    key={`${participant.userId}:${participant.role}`}
-                  >
-                    <div className="text-muted-foreground">
-                      <UiText>{participant.role}</UiText>
-                    </div>
-                    <IdentityLink
-                      fallbackKind={
-                        participant.role === "agent" ? "bot" : "user"
-                      }
-                      identity={identityForCanonicalUser(participant.user)}
-                      showKind
+          {activeTab === "Context" ? (
+            <section
+              id="context"
+              className="space-y-5 pb-4"
+              data-testid="task-context"
+              role="tabpanel"
+            >
+              <h2 className="sr-only">{t("Context")}</h2>
+
+              {/* Task Structured Context */}
+              <section className={cn(sageCardSurfaceClass, "space-y-3 p-5 md:p-6")}>
+                <h3 className="m-0 text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                  {t("Task Context")}
+                </h3>
+                <div className="text-sm">
+                  {taskContext.latestUserMessage ? (
+                    <ContextField
+                      label={t("Latest user message")}
+                      value={taskContext.latestUserMessage}
                     />
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            <section className="space-y-2">
-              <h3 className="text-xs font-semibold uppercase text-muted-foreground">{t("Linked Sessions")}</h3>
-              <div className="grid gap-2 text-sm">
-                {linkedSessionDetails.map((session) => (
-                  <div
-                    className="rounded-md border bg-muted/20 p-3"
-                    key={session.id}
-                  >
-                    <a
-                      className="font-medium text-primary hover:underline"
-                      href={`${base}/sessions/${session.id}`}
-                    >
-                      {session.displayTitle ??
-                        session.title ??
-                        "Untitled session"}
-                    </a>
-                    <div className="mt-2 flex flex-wrap gap-1 text-xs">
-                      {sourceSessionIds.has(session.id) ? (
-                        <span className="rounded-[4px] border bg-background px-1.5 py-0.5 text-muted-foreground">{t("Source session")}</span>
-                      ) : null}
-                      {notificationSessionIds.has(session.id) ? (
-                        <span className="rounded-[4px] border bg-background px-1.5 py-0.5 text-muted-foreground">{t("Notification thread")}</span>
-                      ) : null}
-                    </div>
-                    <div className="mt-1 flex flex-wrap gap-2 text-xs text-muted-foreground">
-                      <span>{session.channel_type}</span>
-                      <span>{session.channel_id}</span>
-                      {session.group_id ? (
-                        <span>{t("Group")}{" "}{session.group_id}</span>
-                      ) : null}
-                      {session.thread_id ? (
-                        <span>{t("Thread")}{" "}{session.thread_id}</span>
-                      ) : null}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            <section className="space-y-2">
-              <h3 className="text-xs font-semibold uppercase text-muted-foreground">{t("Task Context")}</h3>
-              <div className="rounded-md border bg-muted/20 p-3 text-sm">
-                {taskContext.latestUserMessage ? (
-                  <ContextField
-                    label={t("Latest user message")}
-                    value={taskContext.latestUserMessage}
+                  ) : null}
+                  <ContextList
+                    label={t("Known facts")}
+                    values={taskContext.knownFacts}
                   />
-                ) : null}
-                <ContextList label={t("Known facts")} values={taskContext.knownFacts} />
-                <ContextList label={t("Assumptions")} values={taskContext.assumptions} />
-                <ContextList
-                  label={t("Pending questions")}
-                  values={taskContext.pendingQuestions}
-                />
-                {!taskContext.hasContent ? (
-                  <div className="text-sm text-muted-foreground">{t("No task-level context was recorded.")}</div>
-                ) : null}
-              </div>
-            </section>
-
-            <ContextPackList packs={taskDetail?.contextPacks ?? []} />
-
-            <SeedRecordList records={taskDetail?.seedRecords ?? []} />
-
-            <RunContextSummaryList
-              summaries={taskDetail?.runContextSummaries ?? []}
-            />
-
-            {taskDetail ? <WorkSessionSummary task={taskDetail} /> : null}
-
-            <section className="space-y-2">
-              <h3 className="text-xs font-semibold uppercase text-muted-foreground">{t("Source Messages")}</h3>
-              <div className="grid gap-2 text-sm">
-                {sourceMessages.length === 0 ? (
-                  <div className="rounded-md border bg-muted/20 p-3 text-muted-foreground">{t("No source messages recorded.")}</div>
-                ) : (
-                  sourceMessages.map((source) => (
-                    <TaskContextMessageRow
-                      key={`${source.sourceId}:${source.message.id}`}
-                      label={t("source")}
-                      message={source.message}
-                    />
-                  ))
-                )}
-              </div>
-            </section>
-
-            <section className="space-y-2">
-              <h3 className="text-xs font-semibold uppercase text-muted-foreground">{t("Source Turn Context")}</h3>
-              <div className="grid gap-2 text-sm">
-                {sourceTurnMessages.length === 0 ? (
-                  <div className="rounded-md border bg-muted/20 p-3 text-muted-foreground">{t("No source turn context recorded.")}</div>
-                ) : (
-                  sourceTurnMessages.map((item) => (
-                    <TaskContextMessageRow
-                      key={`${item.turnId}:${item.turnRole}:${item.message.entryId}`}
-                      label={item.turnRole}
-                      message={item.message}
-                    />
-                  ))
-                )}
-              </div>
-            </section>
-
-            <section className="space-y-2">
-              <h3 className="text-xs font-semibold uppercase text-muted-foreground">{t("Notifications")}</h3>
-              <div className="grid gap-2 text-sm">
-                {(taskDetail?.subscriptions ?? []).map((subscription) => (
-                  <div
-                    className="rounded-md border bg-muted/20 p-3"
-                    key={subscription.id}
-                  >
-                    <div className="font-medium">
-                      {subscription.visibility}{t("updates")}</div>
-                    <div className="mt-1 flex flex-wrap gap-2 text-xs text-muted-foreground">
-                      <span>{subscription.channel_type}</span>
-                      <span>{subscription.channel_id}</span>
-                      {subscription.group_id ? (
-                        <span>{t("Group")}{" "}{subscription.group_id}</span>
-                      ) : null}
-                      {subscriptionThreadKey(subscription) ? (
-                        <span>{t("Thread")}{" "}{subscriptionThreadKey(subscription)}</span>
-                      ) : null}
+                  <ContextList
+                    label={t("Assumptions")}
+                    values={taskContext.assumptions}
+                  />
+                  <ContextList
+                    label={t("Pending questions")}
+                    values={taskContext.pendingQuestions}
+                  />
+                  {!taskContext.hasContent ? (
+                    <div className="text-sm text-muted-foreground">
+                      {t("No task-level context was recorded.")}
                     </div>
+                  ) : null}
+                </div>
+              </section>
+
+              {/* Source Messages & Turn Context Side-by-Side on Wide Screens */}
+              <div className="grid items-start gap-5 @[920px]:grid-cols-2">
+                <section className={cn(cardSurfaceClass, "space-y-3 p-5")}>
+                  <h3 className="m-0 text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                    {t("Source Messages")}
+                  </h3>
+                  <div className="grid gap-2.5 text-sm">
+                    {sourceMessages.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-border p-3 text-xs text-muted-foreground">
+                        {t("No source messages recorded.")}
+                      </div>
+                    ) : (
+                      sourceMessages.map((source) => (
+                        <TaskContextMessageRow
+                          key={`${source.sourceId}:${source.message.id}`}
+                          label={t("source")}
+                          message={source.message}
+                        />
+                      ))
+                    )}
                   </div>
-                ))}
+                </section>
+
+                <section className={cn(cardSurfaceClass, "space-y-3 p-5")}>
+                  <h3 className="m-0 text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                    {t("Source Turn Context")}
+                  </h3>
+                  <div className="grid gap-2.5 text-sm">
+                    {sourceTurnMessages.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-border p-3 text-xs text-muted-foreground">
+                        {t("No source turn context recorded.")}
+                      </div>
+                    ) : (
+                      sourceTurnMessages.map((item) => (
+                        <TaskContextMessageRow
+                          key={`${item.turnId}:${item.turnRole}:${item.message.entryId}`}
+                          label={item.turnRole}
+                          message={item.message}
+                        />
+                      ))
+                    )}
+                  </div>
+                </section>
+              </div>
+
+              {/* Runner Context Packs & Seeds */}
+              <div className={cn(cardSurfaceClass, "space-y-5 p-5 md:p-6")}>
+                <ContextPackList packs={taskDetail?.contextPacks ?? []} />
+                <SeedRecordList records={taskDetail?.seedRecords ?? []} />
+                <RunContextSummaryList
+                  summaries={taskDetail?.runContextSummaries ?? []}
+                />
               </div>
             </section>
+          ) : null}
+        </div>
 
-          </section>
-        ) : null}
+        {/* Right Persistent Inspector Rail (Visible across ALL tabs!) */}
+        <aside
+          className="border-t border-border bg-sidebar/60 px-5 py-5 md:px-6 md:py-6 @[1040px]:overflow-y-auto @[1040px]:border-t-0 @[1040px]:border-l"
+          data-testid="task-inspector-rail"
+        >
+          <div className="divide-y divide-border/75">
+            {/* Section 1: Task Overview Properties */}
+            <section className="space-y-3 pb-5">
+              <h2 className="m-0 text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                {t("Task overview")}
+              </h2>
+              <dl className="m-0 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="text-muted-foreground">{t("Status")}</dt>
+                  <dd className="m-0 flex items-center gap-1.5">
+                    <TaskStatusPill
+                      status={taskDetail?.status === "waiting" ? "Waiting" : (taskDetail?.status ?? "loading")}
+                      effectiveState={
+                        effectiveState === "waiting" && taskDetail?.status !== "waiting"
+                          ? "completed"
+                          : effectiveState
+                      }
+                      paused={isSuspended}
+                      showDot
+                    />
+                    {effectiveState === "waiting" && taskDetail?.status !== "waiting" ? (
+                      <TaskStatusPill
+                        status="Waiting"
+                        effectiveState="waiting"
+                        showDot
+                      />
+                    ) : null}
+                  </dd>
+                </div>
+
+                {taskDetail ? (
+                  <>
+                    {taskDetail.status === "waiting" && blockReason ? (
+                      <div className="flex items-center justify-between gap-3">
+                        <dt className="text-muted-foreground">{t("Block reason")}</dt>
+                        <dd className="m-0 text-right font-medium text-foreground">
+                          <UiText>{blockReason}</UiText>
+                        </dd>
+                      </div>
+                    ) : null}
+
+                    {wakeDisplay ? (
+                      <div className="flex items-center justify-between gap-3">
+                        <dt className="text-muted-foreground">{t("Next wake-up")}</dt>
+                        <dd
+                          className="m-0 text-right font-medium tabular-nums text-[#7d6b91] dark:text-[#a997bd]"
+                          data-testid="task-overview-next-wake"
+                        >
+                          {wakeDisplay.full} · {wakeDisplay.relative}
+                        </dd>
+                      </div>
+                    ) : null}
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="text-muted-foreground">{t("Creator")}</dt>
+                      <dd className="m-0 min-w-0">
+                        <IdentityLink
+                          className="text-xs"
+                          identity={identityForCanonicalUser(taskDetail.creatorUser)}
+                          showAvatar
+                          showKind={false}
+                        />
+                      </dd>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="text-muted-foreground">{t("Type")}</dt>
+                      <dd className="m-0 flex items-center gap-1.5">
+                        <TaskTypePill type={taskDetail.type} />
+                        {taskDetail.priority ? (
+                          <TaskPriorityPill
+                            priority={taskDetail.priority}
+                            alwaysShow
+                          />
+                        ) : null}
+                      </dd>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="text-muted-foreground">{t("Created")}</dt>
+                      <dd className="m-0 tabular-nums text-foreground">
+                        {formatTaskFullTime(taskDetail.created_at)}
+                      </dd>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="text-muted-foreground">{t("Last activity")}</dt>
+                      <dd className="m-0 tabular-nums text-foreground">
+                        {formatTaskFullTime(taskDetail.last_activity_at)}
+                      </dd>
+                    </div>
+                  </>
+                ) : null}
+              </dl>
+            </section>
+
+            {/* Section 2: Linked Sessions & Work Session */}
+            <section className="space-y-3 py-5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="m-0 text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                  {t("Linked Sessions")}
+                </h2>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {linkedSessionDetails.length}
+                </span>
+              </div>
+
+              {linkedSessionDetails.length === 0 ? (
+                <p className="m-0 text-xs text-muted-foreground">
+                  {t("No linked sessions.")}
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {linkedSessionDetails.map((session) => {
+                    const label =
+                      session.displayTitle ??
+                      session.title ??
+                      t("Untitled session");
+                    const sessionHref = `${base}/sessions/${session.id}`;
+                    return (
+                      <div
+                        className="space-y-2 rounded-xl border border-border/80 bg-card p-3 shadow-2xs"
+                        key={session.id}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            aria-hidden="true"
+                            className="inline-grid size-7 shrink-0 place-items-center rounded-full text-[11px] font-semibold text-white"
+                            style={{
+                              backgroundColor: avatarColorForKey(
+                                session.group_id ?? session.id,
+                              ),
+                            }}
+                          >
+                            {Array.from(label.trim() || "?").slice(0, 2).join("")}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <a
+                              className="block truncate text-[13px] font-medium text-foreground hover:underline"
+                              href={sessionHref}
+                              onClick={(event) => navigateClient(event, sessionHref)}
+                            >
+                              {label}
+                            </a>
+                            <div className="mt-0.5 flex flex-wrap gap-1.5 text-[11px] text-muted-foreground">
+                              <span>{session.channel_type}</span>
+                              <span>·</span>
+                              <span>{session.channel_id}</span>
+                              {session.group_id ? (
+                                <span>
+                                  · {t("Group")} {session.group_id}
+                                </span>
+                              ) : null}
+                              {session.thread_id ? (
+                                <span>
+                                  · {t("Thread")} {session.thread_id}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                        </div>
+
+                        {primarySessionId === session.id ||
+                        sourceSessionIds.has(session.id) ||
+                        notificationSessionIds.has(session.id) ? (
+                          <div className="flex flex-wrap gap-1.5 border-t border-border/60 pt-2 text-[11px]">
+                            {primarySessionId === session.id ? (
+                              <span className="rounded bg-[#5b8a72]/14 px-2 py-0.5 font-medium text-[#5b8a72] dark:bg-[#7fb096]/16 dark:text-[#7fb096]">
+                                {t("Primary session")}
+                              </span>
+                            ) : notificationSessionIds.has(session.id) ? (
+                              (() => {
+                                const level =
+                                  subscriptionBySessionId.get(session.id)
+                                    ?.notification_level ?? "major_updates";
+                                if (level === "none") {
+                                  return (
+                                    <span className="rounded bg-muted px-2 py-0.5 font-medium text-muted-foreground">
+                                      {t("Silent watcher")}
+                                    </span>
+                                  );
+                                }
+                                if (level === "result_only") {
+                                  return (
+                                    <span className="rounded bg-[#5c7c99]/14 px-2 py-0.5 font-medium text-[#5c7c99] dark:bg-[#86a3be]/16 dark:text-[#86a3be]">
+                                      {t("Result watcher")}
+                                    </span>
+                                  );
+                                }
+                                return (
+                                  <span className="rounded bg-[#5b8a72]/14 px-2 py-0.5 font-medium text-[#5b8a72] dark:bg-[#7fb096]/16 dark:text-[#7fb096]">
+                                    {t("Progress watcher")}
+                                  </span>
+                                );
+                              })()
+                            ) : null}
+                            {sourceSessionIds.has(session.id) ? (
+                              <span className="rounded bg-secondary px-2 py-0.5 text-secondary-foreground">
+                                {t("Source session")}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {taskDetail?.workSession ? (
+                <WorkSessionSummary
+                  base={base}
+                  session={taskDetail.workSession}
+                />
+              ) : null}
+            </section>
+
+            {/* Section 3: Participants */}
+            <section className="space-y-3 py-5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="m-0 text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                  {t("Participants")}
+                </h2>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {taskDetail?.participants.length ?? 0}
+                </span>
+              </div>
+
+              {(taskDetail?.participants ?? []).length === 0 ? (
+                <p className="m-0 text-xs text-muted-foreground">-</p>
+              ) : (
+                <div className="space-y-2">
+                  {(taskDetail?.participants ?? []).map((participant) => (
+                    <div
+                      className="flex items-center justify-between gap-2 rounded-xl border border-border/80 bg-card px-3 py-2 text-xs shadow-2xs"
+                      key={`${participant.userId}:${participant.role}`}
+                    >
+                      <IdentityLink
+                        className="min-w-0 text-xs"
+                        fallbackKind={
+                          participant.role === "agent" ? "bot" : "user"
+                        }
+                        identity={identityForCanonicalUser(participant.user)}
+                        showAvatar
+                        showKind={false}
+                      />
+                      <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[11px] text-secondary-foreground">
+                        <UiText>{participant.role}</UiText>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Section 4: Notifications */}
+            <section className="space-y-3 pt-5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="m-0 text-xs font-semibold tracking-wider uppercase text-muted-foreground">
+                  {t("Notifications")}
+                </h2>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {taskDetail?.subscriptions.length ?? 0}
+                </span>
+              </div>
+
+              {(taskDetail?.subscriptions ?? []).length === 0 ? (
+                <p className="m-0 text-xs text-muted-foreground">
+                  {t("No notifications configured.")}
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {(taskDetail?.subscriptions ?? []).map((subscription) => {
+                    const isPrimarySub = primarySessionId === subscription.session_id;
+                    const level = subscription.notification_level ?? "major_updates";
+                    const modeLabel = isPrimarySub
+                      ? level === "none"
+                        ? "Primary session (result only)"
+                        : "Primary session (cards + result)"
+                      : level === "none"
+                        ? "Silent watcher"
+                        : level === "result_only"
+                          ? "Result watcher"
+                          : "Progress watcher";
+                    return (
+                      <div
+                        className="rounded-xl border border-border/80 bg-card px-3 py-2.5 shadow-2xs"
+                        key={subscription.id}
+                      >
+                        <div className="text-xs font-medium text-foreground">
+                          <UiText>{modeLabel}</UiText>
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] text-muted-foreground">
+                          <span>{subscription.channel_type}</span>
+                          <span>·</span>
+                          <span>{subscription.channel_id}</span>
+                          {subscription.group_id ? (
+                            <span>
+                              · {t("Group")} {subscription.group_id}
+                            </span>
+                          ) : null}
+                          {subscriptionThreadKey(subscription) ? (
+                            <span>
+                              · {t("Thread")} {subscriptionThreadKey(subscription)}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        </aside>
       </div>
     </article>
   );
@@ -825,7 +1742,7 @@ function DashboardErrorState({
   error: unknown;
 }) {
   return (
-    <div className="m-4 rounded-md border border-destructive/30 bg-destructive/10 p-4">
+    <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-4">
       <h2 className="text-sm font-semibold">{title}</h2>
       <p className="mt-1 text-sm text-muted-foreground">
         <UiText>{errorMessage(error)}</UiText>
@@ -834,16 +1751,37 @@ function DashboardErrorState({
   );
 }
 
-function WorkSessionSummary({ task }: { task: TaskDetailData }) {
+function WorkSessionSummary({
+  base,
+  session,
+}: {
+  base: string;
+  session: NonNullable<TaskDetailData["workSession"]>;
+}) {
   const { t } = useTranslation();
-  const session = task.workSession;
-  if (!session) return null;
-  return <section className="space-y-2">
-    <h3 className="text-xs font-semibold uppercase text-muted-foreground">{t("Work session")}</h3>
-    <div className="rounded-md border bg-muted/20 p-3 text-sm">
-      <ContextField label={t("Work session")} value={`${session.displayTitle ?? session.title ?? session.id} (${session.id})`} />
+  const label = session.displayTitle ?? session.title ?? session.id;
+  const sessionHref = `${base}/sessions/${encodeURIComponent(session.id)}`;
+  return (
+    <div className="space-y-1.5 rounded-xl border border-dashed border-border bg-card/70 px-3 py-2.5">
+      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold tracking-wider uppercase text-muted-foreground">
+        <span>{t("Work session")}</span>
+        <CopyTextButton
+          className="h-5 rounded px-1.5 font-mono text-[10px] font-normal normal-case"
+          label={t("Work session")}
+          text={session.id}
+        >
+          {session.id.length > 14 ? `${session.id.slice(0, 12)}…` : session.id}
+        </CopyTextButton>
+      </div>
+      <a
+        href={sessionHref}
+        onClick={(event) => navigateClient(event, sessionHref)}
+        className="block truncate text-xs font-medium text-foreground hover:underline"
+      >
+        {label}
+      </a>
     </div>
-  </section>;
+  );
 }
 
 function ContextField({
@@ -854,11 +1792,11 @@ function ContextField({
   value: string;
 }) {
   return (
-    <div className="grid gap-1 border-b py-2 last:border-b-0 sm:grid-cols-[10rem_1fr]">
-      <div className="text-xs font-medium uppercase text-muted-foreground">
-        {label}
+    <div className="grid gap-1 border-b border-border/60 py-2.5 first:pt-0 last:border-b-0 last:pb-0 sm:grid-cols-[9.5rem_1fr]">
+      <div className="text-xs font-medium text-muted-foreground">{label}</div>
+      <div className="min-w-0 break-words text-[13px] leading-relaxed">
+        {renderMarkdownInlineText(value)}
       </div>
-      <div className="min-w-0 break-words">{renderMarkdownInlineText(value)}</div>
     </div>
   );
 }
@@ -874,11 +1812,9 @@ function ContextList({
     return null;
   }
   return (
-    <div className="grid gap-1 border-b py-2 last:border-b-0 sm:grid-cols-[10rem_1fr]">
-      <div className="text-xs font-medium uppercase text-muted-foreground">
-        {label}
-      </div>
-      <ul className="min-w-0 space-y-1">
+    <div className="grid gap-1 border-b border-border/60 py-2.5 first:pt-0 last:border-b-0 last:pb-0 sm:grid-cols-[9.5rem_1fr]">
+      <div className="text-xs font-medium text-muted-foreground">{label}</div>
+      <ul className="m-0 min-w-0 list-disc space-y-1 pl-4 text-[13px] leading-relaxed">
         {values.map((value, index) => (
           <li className="break-words" key={`${index}:${value}`}>
             {renderMarkdownInlineText(value)}
@@ -898,11 +1834,11 @@ function TaskContextMessageRow({
 }) {
   return (
     <div
-      className="rounded-md border bg-muted/20 p-3"
+      className="rounded-xl border border-border border-l-[3px] border-l-[#a3b69e] bg-muted/40 p-3.5 dark:border-l-[#8ea487]"
       data-testid={`task-context-message-${message.id}`}
     >
       <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <span className="rounded-[4px] border bg-background px-1.5 py-0.5">
+        <span className="rounded bg-card px-1.5 py-0.5 font-medium text-foreground">
           {label}
         </span>
         <IdentityLink
@@ -911,45 +1847,14 @@ function TaskContextMessageRow({
           identity={identityForCanonicalUser(message.senderUser)}
           showKind={false}
         />
-        <span>{formatTime(message.createdAt ?? message.created_at)}</span>
+        <span>{formatTaskFullTime(message.createdAt ?? message.created_at)}</span>
         {message.entryKind !== "message" ? <span>{message.entryKind}</span> : null}
       </div>
-      <div className="min-w-0 break-words leading-6">
+      <div className="min-w-0 text-[13px] leading-6 break-words">
         {renderTaskContextMessageContent(message)}
       </div>
     </div>
   );
-}
-
-function identityForCanonicalUser(
-  user: DashboardCanonicalUser | null | undefined,
-): DashboardIdentity | null {
-  if (!user) {
-    return null;
-  }
-  return {
-    id: user.id,
-    channel: { type: "luna", id: "canonical" },
-    externalId: user.id,
-    identityKind: canonicalUserIdentityKind(user.kind),
-    displayName: user.displayName,
-    status: user.status,
-    avatarUrl: user.avatarUrl,
-    providerIds: {},
-  };
-}
-
-function canonicalUserIdentityKind(kind: string): DashboardIdentity["identityKind"] {
-  switch (kind) {
-    case "bot":
-      return "bot";
-    case "system":
-      return "system";
-    case "human":
-    case "service":
-    default:
-      return "user";
-  }
 }
 
 function renderTaskContextMessageContent(message: TaskContextMessageData) {
@@ -959,7 +1864,9 @@ function renderTaskContextMessageContent(message: TaskContextMessageData) {
       renderContentBlock(part, `${message.id}:${index}`),
     );
     return nodes.length === 0 ? (
-      <span className="text-muted-foreground"><UiText>Empty message</UiText></span>
+      <span className="text-muted-foreground">
+        <UiText>Empty message</UiText>
+      </span>
     ) : (
       nodes
     );
@@ -997,7 +1904,7 @@ function renderContentBlock(part: unknown, key: string) {
     return [
       <img
         alt={readString(part.alt) || "image"}
-        className="my-2 max-h-80 max-w-full rounded-[4px] border border-border object-contain"
+        className="my-2 max-h-80 max-w-full rounded-lg border border-border object-contain"
         key={key}
         loading="lazy"
         src={imageSrc}
@@ -1077,6 +1984,59 @@ function artifactGroup(artifact: TaskArtifactData): ArtifactGroup {
   return "text";
 }
 
+function artifactGroupIcon(group: ArtifactGroup) {
+  switch (group) {
+    case "patch":
+      return FileCode2;
+    case "log":
+      return ScrollText;
+    case "json":
+      return FileJson;
+    case "report":
+    case "text":
+    default:
+      return FileText;
+  }
+}
+
+function artifactGroupBadgeClass(group: ArtifactGroup): string {
+  switch (group) {
+    case "report":
+      return "bg-[#5b8a72]/14 text-[#5b8a72] dark:bg-[#7fb096]/16 dark:text-[#7fb096]";
+    case "patch":
+      return "bg-[#b07d4f]/14 text-[#b07d4f] dark:bg-[#d1a273]/16 dark:text-[#d1a273]";
+    case "log":
+    case "json":
+      return "bg-[#5c7c99]/14 text-[#5c7c99] dark:bg-[#86a3be]/16 dark:text-[#86a3be]";
+    case "text":
+    default:
+      return "bg-muted text-muted-foreground";
+  }
+}
+
+function extractPrunedToolCount(event: TaskTimelineEventData): number {
+  if (event.type !== "timeline.tools_pruned") return 0;
+  if (event.data && typeof event.data === "object" && !Array.isArray(event.data)) {
+    const raw = (event.data as Record<string, unknown>).prunedToolCount;
+    if (typeof raw === "number" && raw > 0) return raw;
+  }
+  return 0;
+}
+
+function timelineEventDotClass(type: string): string {
+  const lower = type.toLowerCase();
+  if (lower.includes("fail") || lower.includes("error")) {
+    return "bg-[#b5544a] dark:bg-[#dc7a70]";
+  }
+  if (lower.includes("wait") || lower.includes("question")) {
+    return "bg-[#5c7c99] dark:bg-[#86a3be]";
+  }
+  if (lower.includes("start") || lower.includes("progress") || lower.includes("run")) {
+    return "bg-[#b07d4f] dark:bg-[#d1a273]";
+  }
+  return "bg-[#5b8a72] dark:bg-[#7fb096]";
+}
+
 function formatInspectableValue(value: unknown): string {
   if (value === null || value === undefined) {
     return "-";
@@ -1095,35 +2055,11 @@ function runMaterializedPromptText(run: TaskRunData): string | null {
   return materializedPrompt;
 }
 
-function taskContextView(value: unknown): {
-  latestUserMessage: string;
-  knownFacts: string[];
-  assumptions: string[];
-  pendingQuestions: string[];
-  hasContent: boolean;
-} {
-  const record = isRecord(value) ? value : {};
-  const latestUserMessage = readString(record.latestUserMessage);
-  const knownFacts = readStringList(record.knownFacts);
-  const assumptions = readStringList(record.assumptions);
-  const pendingQuestions = readStringList(record.pendingQuestions);
-  return {
-    latestUserMessage,
-    knownFacts,
-    assumptions,
-    pendingQuestions,
-    hasContent:
-      latestUserMessage.length > 0 ||
-      knownFacts.length > 0 ||
-      assumptions.length > 0 ||
-      pendingQuestions.length > 0,
-  };
-}
-
 function renderMarkdownInlineText(text: string) {
   const nodes: ReactNode[] = [];
   let offset = 0;
-  const tokenPattern = /(!\[([^\]]*)\]\(([^)\s]+)\))|(\*\*([^*]+)\*\*)|(\[([^\]]+)\]\((https?:\/\/[^)\s]+)\))/g;
+  const tokenPattern =
+    /(!\[([^\]]*)\]\(([^)\s]+)\))|(\*\*([^*]+)\*\*)|(\[([^\]]+)\]\((https?:\/\/[^)\s]+)\))/g;
   for (const match of text.matchAll(tokenPattern)) {
     if (match.index === undefined) {
       continue;
@@ -1134,17 +2070,17 @@ function renderMarkdownInlineText(text: string) {
     if (match[1] !== undefined && match[3] !== undefined) {
       const imageSrc = markdownImageSrc(match[3]);
       nodes.push(
-        imageSrc === undefined
-          ? match[0]
-          : (
-              <img
-                alt={match[2] || "image"}
-                className="my-2 max-h-80 max-w-full rounded-[4px] border border-border object-contain"
-                key={`image:${match.index}`}
-                loading="lazy"
-                src={imageSrc}
-              />
-            ),
+        imageSrc === undefined ? (
+          match[0]
+        ) : (
+          <img
+            alt={match[2] || "image"}
+            className="my-2 max-h-80 max-w-full rounded-lg border border-border object-contain"
+            key={`image:${match.index}`}
+            loading="lazy"
+            src={imageSrc}
+          />
+        ),
       );
     } else if (match[5] !== undefined) {
       nodes.push(<strong key={`strong:${match.index}`}>{match[5]}</strong>);
@@ -1214,6 +2150,10 @@ function parseTimelineData(value: unknown): unknown {
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function readString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
@@ -1224,25 +2164,19 @@ function readStringList(value: unknown): string[] {
     : [];
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function subscriptionThreadKey(
   subscription: TaskDetailData["subscriptions"][number],
 ): string | null {
   return subscription.thread_id ?? subscription.thread_key ?? null;
 }
 
-function formatTime(timestamp: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(timestamp));
-}
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Unknown error";
+}
+
+function toolProgressLabel(data: Record<string, unknown>): string {
+  const status = data.status === "ended" ? "已结束" : data.status === "failed" ? "失败" : data.status === "interrupted" ? "中断，结果未确认" : "运行中";
+  const started = typeof data.startedAt === "number" ? `开始 ${formatTaskFullTime(data.startedAt)}` : "开始时间未记录";
+  const finished = typeof data.finishedAt === "number" ? ` · 结束 ${formatTaskFullTime(data.finishedAt)}` : "";
+  return `${status} · ${started}${finished}`;
 }

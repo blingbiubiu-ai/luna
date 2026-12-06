@@ -1,12 +1,12 @@
 import {ExecutionError,transaction,type SqlDatabase} from "@luna/execution-store";
 import type {ResourceScope} from "@luna/host-runtime/scoped-runner-resources";
 import type {WorkerRegistry,WorkerRecord} from "./worker-registry";
+import type {PlacementResolver} from "./placement-resolver";
 
 export interface ShadowPlacement extends ResourceScope {workerId:string;generation:number;status:"active"|"disabled"}
-export type BoundWorkerResolver = (scope: ResourceScope) => string | undefined;
 /** Place each context on a Worker, preferring Workers already used by its Shadow. */
 export class ShadowPlacements {
- constructor(private readonly db:SqlDatabase,private readonly workers:WorkerRegistry,private readonly boundWorker?: BoundWorkerResolver){
+ constructor(private readonly db:SqlDatabase,private readonly workers:WorkerRegistry,private readonly resolver?: Pick<PlacementResolver, "boundWorker">){
   db.exec(`CREATE TABLE IF NOT EXISTS shadow_placements (
    shadow_id TEXT PRIMARY KEY,agent_id TEXT NOT NULL,worker_id TEXT NOT NULL REFERENCES runtime_workers(worker_id),
    generation INTEGER NOT NULL CHECK(generation>=1 AND typeof(generation)='integer'),status TEXT NOT NULL CHECK(status IN ('active','disabled')));
@@ -58,9 +58,9 @@ export class ShadowPlacements {
   return {...placement,workerId:row.worker_id};
  }
  /** Preparation calls this only before reserving execution, never for an active invocation. */
- boundWorkerId(scope:ResourceScope):string|undefined { return this.boundWorker?.(scope); }
+ boundWorkerId(scope:ResourceScope):string|undefined { return this.resolver?.boundWorker(scope); }
  applyRouting(scope:ResourceScope,contextId:string,scopeKey:string,allowedWorkers:readonly string[],projectId?:string):void {
-  const bound=this.boundWorker?.(scope), prior=this.context(scope,contextId);
+  const bound=this.resolver?.boundWorker(scope), prior=this.context(scope,contextId);
   if(!prior || (bound ? prior.workerId===bound : allowedWorkers.includes(prior.workerId)))return;
   if(prior.status!=="active")throw new ExecutionError(409,"shadow_placement_disabled");
   const identity=this.contextRoute(contextId)!;
@@ -92,7 +92,7 @@ export class ShadowPlacements {
  }
  /** Caller checks that this context has no outstanding execution before rebinding. */
  replace(prior:ShadowPlacement,contextId:string,allowedWorkers:readonly string[],projectId:string|undefined,excluded:ReadonlySet<string>):ShadowPlacement|undefined {
-  if(this.boundWorker?.(prior))return;
+  if(this.resolver?.boundWorker(prior))return;
   this.require(prior,prior.workerId,prior.generation,contextId);
   this.authorize(prior,allowedWorkers);
   if(this.workers.hasRecentHeartbeat(prior.workerId))return;
@@ -100,6 +100,25 @@ export class ShadowPlacements {
   if(!chosen)return;
   this.db.prepare("UPDATE shadow_context_routes SET worker_id=? WHERE context_id=?").run(chosen.workerId,contextId);
   return {...prior,workerId:chosen.workerId};
+ }
+ /** Placed Shadows, so a deleted Shadow whose Worker data remains can be found and purged. */
+ placed():ResourceScope[] {
+  return this.db.prepare("SELECT agent_id AS agentId,shadow_id AS shadowId FROM shadow_placements").all() as ResourceScope[];
+ }
+ /** Drop a purged Shadow's placement and context routes. */
+ forget(scope:ResourceScope):void {
+  transaction(this.db,()=>{
+   this.db.prepare("DELETE FROM shadow_context_routes WHERE shadow_id=?").run(scope.shadowId);
+   this.db.prepare("DELETE FROM shadow_placements WHERE shadow_id=? AND agent_id=?").run(scope.shadowId,scope.agentId);
+  });
+ }
+ /** Contexts routed to a Worker whose copy of the Shadow was purged rebuild on another Worker. */
+ forgetWorker(scope:ResourceScope,workerId:string):void {
+  transaction(this.db,()=>{
+   const contexts=this.db.prepare("SELECT context_id FROM shadow_context_routes WHERE shadow_id=? AND worker_id=?").all(scope.shadowId,workerId) as {context_id:string}[];
+   for(const row of contexts)this.db.prepare("DELETE FROM runtime_prepared_contexts WHERE context_id=?").run(row.context_id);
+   this.db.prepare("DELETE FROM shadow_context_routes WHERE shadow_id=? AND worker_id=?").run(scope.shadowId,workerId);
+  });
  }
  workerIds(scope:ResourceScope):string[] {
   const shadow=this.find(scope);
@@ -123,7 +142,7 @@ export class ShadowPlacements {
   if(!allowedWorkers.includes(placement.workerId))throw new ExecutionError(403,"agent_worker_access_denied");
  }
  private choose(scope:ResourceScope,allowedWorkers:readonly string[],projectId?:string):WorkerRecord|undefined {
-  const bound=this.boundWorker?.(scope);
+  const bound=this.resolver?.boundWorker(scope);
   if(bound && !allowedWorkers.includes(bound))throw new ExecutionError(403,"bound_worker_access_denied");
   if(bound && !this.workers.list().some(worker=>worker.workerId===bound && this.ready(worker,projectId)))throw new ExecutionError(503,"bound_worker_unavailable");
   const affinity=new Set(this.workerIds(scope));

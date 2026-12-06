@@ -85,6 +85,22 @@ export interface DashboardSurface {
   kind: string;
   displayName: string | null;
   avatarUrl: string | null;
+  memberCount?: number | null;
+}
+
+export type SessionAttentionState = "run" | "wait" | "fail" | "idle";
+
+export interface DashboardParentSessionSummary {
+  id: string;
+  displayTitle: string;
+  avatarUrl: string | null;
+  memberCount: number | null;
+}
+
+export interface DashboardSessionMessageQuote {
+  messageId: string | null;
+  senderName: string | null;
+  preview: string;
 }
 
 export interface AgentMessageMention {
@@ -261,6 +277,9 @@ export interface DashboardSessionRunnerAttempt {
 
 export interface DashboardSession {
   status?: string;
+  kind?: string;
+  shadowId?: string;
+  shadowName?: string | null;
   workerId?: string | null;
   bindingStatus?: "active" | "retired" | null;
   id: string;
@@ -270,9 +289,15 @@ export interface DashboardSession {
   group_id: string | null;
   thread_id: string | null;
   root_message_id: string | null;
+  parent_session_id?: string | null;
+  parentSessionId?: string | null;
+  parentSession?: DashboardParentSessionSummary | null;
   title: string | null;
   display_title: string;
   displayTitle: string;
+  avatarUrl?: string | null;
+  listening?: boolean | null;
+  attentionState?: SessionAttentionState;
   surface: DashboardSurface | null;
   message_count: number;
   thread_anchor_preview: string | null;
@@ -309,6 +334,7 @@ export interface DashboardSessionMessage {
   mentions: DashboardSessionMessageMention[];
   ingest?: DashboardSessionMessageIngest;
   thread?: DashboardSessionMessageThread;
+  replyQuote?: DashboardSessionMessageQuote;
   turnRoles?: string[];
   turnStatus?: string | null;
   turnReason?: string | null;
@@ -347,8 +373,13 @@ export interface DashboardSessionConversationControlEvent {
   id: string;
   entryId: string;
   eventType: "conversation_control";
-  controlKind: "followup_interrupted";
-  reasonKind: "focus_shifted";
+  controlKind: "followup_interrupted" | "outbound_throttled" | "outbound_deferred";
+  reasonKind:
+    | "focus_shifted"
+    | "duplicate_content"
+    | "session_hourly_limit"
+    | "recipient_daily_limit"
+    | "quiet_hours";
   summary: string;
   sourceMessageId: string;
   anchorMessageId: string;
@@ -399,6 +430,8 @@ export interface UserIdentityLink {
 
 export interface DashboardUser {
   canManageUsers?: boolean;
+  /** This user is the Agent owner; the owner cannot be blocked or removed. */
+  isOwner?: boolean;
   id: string;
   kind: UserKind;
   displayName: string;
@@ -422,6 +455,8 @@ export interface DashboardRuntimeChannelInboundStatus {
   lastConnectAt?: number;
   nextConnectAt?: number;
   reconnectAttempts?: number;
+  lastErrorAt?: number;
+  lastError?: string;
 }
 
 export interface DashboardRuntimeChannelStatus {
@@ -441,7 +476,8 @@ export interface DashboardRuntimeStatus {
   channels: DashboardRuntimeChannelStatus[];
 }
 
-export interface DashboardAuthUser {
+/** A signed-in Dashboard account. */
+export interface DashboardAccount {
   id: string;
   name: string;
   provider: string;
@@ -450,12 +486,12 @@ export interface DashboardAuthUser {
 
 export interface DashboardAuthSession {
   authenticated: boolean;
-  user: DashboardAuthUser | null;
+  account: DashboardAccount | null;
 }
 
 export interface DashboardAccessToken {
   id: string;
-  userId: string;
+  accountId: string | null;
   source: "cli" | "mcp";
   name: string;
   role: string;
@@ -477,6 +513,20 @@ export interface CreatedAccessToken {
   readonly accessToken: string;
   readonly expiresAt: number;
   readonly token: DashboardAccessToken;
+}
+
+/** Signed-in account with platform role; platform APIs still enforce it themselves. */
+export function useDashboardMe() {
+  return useQuery({
+    queryKey: ["luna", "auth", "me"],
+    queryFn: () =>
+      apiFetch<{
+        account?: { id: string; displayName: string; provider?: string };
+        isPlatformAdmin: boolean;
+        isSuperAdmin?: boolean;
+        canPublishLineage?: boolean;
+      }>("/auth/me"),
+  });
 }
 
 export function useDashboardAuthSession() {
@@ -533,6 +583,8 @@ export function useAccessTokenRevokeMutation() {
 export interface DashboardAgentChoice {
   id: string;
   name: string;
+  ownerAccountId: string;
+  /** The owner's user inside the Agent. */
   ownerUserId: string;
   defaultShadowId: string;
   status: string;
@@ -596,10 +648,11 @@ export function useSession(sessionId: string, agentId: string) {
   });
 }
 
-export function useRuntimeStatus() {
+/** Service status with this Agent's channel connections. */
+export function useRuntimeStatus(agentId: string) {
   return useQuery({
-    queryKey: ["luna", "runtime", "status"],
-    queryFn: () => apiFetch<DashboardRuntimeStatus>("/runtime/status"),
+    queryKey: ["luna", "runtime", "status", agentId],
+    queryFn: () => apiFetch<DashboardRuntimeStatus>(`/runtime/status?agentId=${encodeURIComponent(agentId)}`),
     refetchInterval: 10_000,
   });
 }
@@ -612,6 +665,69 @@ export function useUsers(agentId: string) {
       return json.users;
     },
   });
+}
+
+/** The owner renames, blocks or unblocks a user of the Agent. */
+export function useUserUpdateMutation(userId: string, agentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { displayName?: string; status?: "active" | "blocked" }) =>
+      apiFetch<{ user: DashboardUser }>(`/users/${encodeURIComponent(userId)}?agentId=${encodeURIComponent(agentId)}`,
+        { method: "PATCH", body: JSON.stringify(input) }),
+    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ["luna", "users"] }); },
+  });
+}
+
+/** Takes a user off the Agent's list; a later message from them brings them back. */
+export function useUserRemoveMutation(userId: string, agentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => apiFetch(`/users/${encodeURIComponent(userId)}?agentId=${encodeURIComponent(agentId)}`, { method: "DELETE" }),
+    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ["luna", "users"] }); },
+  });
+}
+
+export interface AccountLinkPreview {
+  userId: string;
+  channelIdentityId: string;
+  channelId: string;
+  channelName: string;
+  shadowName: string | null;
+  displayName: string;
+  avatarUrl: string | null;
+}
+
+export interface LinkedChannelIdentity {
+  channelIdentityId: string;
+  channelId: string;
+  channelName: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+}
+
+/** Chat identities linked to the owner's account in this Agent, and their link/unlink operations. */
+export function useAccountLinks(agentId: string) {
+  const queryClient = useQueryClient();
+  const base = `/agents/${encodeURIComponent(agentId)}/account-links`;
+  const key = ["luna", "account-links", agentId];
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: key });
+    void queryClient.invalidateQueries({ queryKey: ["luna", "users"] });
+  };
+  return {
+    list: useQuery({ queryKey: key, queryFn: async () => (await apiFetch<{ links: LinkedChannelIdentity[] }>(base)).links }),
+    preview: useMutation({
+      mutationFn: (token: string) => apiFetch<{ link: AccountLinkPreview }>(`${base}/preview`, { method: "POST", body: JSON.stringify({ token }) }).then(result => result.link),
+    }),
+    link: useMutation({
+      mutationFn: (token: string) => apiFetch<{ link: AccountLinkPreview }>(base, { method: "POST", body: JSON.stringify({ token }) }).then(result => result.link),
+      onSuccess: refresh,
+    }),
+    unlink: useMutation({
+      mutationFn: (channelIdentityId: string) => apiFetch(`${base}/${encodeURIComponent(channelIdentityId)}`, { method: "DELETE" }),
+      onSuccess: refresh,
+    }),
+  };
 }
 
 export function useUser(userId: string, agentId: string) {
@@ -698,6 +814,7 @@ export interface DashboardTaskSubscription {
   group_id: string | null;
   thread_id: string | null;
   visibility: string;
+  notification_level?: string;
   created_at: number;
   updated_at: number;
 }
@@ -739,6 +856,14 @@ export interface DashboardTask {
   id: string;
   type: string;
   status: string;
+  block_reason?: string | null;
+  blockReason?: string | null;
+  wake_at?: number | null;
+  wakeAt?: number | null;
+  wake_reason?: string | null;
+  wakeReason?: string | null;
+  primary_session_id?: string | null;
+  primarySessionId?: string | null;
   priority: string | null;
   severity: string | null;
   title: string;
@@ -787,6 +912,8 @@ export interface DashboardTaskRun {
   startedAt: number;
   finished_at: number | null;
   finishedAt: number | null;
+  pause_reason?: string | null;
+  pauseReason?: string | null;
   cancel_reason: string | null;
   cancelReason: string | null;
   error: string | null;
@@ -849,8 +976,21 @@ export function useTask(taskId: string, agentId: string) {
   return useTaskResource<DashboardTask>(taskId, agentId);
 }
 
+export interface DashboardPrunedToolsSummary {
+  totalCount: number;
+  byRunIndex: Record<string, number>;
+}
+
 export function useTaskTimeline(taskId: string, agentId: string) {
-  return useTaskResource<DashboardTaskTimelineEvent[]>(taskId, agentId, "timeline");
+  return useInfiniteQuery({
+    queryKey: ["luna", "tasks", taskId, "timeline", agentId],
+    initialPageParam: null as string | null,
+    queryFn: ({signal, pageParam}) => apiFetch<{items: DashboardTaskTimelineEvent[]; nextCursor: string | null; prunedTools?: DashboardPrunedToolsSummary}>(
+      `/tasks/${encodeURIComponent(taskId)}/timeline/page?agentId=${encodeURIComponent(agentId)}${pageParam ? `&cursor=${encodeURIComponent(pageParam)}` : ""}`, {signal}),
+    getNextPageParam: page => page.nextCursor ?? undefined,
+    enabled: Boolean(taskId),
+    refetchInterval: 5000,
+  });
 }
 
 export function useTaskRuns(taskId: string, agentId: string) {
@@ -872,6 +1012,15 @@ export interface WorkspaceFileEntry {
   kind: WorkspaceFileKind;
 }
 
+export type WorkspaceDirectoryEntry =
+  | { type: "directory"; path: string; name: string }
+  | (WorkspaceFileEntry & { type: "file"; name: string });
+export interface WorkspaceDirectoryResult {
+  workspaceId: string;
+  path: string;
+  entries: WorkspaceDirectoryEntry[];
+}
+
 export interface WorkspaceGlobResult {
   workspaceId: string;
   entries: WorkspaceFileEntry[];
@@ -887,6 +1036,8 @@ export interface WorkspaceGrepMatch {
 export interface WorkspaceGrepResult {
   workspaceId: string;
   matches: WorkspaceGrepMatch[];
+  fileMatches?: WorkspaceFileEntry[];
+  fileMatchesTruncated?: boolean;
   skippedFiles?: number;
   truncated?: boolean;
 }
@@ -932,12 +1083,16 @@ function useWorkspaceQuery<T>(agentId: string, workspaceId: string, operation: s
   });
 }
 
+export function useWorkspaceDirectory(agentId: string, workspaceId: string, path = "") {
+  return useWorkspaceQuery<WorkspaceDirectoryResult>(agentId, workspaceId, "directory", { path });
+}
+
 export function useWorkspaceGlob(agentId: string, workspaceId: string, pattern = "**/*") {
   return useWorkspaceQuery<WorkspaceGlobResult>(agentId, workspaceId, "glob", { pattern });
 }
 
-export function useWorkspaceGrep(agentId: string, workspaceId: string, query: string, glob = "**/*") {
-  return useWorkspaceQuery<WorkspaceGrepResult>(agentId, workspaceId, "grep", { query, glob }, query.trim().length > 0);
+export function useWorkspaceGrep(agentId: string, workspaceId: string, query: string, glob = "**/*", includeFileNames = false) {
+  return useWorkspaceQuery<WorkspaceGrepResult>(agentId, workspaceId, "grep", { query, glob, ...(includeFileNames ? { includeFileNames: "true" } : {}) }, query.trim().length > 0);
 }
 
 export function useWorkspaceFile(agentId: string, workspaceId: string, path: string | null) {
@@ -1157,16 +1312,16 @@ export interface DashboardGroup {
   directGrants: OperationGrant[];
 }
 
-export function useOperations(namespace?: string, enabled = true) {
+/** Operations an Agent owner can grant on the Agent's Users and Groups pages. */
+export function useOperations(agentId: string, namespace?: string, enabled = true) {
   return useQuery({
     enabled,
-    queryKey: ["operations", namespace ?? null],
+    queryKey: ["operations", agentId, namespace ?? null],
     queryFn: async () => {
+      const params = new URLSearchParams({ agentId });
       const trimmedNamespace = namespace?.trim();
-      const path =
-        trimmedNamespace === undefined || trimmedNamespace.length === 0
-          ? "/operations"
-          : `/operations?namespace=${encodeURIComponent(trimmedNamespace)}`;
+      if (trimmedNamespace) params.set("namespace", trimmedNamespace);
+      const path = `/operations?${params}`;
       const json = await apiFetch<{ operations: OperationPolicy[] }>(
         path,
       );
@@ -1404,31 +1559,7 @@ export function useGroupGrantMutation() {
   });
 }
 
-export function useOperationGrantMutation() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (input: {
-      subjectType: AuthorizationSubjectType;
-      subjectId: string;
-      target: string;
-      matchType?: "exact" | "prefix";
-      effect: OperationGrantEffect;
-      constraints?: Record<string, unknown>;
-      expiresAt?: number;
-    }) =>
-      apiFetch<{ grant: OperationGrant }>("/authorization-rules", {
-        method: "POST",
-        body: JSON.stringify(input),
-      }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["groups"] });
-      void queryClient.invalidateQueries({ queryKey: ["luna", "users"] });
-      void queryClient.invalidateQueries({ queryKey: ["authorization-rules"] });
-    },
-  });
-}
-
-export function useOperationGrantBatchMutation(groupId?: string) {
+export function useOperationGrantBatchMutation(groupId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: {
@@ -1442,9 +1573,7 @@ export function useOperationGrantBatchMutation(groupId?: string) {
         expiresAt?: number;
       }>;
     }) =>
-      apiFetch<{ grants: OperationGrant[] }>(groupId
-        ? `/groups/${encodeURIComponent(groupId)}/authorization-rules/batch`
-        : "/authorization-rules/batch", {
+      apiFetch<{ grants: OperationGrant[] }>(`/groups/${encodeURIComponent(groupId)}/authorization-rules/batch`, {
         method: "POST",
         body: JSON.stringify(input),
       }),
@@ -1456,14 +1585,12 @@ export function useOperationGrantBatchMutation(groupId?: string) {
   });
 }
 
-export function useOperationGrantDeleteMutation(groupId?: string) {
+export function useOperationGrantDeleteMutation(groupId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (grantId: string) =>
       apiFetch<{ grant: OperationGrant }>(
-        groupId
-          ? `/groups/${encodeURIComponent(groupId)}/authorization-rules/${encodeURIComponent(grantId)}`
-          : `/authorization-rules/${encodeURIComponent(grantId)}`,
+        `/groups/${encodeURIComponent(groupId)}/authorization-rules/${encodeURIComponent(grantId)}`,
         { method: "DELETE" },
       ),
     onSuccess: () => {
@@ -1517,35 +1644,40 @@ export function useUserGroupMembershipDeleteMutation(userId: string) {
   });
 }
 
-export function useUserOperationGrantMutation(userId: string) {
+/** Agent-scoped grants for one user, managed by the Agent owner on the Users page. */
+export function useUserOperationGrantBatchMutation(userId: string, agentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: {
-      target: string;
-      matchType?: "exact" | "prefix";
-      effect: OperationGrantEffect;
-      constraints?: Record<string, unknown>;
-      expiresAt?: number;
+      items: Array<{
+        target: string;
+        matchType?: "exact" | "prefix";
+        effect: OperationGrantEffect;
+        expiresAt?: number;
+      }>;
     }) =>
-      apiFetch<{ grant: OperationGrant }>(
-        `/users/${userId}/authorization-rules`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            target: input.target,
-            matchType: input.matchType,
-            effect: input.effect,
-            ...(input.expiresAt === undefined
-              ? {}
-              : { expiresAt: input.expiresAt }),
-          }),
-        },
+      apiFetch<{ grants: OperationGrant[] }>(
+        `/users/${encodeURIComponent(userId)}/authorization-rules/batch?agentId=${encodeURIComponent(agentId)}`,
+        { method: "POST", body: JSON.stringify(input) },
       ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["luna", "users"] });
-      void queryClient.invalidateQueries({ queryKey: ["luna", "users", userId] });
       void queryClient.invalidateQueries({ queryKey: ["groups"] });
-      void queryClient.invalidateQueries({ queryKey: ["authorization-rules"] });
+    },
+  });
+}
+
+export function useUserOperationGrantDeleteMutation(userId: string, agentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (grantId: string) =>
+      apiFetch<{ grant: OperationGrant }>(
+        `/users/${encodeURIComponent(userId)}/authorization-rules/${encodeURIComponent(grantId)}?agentId=${encodeURIComponent(agentId)}`,
+        { method: "DELETE" },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["luna", "users"] });
+      void queryClient.invalidateQueries({ queryKey: ["groups"] });
     },
   });
 }
@@ -1574,37 +1706,148 @@ export function useSkill(slug: string | null) {
   });
 }
 
-// --- Agent documents ---
+// --- Agent memory ---
 
-export interface DashboardDocumentSnapshot {
-  revision: string | null;
-  files: Record<string, string>;
-  updatedAt: number | null;
+export type DashboardMemoryType = "persona" | "person" | "chat" | "feedback" | "project" | "procedure" | "reference" | "episode";
+export type DashboardMemoryCoreScope = "main" | "task" | "heartbeat";
+export type DashboardMemoryOriginKind = "inline" | "reflection" | "consolidation" | "owner" | "migration";
+export type DashboardMemoryChangeKind = DashboardMemoryOriginKind | "forgetting";
+export type DashboardMemoryStatus = "active" | "deleted" | "archived";
+
+export interface DashboardMemoryFields {
+  type: DashboardMemoryType;
+  title: string;
+  description: string;
+  body: string;
+  subjectId: string | null;
+  visibility?: "agent" | "shadow";
+  core: boolean;
+  coreScopes?: DashboardMemoryCoreScope[] | null;
+  expiresAt: number | null;
 }
 
-function useAgentDocument<T>(agentId: string, shadowId?: string) {
-  const path = `/agents/${encodeURIComponent(agentId)}` + (shadowId
-    ? `/shadows/${encodeURIComponent(shadowId)}/config`
-    : "/memory");
-  const queryKey = ["luna", "agent-document", agentId, shadowId ?? null];
+export interface DashboardMemory extends DashboardMemoryFields {
+  id: string;
+  visibility: "agent" | "shadow";
+  originKind: DashboardMemoryOriginKind;
+  originShadowId: string | null;
+  originShadowName: string | null;
+  originSessionId: string | null;
+  originTaskId: string | null;
+  originUserId: string | null;
+  originUserName: string | null;
+  subjectName: string | null;
+  trusted: boolean;
+  revision: number;
+  status: DashboardMemoryStatus;
+  supersededBy: string | null;
+  lastUsedAt: number;
+  useCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DashboardMemoryRevision {
+  revision: number;
+  changeKind: DashboardMemoryChangeKind;
+  changedByUserId: string | null;
+  changedByShadowId: string | null;
+  createdAt: number;
+  snapshot: DashboardMemoryFields & {
+    status: DashboardMemoryStatus;
+    trusted: boolean;
+    visibility: "agent" | "shadow";
+    /** Why the writer made this change, in one line; absent when none was given. */
+    reason?: string;
+    /** Where in a conversation this version was written; absent for maintenance, Dashboard edits and older versions. */
+    source?: DashboardMemorySource;
+  };
+}
+
+export interface DashboardMemorySource {
+  sessionId: string;
+  entryId: string;
+  messageId: string;
+  at: number;
+}
+
+export interface DashboardMemoryFilter {
+  query: string;
+  type: string;
+  excludeType?: string;
+  originKind: string;
+  originShadowId: string;
+  status: string;
+  core: string;
+  /** "false" lists entries waiting for the owner's confirmation. */
+  trusted: string;
+  sort: "updatedAt" | "createdAt";
+  limit: number;
+  offset: number;
+}
+
+export interface DashboardMemoryListResponse {
+  memories: DashboardMemory[];
+  total: number;
+  core: { used: number; limit: number; shadowLimit: number };
+  persona: { limit: number; byShadow: Record<string, number> };
+  stats: { activeMemories: number; archivedMemories: number; untrustedMemories: number; activePersonas: number };
+}
+
+/** Owner view of an Agent's memory, one server-filtered page at a time, with its edit, delete and restore operations. */
+export function useAgentMemories(agentId: string, filter: DashboardMemoryFilter) {
+  const base = `/agents/${encodeURIComponent(agentId)}/memories`;
+  const scopeKey = ["luna", "agent-memories", agentId];
   const client = useQueryClient();
-  const snapshot = useQuery({
-    queryKey,
-    queryFn: ({ signal }) => apiFetch<DashboardDocumentSnapshot>(path, { signal }),
+  const refresh = () => client.invalidateQueries({ queryKey: scopeKey });
+  const send = (path: string, method: string, body?: unknown) =>
+    apiFetch<{ memory: DashboardMemory }>(`${base}${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }).then(result => result.memory);
+  const params = new URLSearchParams(Object.entries(filter).filter(([, value]) => value !== undefined && value !== "").map(([key, value]) => [key, String(value)]));
+  const list = useQuery({
+    queryKey: [...scopeKey, "list", params.toString()],
+    queryFn: ({ signal }) => apiFetch<DashboardMemoryListResponse>(`${base}?${params}`, { signal }),
+    placeholderData: previous => previous,
   });
-  const update = useMutation({
-    mutationFn: (input: T) => apiFetch<DashboardDocumentSnapshot>(path, { method: "PUT", body: JSON.stringify(input) }),
-    onSuccess: data => client.setQueryData(queryKey, data),
+  const save = useMutation({
+    mutationFn: (input: DashboardMemoryFields & { id?: string; expectedRevision?: number; shadowId?: string; reason?: string }) => {
+      // `shadowId` names the Shadow a persona or shadow-private entry belongs to. `reason` says why an update is made.
+      const { id, expectedRevision, shadowId, reason, ...fields } = input;
+      return id
+        ? send(`/${encodeURIComponent(id)}`, "PUT", { ...fields, expectedRevision, ...(shadowId ? { shadowId } : {}), ...(reason?.trim() ? { reason: reason.trim() } : {}) })
+        : send("", "POST", { ...fields, ...(shadowId ? { shadowId } : {}) });
+    },
+    onSettled: refresh,
   });
-  return { snapshot, update };
+  const remove = useMutation({
+    mutationFn: (input: { id: string; expectedRevision: number }) => send(`/${encodeURIComponent(input.id)}?expectedRevision=${input.expectedRevision}`, "DELETE"),
+    onSettled: refresh,
+  });
+  /** Goes back to an earlier revision. */
+  const revert = useMutation({
+    mutationFn: (input: { id: string; revision: number; expectedRevision: number }) =>
+      send(`/${encodeURIComponent(input.id)}/revert`, "POST", { revision: input.revision, expectedRevision: input.expectedRevision }),
+    onSettled: refresh,
+  });
+  /** Brings a forgotten entry back. */
+  const restore = useMutation({
+    mutationFn: (input: { id: string; expectedRevision: number }) => send(`/${encodeURIComponent(input.id)}/restore`, "POST", { expectedRevision: input.expectedRevision }),
+    onSettled: refresh,
+  });
+  /** Vouches for an untrusted entry, which shares it with every conversation. */
+  const confirm = useMutation({
+    mutationFn: (input: { id: string; expectedRevision: number }) => send(`/${encodeURIComponent(input.id)}/confirm`, "POST", { expectedRevision: input.expectedRevision }),
+    onSettled: refresh,
+  });
+  return { list, save, remove, revert, restore, confirm };
 }
 
-export function useAgentMemory(agentId: string) {
-  return useAgentDocument<{ path: string; content: string; expectedRevision: string | null }>(agentId);
-}
-
-export function useShadowPersona(agentId: string, shadowId: string) {
-  return useAgentDocument<{ user: string; soul: string; expectedRevision: string }>(agentId, shadowId);
+export function useAgentMemoryHistory(agentId: string, memoryId: string | undefined, revision: number | undefined) {
+  return useQuery({
+    queryKey: ["luna", "agent-memories", agentId, memoryId, "history", revision],
+    queryFn: ({ signal }) => apiFetch<{ revisions: DashboardMemoryRevision[] }>(
+      `/agents/${encodeURIComponent(agentId)}/memories/${encodeURIComponent(memoryId ?? "")}/history`, { signal }).then(result => result.revisions),
+    enabled: memoryId !== undefined,
+  });
 }
 
 // --- Agent configuration ---
@@ -1627,18 +1870,26 @@ export interface DashboardAgentTypeDescriptor {
   envFields: readonly DashboardAgentEnvironmentField[];
 }
 
+export type DashboardExecutionDriver = "stdio" | "pty";
+
 export interface DashboardAgentProfileRevision {
+  modelProvider?:DashboardModelProviderReference;
   id: string;
   revisionNumber: number;
   model: string;
+  executionDriver?: DashboardExecutionDriver;
   resumeOnModelChange: boolean;
   env: Record<string, string>;
+  configFiles?: Record<string, string>;
   secrets: Record<string, { configured: true; updatedAt: number }>;
   configFingerprint: string;
   validationState: string;
   validationResult: unknown;
   validatedAt: number | null;
   createdAt: number;
+}
+export interface DashboardModelProviderReference {
+  kind:"gateway-plugin";pluginId:string;providerId:string;accountId:string;credentialRevision:string;releaseSha256:string;
 }
 
 export interface DashboardAgentProfile {
@@ -1661,33 +1912,38 @@ export type DashboardAgentConfigStatus =
         name: string;
         agentType: DashboardAgentType;
         model: string;
+        executionDriver?: DashboardExecutionDriver;
         resumeOnModelChange: boolean;
       };
     };
 
 export interface CreateAgentProfileInput {
+  modelProvider?:DashboardModelProviderReference|null;
   name: string;
   agentType: DashboardAgentType;
   model: string;
+  executionDriver?: DashboardExecutionDriver;
   resumeOnModelChange: boolean;
   env: Record<string, string>;
-  secrets: Record<string, { set: string }>;
+  configFiles?: Record<string, string>;
+  secrets: Record<string, { set: string } | { clear: true }>;
   customSensitiveKeys?: string[];
   customNonSensitiveKeys?: string[];
 }
 
-function agentConfigKey(agentId: string) {
-  return ["agent-config", agentId] as const;
+function agentConfigKey(agentId?: string) {
+  return ["agent-config", agentId || "account"] as const;
 }
 
-export function useAgentConfigStatus(agentId: string) {
+export function useAgentConfigStatus(agentId?: string) {
   return useQuery({
     queryKey: [...agentConfigKey(agentId), "status"],
     queryFn: ({ signal }) => apiFetch<DashboardAgentConfigStatus>(agentConfigPath(agentId, "status"), { signal }),
+    enabled: Boolean(agentId),
   });
 }
 
-export function useAgentTypeDescriptors(agentId: string) {
+export function useAgentTypeDescriptors(agentId?: string) {
   return useQuery({
     queryKey: [...agentConfigKey(agentId), "types"],
     queryFn: async ({ signal }) => (await apiFetch<{ types: DashboardAgentTypeDescriptor[] }>(
@@ -1696,7 +1952,7 @@ export function useAgentTypeDescriptors(agentId: string) {
   });
 }
 
-export function useAgentProfiles(agentId: string) {
+export function useAgentProfiles(agentId?: string) {
   return useQuery({
     queryKey: [...agentConfigKey(agentId), "profiles"],
     queryFn: async ({ signal }) => (await apiFetch<{ profiles: DashboardAgentProfile[] }>(
@@ -1706,17 +1962,17 @@ export function useAgentProfiles(agentId: string) {
 }
 
 function useAgentConfigMutation<TInput>(
-  agentId: string,
+  _agentId: string | undefined,
   mutationFn: (input: TInput) => Promise<unknown>,
 ) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: agentConfigKey(agentId) }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["agent-config"] }),
   });
 }
 
-export function useCreateAgentProfile(agentId: string) {
+export function useCreateAgentProfile(agentId?: string) {
   return useAgentConfigMutation(agentId, (input: CreateAgentProfileInput) =>
     apiFetch(agentConfigPath(agentId, "profiles"), {
       method: "POST",
@@ -1724,35 +1980,213 @@ export function useCreateAgentProfile(agentId: string) {
     }));
 }
 
-export function useCreateAgentProfileRevision(agentId: string) {
+export function useCreateAgentProfileRevision(agentId?: string) {
   return useAgentConfigMutation(agentId, (input: {
     profileId: string;
-    revision: Omit<CreateAgentProfileInput, "name" | "agentType">;
+    revision: Omit<CreateAgentProfileInput, "name" | "agentType"> & { name?: string };
   }) => apiFetch(
     agentConfigPath(agentId, `profiles/${encodeURIComponent(input.profileId)}/revisions`),
     { method: "POST", body: JSON.stringify(input.revision) },
   ));
 }
 
-export function useTestAgentProfileRevision(agentId: string) {
+export function useTestAgentProfileRevision(agentId?: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (revisionId: string) => testAgentProfileConnection(agentId, revisionId),
     // Failed tests also persist a new validation state on the server.
-    onSettled: () => queryClient.invalidateQueries({ queryKey: agentConfigKey(agentId) }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["agent-config"] }),
   });
 }
 
-export function useActivateAgentProfileRevision(agentId: string) {
+export function useActivateAgentProfileRevision(agentId?: string) {
   return useAgentConfigMutation(agentId, (revisionId: string) =>
     apiFetch(agentConfigPath(agentId, `revisions/${encodeURIComponent(revisionId)}/activate`), {
       method: "POST",
     }));
 }
 
-export function useDeleteAgentProfile(agentId: string) {
+export function useDeleteAgentProfile(agentId?: string) {
   return useAgentConfigMutation(agentId, (profileId: string) =>
     apiFetch(agentConfigPath(agentId, `profiles/${encodeURIComponent(profileId)}`), {
       method: "DELETE",
     }));
+}
+
+// --- Agent Proactivity Center ---
+
+export interface DashboardShadowHeartbeatItem {
+  shadowId: string;
+  shadowName: string;
+  isDefault: boolean;
+  sessionId: string | null;
+  cursorAt: number | null;
+  lastQueuedAt: number | null;
+  nextEligibleAt: number | null;
+  latestCommand: {
+    id: string;
+    status: string;
+    error: string | null;
+    summary?: string | null;
+    createdAt: number;
+    updatedAt: number;
+  } | null;
+  pendingActivity: {
+    hasWakeActivity: boolean;
+    messageSessions: number;
+    messageCount: number;
+    taskRunCount: number;
+    scheduleOccurrenceCount: number;
+    correlatedRequestCount: number;
+  };
+}
+
+export interface DashboardCorrelatedRequestEventItem {
+  id: string;
+  seq: number;
+  direction: "origin_to_target" | "target_to_origin" | "system";
+  kind: string;
+  content: string;
+  createdAt: number;
+}
+
+export interface DashboardCorrelatedRequestItem {
+  id: string;
+  kind: "request";
+  mode: "card" | "delegate";
+  status: "open" | "in_progress" | "done" | "declined" | "expired" | "failed" | "cancelled";
+  shadowId: string;
+  shadowName: string;
+  originSessionId: string;
+  originSessionTitle: string;
+  originTaskId: string | null;
+  targetAddress: string;
+  targetSessionId: string;
+  targetSessionTitle: string;
+  targetUserId: string | null;
+  targetUserName: string | null;
+  canAnswer?: boolean;
+  instruction: string;
+  contextSummary: string | null;
+  options: string[];
+  result: Record<string, unknown> | null;
+  events: DashboardCorrelatedRequestEventItem[];
+  resolvedByUserId: string | null;
+  resolvedByUserName: string | null;
+  expiresAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DashboardProactivityOverview {
+  now: number;
+  settings: {
+    heartbeatIntervalMs: number;
+    heartbeatApprovalRequired: boolean;
+    outboundPerSessionPerHour: number;
+    outboundPerRecipientPerDay: number;
+    outboundDedupWindowMs: number;
+    quietHours: { start: string; end: string } | null;
+    askDefaultExpiresMs: number;
+    scheduleFailureNotifyIntervalMs: number;
+    timezone: string;
+    inQuietHours: boolean;
+    quietHoursEndsAt: number | null;
+  };
+  heartbeats: DashboardShadowHeartbeatItem[];
+  requests: DashboardCorrelatedRequestItem[];
+  governance: {
+    sentLast24h: number;
+    deferredQueue: {
+      id: string;
+      sessionId: string;
+      sessionTitle: string;
+      contentPreview: string;
+      availableAt: number;
+      createdAt: number;
+    }[];
+    recentEvents: {
+      id: string;
+      sessionId: string;
+      sessionTitle: string;
+      controlKind: string;
+      reasonKind: string;
+      summary: string;
+      createdAt: number;
+    }[];
+  };
+}
+
+export function useProactivityOverview(scope?: DashboardResourceScope) {
+  const agentId = scope?.agentId;
+  const shadowId = scope?.shadowId;
+  return useQuery({
+    queryKey: ["luna", "proactivity", "overview", agentId, shadowId],
+    queryFn: ({ signal }) => {
+      const query = new URLSearchParams({ agentId: agentId! });
+      if (shadowId) query.set("shadowId", shadowId);
+      return apiFetch<DashboardProactivityOverview>(`/proactivity/overview?${query}`, { signal });
+    },
+    enabled: Boolean(agentId),
+    refetchInterval: 10_000,
+  });
+}
+
+export function useTriggerShadowHeartbeat(agentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (shadowId: string) =>
+      apiFetch<{ ok: boolean; commandId: string; sessionId: string; alreadyRunning: boolean }>(
+        `/proactivity/heartbeats/${encodeURIComponent(shadowId)}/trigger?agentId=${encodeURIComponent(agentId)}`,
+        { method: "POST" },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["luna", "proactivity"] });
+      void queryClient.invalidateQueries({ queryKey: ["luna", "sessions"] });
+    },
+  });
+}
+
+export function useCancelProactivityRequest(agentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (requestId: string) =>
+      apiFetch<{ ok: boolean; status: string; alreadySettled: boolean }>(
+        `/proactivity/requests/${encodeURIComponent(requestId)}/cancel?agentId=${encodeURIComponent(agentId)}`,
+        { method: "POST" },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["luna", "proactivity"] });
+    },
+  });
+}
+
+export function useAnswerProactivityRequest(agentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      requestId: string;
+      answer: string;
+      selectedOption?: string;
+    }) =>
+      apiFetch<{
+        ok: boolean;
+        alreadyResolved: boolean;
+      }>(
+        `/proactivity/requests/${encodeURIComponent(input.requestId)}/answer?agentId=${encodeURIComponent(agentId)}`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            answer: input.answer,
+            ...(input.selectedOption ? { selectedOption: input.selectedOption } : {}),
+          }),
+        },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["luna", "proactivity"] });
+      void queryClient.invalidateQueries({ queryKey: ["luna", "tasks"] });
+      void queryClient.invalidateQueries({ queryKey: ["luna", "users"] });
+      void queryClient.invalidateQueries({ queryKey: ["luna", "sessions"] });
+    },
+  });
 }

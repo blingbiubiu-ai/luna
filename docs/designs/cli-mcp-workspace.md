@@ -10,6 +10,7 @@ CLI owns:
 - artifact register, materialize, download, and cat.
 - plugin-contributed operation commands such as `luna diagnosis ...`.
 - knowledge workspace reads and writes.
+- Agent memory reads and writes for the active invocation (`luna memory`, see [Agent memory](agent-memory.md)).
 - MCP bridge.
 - local Service management through `luna service ...` and Worker management through `luna worker ...`.
 
@@ -90,7 +91,7 @@ Workspace-local paths should become artifacts before user-facing replies. When M
 
 ## Runner Sandbox Environment
 
-Main Runner and Task Runner always run inside `luna-runner:latest` containers. The runner image includes the built Luna CLI at `/app/luna-cli/cli.js`; runner tools should still call Service through CLI/API rather than reading runtime databases or host paths directly.
+Main Runner and Task Runner always run inside `luna-runner:latest` containers. The `luna` command in the container runs the CLI the Worker mounts read-only at `/opt/luna-runtime/current/luna-client.js`; runner tools should still call Service through CLI/API rather than reading runtime databases or host paths directly.
 
 Environment is injected in two stages:
 
@@ -118,6 +119,12 @@ luna workspace knowledge read wiki/index.md
 luna workspace knowledge write wiki/domains/example.md --body-file /tmp/example.md
 luna workspace knowledge git-commit --message "docs: update example"
 ```
+
+The Agent owner can initialize a root-layout knowledge repository from Git in
+Agent settings. [Git source management](agent-knowledge-sources.md) is a Dashboard
+management API; CLI/MCP workspace operations remain scoped file and Git access.
+During initialization or synchronization, workspace calls return `knowledge_busy`
+(409) and should be retried after the operation finishes.
 
 Writes are explicit two-step operations: `write` updates workspace files, and `git-commit` commits the changes.
 

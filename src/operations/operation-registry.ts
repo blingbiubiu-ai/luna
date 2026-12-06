@@ -18,6 +18,8 @@ export interface OperationPolicy {
     readonly metadata?: Record<string, unknown>;
 }
 export const DEFAULT_OPERATION_POLICIES: readonly OperationPolicy[] = [
+    // Switching listening in a group chat (`luna chat listen on|off`): the Agent owner, or a member allowed here.
+    {id:"chat.listen",namespace:"chat",operationKind:"write",riskLevel:"medium",defaultDecision:"deny",providerType:"core",allowedSubjectTypes:["user","group"]},
     ...(["read","write"] as const).map(verb=>({id:`memory.${verb}`,namespace:"memory",operationKind:verb,riskLevel:verb==="read" ? "low" as const : "medium" as const,defaultDecision:"deny" as const,providerType:"core" as const,allowedSubjectTypes:["user","group"] as const})),
     ...([
         [KNOWLEDGE_WORKSPACE_OPERATIONS.read, "read", "low"],
@@ -28,6 +30,9 @@ export const DEFAULT_OPERATION_POLICIES: readonly OperationPolicy[] = [
         providerType: "core" as const, allowedSubjectTypes: ["user", "group"] as const,
     })),
     { id: "system.admin", namespace: "system", operationKind: "admin", riskLevel: "high", defaultDecision: "deny", providerType: "core", allowedSubjectTypes: ["user"] },
+    // Trust for root on this Agent's Shadows whose root switch is on (see shadow-root-access-store).
+    { id: "agent.root", namespace: "agent", operationKind: "root", riskLevel: "high", defaultDecision: "deny", providerType: "core",
+      title: "Root 权限", description: "开启 root 的分身会为此人想做或同意的事使用 sudo", allowedSubjectTypes: ["user", "group"] },
 ];
 // Per-runtime registration: database identity only scopes independent kernels/tests.
 // No operation definitions or namespace ownership are persisted in the database.

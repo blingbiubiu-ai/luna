@@ -1,11 +1,26 @@
 import type { NormalizedInboundMessage } from "@/channels";
-import type { OutboundChannelOperation, WorkReplyChannel } from "@/work/types";
-import type { TaskSubscription, TaskView } from "@/tasks/types";
+import {RECENT_PROGRESS_STEPS} from "./live-progress";
+import type { OutboundChannelOperation, ReplyChannel } from "@/channels/outbound";
+import { WAITING_FOR_INPUT, type TaskSubscription, type TaskView } from "@/tasks/types";
 
 export interface TaskStatusCardStepEvent {
+  readonly id?: string;
   readonly type: string;
   readonly summary: string;
   readonly data?: unknown;
+  readonly created_at?: number;
+  readonly updated_at?: number;
+}
+
+/** Tool results replace the existing in-memory step; public text remains chronological. */
+export function updateProgressProjection(previous: readonly TaskStatusCardStepEvent[], incoming: readonly TaskStatusCardStepEvent[]): TaskStatusCardStepEvent[] {
+  let result = [...previous];
+  for (const event of incoming) {
+    const callId = (event.data as {toolCallId?: string} | undefined)?.toolCallId;
+    result = result.filter(old => (!event.id || event.id !== old.id) && (!callId || (old.data as {toolCallId?: string} | undefined)?.toolCallId !== callId));
+    result.push(event);
+  }
+  return result.slice(-RECENT_PROGRESS_STEPS);
 }
 
 export function buildTaskStatusCardSteps(input: {
@@ -62,7 +77,7 @@ export function buildTaskStatusCardSteps(input: {
  */
 export class TaskStatusCardUpdater {
   constructor(
-    private readonly _channel: WorkReplyChannel,
+    private readonly _channel: ReplyChannel,
     private readonly _inbound: NormalizedInboundMessage,
   ) {}
 
@@ -147,9 +162,8 @@ export class TaskStatusCardUpdater {
   ): string {
     const persistentTask = taskView.persistentTask;
     if (this._statusCardState(persistentTask.status) === "terminal") {
-      return options.includeTerminalStatusText
-        ? this._statusLabel(persistentTask.status)
-        : "";
+      if (!options.includeTerminalStatusText) return "";
+      return this._statusLabel(persistentTask.status);
     }
 
     if (subscription.visibility === "summary") {
@@ -186,6 +200,8 @@ export class TaskStatusCardUpdater {
     switch (status) {
       case "running":
         return "正在执行。";
+      case "waiting":
+        return "等待确认或外部条件中。";
       case "completed":
         return "处理完成。";
       case "cancelled":
@@ -241,11 +257,12 @@ function _timelineRunMetadata(data: unknown): {
   };
 }
 
-export function nativeProgressEntries(events: readonly TaskStatusCardStepEvent[]): import("@/work/types").NativeProgressEntry[] {
+export function nativeProgressEntries(events: readonly TaskStatusCardStepEvent[]): import("@/channels/outbound").NativeProgressEntry[] {
   return events.flatMap(event => {
-    const data = event.data as {publicProgress?: boolean; toolName?: string; toolCallId?: string; toolTitle?: string; toolPhase?: "start" | "result"} | undefined;
+    const data = event.data as {publicProgress?: boolean; nativeText?: string; toolName?: string; toolCallId?: string; toolTitle?: string; toolPhase?: "start" | "result"} | undefined;
     const id = (event as {id?: string}).id;
     if (!id || !data?.publicProgress || event.type !== "runner.step") return [];
+    if (typeof data.nativeText === "string") return data.nativeText ? [{id, text: data.nativeText.slice(0,800)}] : [];
     return [{id: data.toolCallId ? `${data.toolCallId}:${data.toolPhase ?? "start"}` : id, text: event.summary.slice(0, 800),
       ...(data.toolName ? {toolName: data.toolName.slice(0, 80)} : {}),
       ...(data.toolCallId ? {toolCallId: data.toolCallId} : {}),

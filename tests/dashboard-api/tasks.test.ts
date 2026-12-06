@@ -6,6 +6,7 @@ import {
   type TaskRow,
   type TaskRunRow,
 } from "../../src/dashboard-api/tasks";
+import { resolveProjectedTaskStatus } from "../../src/tasks/task-status-projection";
 
 describe("Dashboard task DTOs", () => {
   test("project task status from the latest run instead of the durable task row", () => {
@@ -34,6 +35,100 @@ describe("Dashboard task DTOs", () => {
     );
 
     expect(task?.status).toBe("completed");
+  });
+
+  test("projects blockReason, wakeAt, wakeReason, and run pauseReason for waiting tasks and clears task wake metadata once completed", () => {
+    const [waitingTask] = buildDashboardTasks(
+      [
+        taskRow({
+          status: "waiting",
+          block_reason: "waiting_external",
+          wake_at: 1_800_000_000_000,
+          wake_reason: "等待 2h 增量实验指标稳定后回读",
+        }),
+      ],
+      projectionRows({
+        runRows: [
+          taskRunRow({
+            id: "run-1",
+            run_index: 1,
+            status: "waiting",
+            pause_reason: "等待 2h 增量实验指标稳定后回读",
+          }),
+        ],
+      }),
+    );
+
+    expect(waitingTask?.status).toBe("waiting");
+    expect(waitingTask?.blockReason).toBe("waiting_external");
+    expect(waitingTask?.wakeAt).toBe(1_800_000_000_000);
+    expect(waitingTask?.wakeReason).toBe("等待 2h 增量实验指标稳定后回读");
+    expect(waitingTask?.runs[0]?.pauseReason).toBe("等待 2h 增量实验指标稳定后回读");
+
+    const [completedTask] = buildDashboardTasks(
+      [
+        taskRow({
+          status: "waiting",
+          block_reason: "waiting_external",
+          wake_at: 1_800_000_000_000,
+          wake_reason: "stale wake reason",
+        }),
+      ],
+      projectionRows({
+        runRows: [
+          taskRunRow({
+            id: "run-2",
+            run_index: 2,
+            status: "completed",
+            pause_reason: "previous pause",
+          }),
+        ],
+      }),
+    );
+
+    expect(completedTask?.status).toBe("completed");
+    expect(completedTask?.blockReason).toBeNull();
+    expect(completedTask?.wakeAt).toBeNull();
+    expect(completedTask?.wakeReason).toBeNull();
+    expect(completedTask?.runs[0]?.pauseReason).toBe("previous pause");
+  });
+
+  test("keeps cancelled task status when the latest run ended in waiting", () => {
+    const [cancelledTask] = buildDashboardTasks(
+      [
+        taskRow({
+          status: "cancelled",
+          block_reason: null,
+          wake_at: null,
+          wake_reason: null,
+        }),
+      ],
+      projectionRows({
+        runRows: [
+          taskRunRow({
+            id: "run-3",
+            run_index: 3,
+            status: "waiting",
+            pause_reason: "等待 owner 完成新一轮 Meego 设备授权后复检",
+          }),
+        ],
+      }),
+    );
+
+    expect(cancelledTask?.status).toBe("cancelled");
+    expect(cancelledTask?.blockReason).toBeNull();
+    expect(cancelledTask?.wakeAt).toBeNull();
+    expect(cancelledTask?.wakeReason).toBeNull();
+    expect(cancelledTask?.runs[0]?.status).toBe("waiting");
+    expect(cancelledTask?.runs[0]?.pauseReason).toBe(
+      "等待 owner 完成新一轮 Meego 设备授权后复检",
+    );
+
+    expect(resolveProjectedTaskStatus("cancelled", "waiting")).toBe("cancelled");
+    expect(resolveProjectedTaskStatus("completed", "waiting")).toBe("completed");
+    expect(resolveProjectedTaskStatus("failed", "waiting")).toBe("failed");
+    expect(resolveProjectedTaskStatus("waiting", "running")).toBe("running");
+    expect(resolveProjectedTaskStatus("running", "completed")).toBe("completed");
   });
 });
 

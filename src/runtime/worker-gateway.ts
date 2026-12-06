@@ -1,29 +1,90 @@
 import {validateScopedResources} from "@luna/host-runtime/scoped-runner-resources";
 import type {ResourceScope,ScopedResourceBundle} from "@luna/host-runtime/scoped-runner-resources";
 import {ExecutionScope} from "@luna/runner-protocol";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { ServerWebSocket } from "bun";
 import { ExecutionError, transaction, type SqlDatabase } from "@luna/execution-store";
 import { ReverseChannel } from "@luna/execution-transport";
 import { z } from "zod";
-import { Id } from "@luna/runner-protocol";
+import { CONTAINER_STREAM_TOKEN_HEADER, ContainerStreamEnd, Id, type ContainerStreamOpen } from "@luna/runner-protocol";
 import type { RuntimeScheduler } from "./scheduler";
+import type { PlacementResolver, WorkerBindTarget } from "./placement-resolver";
+import { getWorkerReleaseManifest, readWorkerBundle, renderWorkerInstallScript } from "./worker-release";
 export type WorkerResourceSource=(scope:ResourceScope,digest:string)=>ScopedResourceBundle|undefined;
-export interface WorkerBindingTarget { ownerUserId: string; agentId: string }
-export type AssignBoundWorker = (target: WorkerBindingTarget, workerId: string) => void;
+/** A binding code pairs a Worker with one account or the platform manager. */
+export type WorkerBindingTarget = WorkerBindTarget;
+export const PLATFORM_MANAGER = "platform";
 export interface WorkerSocketData { workerId: string; gateway: WorkerGateway; channel?: ReverseChannel; }
+export interface ContainerStreamHandlers { data(bytes: Uint8Array): void; close(reason: string): void; }
+export interface ContainerStreamHandle { write(bytes: Uint8Array): void; resize(cols: number, rows: number): void; close(): void; }
+export type ContainerStreamRequest = Omit<ContainerStreamOpen, "type" | "streamId" | "token">;
+export interface WorkerStreamSocketData { kind: "worker-stream"; streamId: string; gateway: WorkerGateway }
+export const CONTAINER_STREAMS_CAPABILITY = "container-streams-v1";
+/** Workers that write Dashboard uploads into a Shadow's HOME. */
+export const HOME_UPLOAD_CAPABILITY = "home-upload-v1";
+/** Workers that support remote one-click image and binary upgrades. */
+export const WORKER_UPGRADE_CAPABILITY = "worker-upgrade-v1";
+export interface WorkerUpgradeRequest {
+  upgradeWorker?: boolean | undefined;
+  upgradeImage?: boolean | undefined;
+  imageRef?: string | undefined;
+}
+const MAX_STREAMS_PER_WORKER = 32;
+const STREAM_ATTACH_TIMEOUT_MS = 15000;
+const MAX_PENDING_STREAM_BYTES = 1024 * 1024;
+interface StreamState {
+  workerId: string; tokenHash: string; handlers: ContainerStreamHandlers; timer: ReturnType<typeof setTimeout>;
+  queue: Uint8Array[]; queuedBytes: number; size?: { cols: number; rows: number }; socket?: ServerWebSocket<WorkerStreamSocketData>; endReason?: string;
+}
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-const healthSchema = z.object({ capabilities:z.array(z.string().max(128)).max(32).optional(), workerId: Id, imageDigest: z.string(), capacity: z.number().int().positive().max(256), occupied: z.number().int().nonnegative(), ready: z.boolean(), revision: z.string().optional(), desiredRevision: z.string().optional(), error: z.string().max(512).optional(), projects: z.array(Id).max(256) });
+const upgradeStatusSchema = z.object({
+  state: z.enum(["idle", "pulling_image", "downloading_worker", "restarting", "succeeded", "failed"]),
+  targetVersion: z.string().max(64).optional(),
+  targetImage: z.string().max(512).optional(),
+  message: z.string().max(512).optional(),
+  updatedAt: z.number().int().nonnegative(),
+});
+const healthSchema = z.object({
+  capabilities: z.array(z.string().max(128)).max(32).optional(),
+  workerId: Id,
+  imageDigest: z.string(),
+  imageRepoDigest: z.string().max(128).optional(),
+  imageRef: z.string().max(512).optional(),
+  imageVariant: z.string().max(64).optional(),
+  workerVersion: z.string().max(64).optional(),
+  managedBinary: z.boolean().optional(),
+  upgrade: upgradeStatusSchema.optional(),
+  capacity: z.number().int().positive().max(256),
+  occupied: z.number().int().nonnegative(),
+  ready: z.boolean(),
+  revision: z.string().optional(),
+  desiredRevision: z.string().optional(),
+  error: z.string().max(512).optional(),
+  projects: z.array(Id).max(256),
+  isolation: z.object({ dataDiskQuota: z.boolean(), systemDiskLimit: z.boolean(), networkIsolation: z.boolean(),
+    reasons: z.array(z.string().max(512)).max(16) }).optional(),
+});
 /** The public Service listener authenticates Worker traffic independently of dashboard sessions. */
 export class WorkerGateway {
   private sockets = new Map<string, ServerWebSocket<WorkerSocketData>>();
-  constructor(private db: SqlDatabase, readonly scheduler: RuntimeScheduler, private readonly resourceSource?:WorkerResourceSource, private readonly assignBoundWorker?: AssignBoundWorker) {
+  private streams = new Map<string, StreamState>();
+  constructor(private db: SqlDatabase, readonly scheduler: RuntimeScheduler, private readonly resourceSource?: WorkerResourceSource, private readonly resolver?: Pick<PlacementResolver, "onBound">) {
     db.exec("CREATE TABLE IF NOT EXISTS worker_bind_codes(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS worker_bindings(worker_id TEXT PRIMARY KEY,token_hash TEXT UNIQUE NOT NULL,revoked INTEGER NOT NULL DEFAULT 0)");
-    db.exec(`CREATE TABLE IF NOT EXISTS worker_bind_targets (
+    // Binding codes expire after ten minutes; the former per-Agent target table is discarded.
+    db.exec(`DROP TABLE IF EXISTS worker_bind_targets;
+      CREATE TABLE IF NOT EXISTS worker_bind_accounts (
       hash TEXT PRIMARY KEY REFERENCES worker_bind_codes(hash) ON DELETE CASCADE,
-      owner_user_id TEXT NOT NULL, agent_id TEXT NOT NULL);
+      account_id TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'account');
       CREATE TABLE IF NOT EXISTS worker_owners (
         worker_id TEXT PRIMARY KEY REFERENCES worker_bindings(worker_id), owner_user_id TEXT NOT NULL)`);
+    const bindCols = db.prepare("PRAGMA table_info(worker_bind_accounts)").all() as { name: string }[];
+    if (!bindCols.some(col => col.name === "mode")) {
+      db.exec("ALTER TABLE worker_bind_accounts ADD COLUMN mode TEXT NOT NULL DEFAULT 'account'");
+    }
+    // One-shot migration from legacy hosted pool naming to unified manager naming.
+    db.exec(`UPDATE worker_owners SET owner_user_id = 'platform' WHERE owner_user_id = 'platform:hosted';
+      UPDATE worker_bind_accounts SET mode = 'platform' WHERE mode = 'hosted';`);
   }
   createCode(target: WorkerBindingTarget): { code: string; expiresAt: number } {
     const code = randomBytes(32).toString("base64url"); const expiresAt = Date.now() + 10 * 60000;
@@ -31,12 +92,21 @@ export class WorkerGateway {
     transaction(this.db, () => {
       this.db.prepare("DELETE FROM worker_bind_codes WHERE expires<=?").run(Date.now());
       this.db.prepare("INSERT INTO worker_bind_codes VALUES (?,?)").run(hash, expiresAt);
-      this.db.prepare("INSERT INTO worker_bind_targets VALUES (?,?,?)").run(hash, target.ownerUserId, target.agentId);
+      this.db.prepare("INSERT INTO worker_bind_accounts (hash, account_id, mode) VALUES (?,?,?)")
+        .run(hash, target.accountId, target.manager);
     });
     return { code, expiresAt };
   }
   isLocal(workerId: string): boolean {
     return workerId === this.scheduler.config.homeWorkerId;
+  }
+  isPlatformManaged(workerId: string): boolean {
+    return this.owner(workerId) === PLATFORM_MANAGER;
+  }
+  platformManagedWorkerIds(): string[] {
+    return (this.db.prepare(
+      "SELECT o.worker_id FROM worker_owners o JOIN worker_bindings b ON b.worker_id = o.worker_id WHERE o.owner_user_id = ? AND b.revoked = 0",
+    ).all(PLATFORM_MANAGER) as { worker_id: string }[]).map(row => row.worker_id);
   }
   owner(workerId: string): string | undefined {
     return (this.db.prepare("SELECT owner_user_id FROM worker_owners WHERE worker_id=?").get(workerId) as
@@ -62,30 +132,56 @@ export class WorkerGateway {
   async http(request: Request): Promise<Response> {
     try {
       const path = new URL(request.url).pathname;
+      if (path === "/api/worker/install.sh" && request.method === "GET") {
+        return new Response(renderWorkerInstallScript(), {
+          headers: { "content-type": "text/x-shellscript; charset=utf-8", "cache-control": "no-store" },
+        });
+      }
+      if (path === "/api/worker/release/manifest.json" && request.method === "GET") {
+        return Response.json(getWorkerReleaseManifest(), { headers: { "cache-control": "no-store" } });
+      }
+      if (path === "/api/worker/release/luna-worker.js" && request.method === "GET") {
+        const bundle = readWorkerBundle();
+        if (!bundle) throw new ExecutionError(404, "worker_bundle_unavailable");
+        return new Response(new Uint8Array(bundle.content), {
+          headers: {
+            "content-type": "application/javascript; charset=utf-8",
+            "x-luna-worker-sha256": bundle.sha256,
+            "x-luna-worker-version": bundle.version,
+            "cache-control": "no-store",
+          },
+        });
+      }
       if (path === "/api/worker/bind" && request.method === "POST") {
         const text = await request.text(); if (text.length > 4096) throw new ExecutionError(413, "request_too_large");
         const input = z.object({ code: z.string().length(43) }).strict().parse(JSON.parse(text));
         const existingWorkerId = request.headers.has("authorization") ? this.authenticate(request) : undefined;
         const result = transaction(this.db, () => {
           const hash = digest(input.code);
-          const target = this.db.prepare("SELECT owner_user_id AS ownerUserId, agent_id AS agentId FROM worker_bind_targets WHERE hash=?")
-            .get(hash) as WorkerBindingTarget | undefined;
+          const rawTarget = this.db.prepare("SELECT account_id AS accountId, mode FROM worker_bind_accounts WHERE hash=?")
+            .get(hash) as { accountId: string; mode?: string } | undefined;
           const row = this.db.prepare("DELETE FROM worker_bind_codes WHERE hash=? AND expires>? RETURNING hash").get(hash, Date.now());
-          if (!row || !target) throw new ExecutionError(401, "binding_code_invalid_or_expired");
-          if (!this.assignBoundWorker) throw new ExecutionError(503, "worker_assignment_unavailable");
+          if (!row || !rawTarget) throw new ExecutionError(401, "binding_code_invalid_or_expired");
+          const target: WorkerBindingTarget = { accountId: rawTarget.accountId, manager: rawTarget.mode === "platform" ? "platform" : "account" };
+          if (!this.resolver) throw new ExecutionError(503, "worker_assignment_unavailable");
           if (existingWorkerId) {
             const owner = this.owner(existingWorkerId);
-            if (owner !== target.ownerUserId && !(owner === undefined && this.isLocal(existingWorkerId)))
+            // The shared local Worker is authorized by Service's assignment policy;
+            // its first binding owner does not exclude other platform administrators.
+            const allowedPlatformRebind = target.manager === "platform" && (owner === PLATFORM_MANAGER || owner === target.accountId);
+            if (!allowedPlatformRebind && owner !== target.accountId && !this.isLocal(existingWorkerId))
               throw new ExecutionError(403, "worker_access_denied");
             if (owner === undefined) {
-              this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(existingWorkerId, target.ownerUserId);
+              this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(existingWorkerId, target.manager === "platform" ? PLATFORM_MANAGER : target.accountId);
+            } else if (target.manager === "platform" && owner !== PLATFORM_MANAGER && !this.isLocal(existingWorkerId)) {
+              this.db.prepare("UPDATE worker_owners SET owner_user_id=? WHERE worker_id=?").run(PLATFORM_MANAGER, existingWorkerId);
             }
-            this.assignBoundWorker(target, existingWorkerId);
-            return { workerId: existingWorkerId, agentId: target.agentId };
+            this.resolver.onBound(target, existingWorkerId);
+            return { workerId: existingWorkerId };
           }
           const workerId = randomUUID(); const token = randomBytes(32).toString("base64url"); this.register(workerId, token);
-          this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(workerId, target.ownerUserId);
-          this.assignBoundWorker(target, workerId);
+          this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(workerId, target.manager === "platform" ? PLATFORM_MANAGER : target.accountId);
+          this.resolver.onBound(target, workerId);
           return { workerId, token, runtimeId: this.scheduler.config.runtimeId, projectId: this.scheduler.config.sharedProject?.projectId ?? "shared" };
         });
         return Response.json(result, { headers: { "cache-control": "no-store" } });
@@ -96,9 +192,9 @@ export class WorkerGateway {
         const params=new URL(request.url).searchParams;
         if([...params.keys()].length!==new Set(params.keys()).size)throw new ExecutionError(422,"invalid_resource_request");
         const scope=ExecutionScope.parse({...Object.fromEntries(params),placementGeneration:Number(params.get("placementGeneration"))});
-        if(!this.resourceSource || !this.scheduler.allowedWorkers)throw new ExecutionError(409,"resource_source_unconfigured");
+        if(!this.resourceSource || !this.scheduler.resolver)throw new ExecutionError(409,"resource_source_unconfigured");
         this.scheduler.placements.require(scope,workerId,scope.placementGeneration);
-        if(!this.scheduler.allowedWorkers(scope, {includePaused: true}).includes(workerId))throw new ExecutionError(403,"agent_worker_access_denied");
+        if(!this.scheduler.resolver.allowedWorkers(scope, {includePaused: true}).includes(workerId))throw new ExecutionError(403,"agent_worker_access_denied");
         const bundle=this.resourceSource(scope,revision);
         if(!bundle)throw new ExecutionError(404,"resource_snapshot_not_found");
         if(bundle.selection.digest!==revision)throw new ExecutionError(409,"resource_revision_mismatch");
@@ -135,8 +231,77 @@ export class WorkerGateway {
   }
   closed(ws: ServerWebSocket<WorkerSocketData>): void {
     ws.data.channel?.close();
+    // Attached data sockets are independent of the control link; only unattached streams are lost.
+    for (const [id, stream] of this.streams) if (stream.workerId === ws.data.workerId && !stream.socket) this.finishStream(id, "worker_disconnected");
     if (this.sockets.get(ws.data.workerId) !== ws) return;
     this.sockets.delete(ws.data.workerId); if (ws.data.channel) this.scheduler.workers.detach(ws.data.workerId, ws.data.channel);
+  }
+  /** Ask a Worker to open a terminal/VNC stream; its bytes arrive on a dedicated Worker data socket. */
+  openStream(workerId: string, request: ContainerStreamRequest, handlers: ContainerStreamHandlers): ContainerStreamHandle {
+    const ws = this.sockets.get(workerId);
+    if (!ws) throw new ExecutionError(503, "worker_disconnected");
+    const worker = this.scheduler.workers.list().find(item => item.workerId === workerId);
+    // Older Workers close their control link on unknown message types.
+    if (!worker?.health?.capabilities?.includes(CONTAINER_STREAMS_CAPABILITY)) throw new ExecutionError(409, "worker_streams_unsupported");
+    if ([...this.streams.values()].filter(stream => stream.workerId === workerId).length >= MAX_STREAMS_PER_WORKER) throw new ExecutionError(503, "stream_limit");
+    const streamId = randomUUID(); const token = randomBytes(32).toString("base64url");
+    if (ws.send(JSON.stringify({ type: "stream.open", streamId, token, ...request })) === 0) throw new ExecutionError(503, "worker_disconnected");
+    const timer = setTimeout(() => this.finishStream(streamId, "worker_stream_timeout"), STREAM_ATTACH_TIMEOUT_MS);
+    this.streams.set(streamId, { workerId, tokenHash: digest(token), handlers, timer, queue: [], queuedBytes: 0 });
+    return {
+      write: bytes => {
+        const stream = this.streams.get(streamId); if (!stream) return;
+        if (stream.socket) { if (stream.socket.send(bytes) === 0) this.finishStream(streamId, "worker_stream_backpressure"); return; }
+        stream.queuedBytes += bytes.length;
+        if (stream.queuedBytes > MAX_PENDING_STREAM_BYTES) { this.finishStream(streamId, "stream_buffer_full"); return; }
+        stream.queue.push(new Uint8Array(bytes));
+      },
+      resize: (cols, rows) => {
+        const stream = this.streams.get(streamId); if (!stream) return;
+        if (stream.socket) stream.socket.send(JSON.stringify({ type: "resize", cols, rows })); else stream.size = { cols, rows };
+      },
+      close: () => {
+        const stream = this.streams.get(streamId); if (!stream) return;
+        this.streams.delete(streamId); clearTimeout(stream.timer); stream.socket?.close(1000, "client_closed");
+      },
+    };
+  }
+  /** Authenticate a Worker data socket: Worker credentials plus the one-time token of a pending stream. */
+  authenticateStream(request: Request, streamId: string): WorkerStreamSocketData {
+    const workerId = this.authenticate(request);
+    const stream = this.streams.get(streamId);
+    const token = request.headers.get(CONTAINER_STREAM_TOKEN_HEADER) ?? "";
+    if (!stream || stream.socket || stream.workerId !== workerId || !timingSafeEqual(Buffer.from(digest(token)), Buffer.from(stream.tokenHash))) {
+      throw new ExecutionError(401, "invalid_stream_credentials");
+    }
+    return { kind: "worker-stream", streamId, gateway: this };
+  }
+  streamOpened(ws: ServerWebSocket<WorkerStreamSocketData>): void {
+    const stream = this.streams.get(ws.data.streamId);
+    if (!stream || stream.socket) { ws.close(4004, "stream_not_pending"); return; }
+    clearTimeout(stream.timer); stream.socket = ws;
+    if (stream.size) ws.send(JSON.stringify({ type: "resize", ...stream.size }));
+    for (const bytes of stream.queue) ws.send(bytes);
+    stream.queue = []; stream.queuedBytes = 0;
+  }
+  streamMessage(ws: ServerWebSocket<WorkerStreamSocketData>, raw: string | Buffer): void {
+    const stream = this.streams.get(ws.data.streamId);
+    if (stream?.socket !== ws) return;
+    if (typeof raw !== "string") { stream.handlers.data(raw); return; }
+    const end = ContainerStreamEnd.safeParse((() => { try { return JSON.parse(raw); } catch { return undefined; } })());
+    if (end.success) stream.endReason = end.data.reason;
+  }
+  streamClosed(ws: ServerWebSocket<WorkerStreamSocketData>): void {
+    const stream = this.streams.get(ws.data.streamId);
+    if (stream?.socket !== ws) return;
+    this.streams.delete(ws.data.streamId);
+    stream.handlers.close(stream.endReason ?? "worker_stream_closed");
+  }
+  private finishStream(streamId: string, reason: string): void {
+    const stream = this.streams.get(streamId); if (!stream) return;
+    this.streams.delete(streamId); clearTimeout(stream.timer);
+    stream.socket?.close(4000, reason);
+    stream.handlers.close(reason);
   }
   list() {
     return this.scheduler.workers.list().map(w => ({ ...w, connected: this.sockets.has(w.workerId) && w.lastSeen > Date.now() - 30000,
@@ -147,7 +312,19 @@ export class WorkerGateway {
     if (action === "revoke" && this.isLocal(id)) throw new ExecutionError(409, "local_worker_cannot_unbind");
     if (action === "drain") this.scheduler.workers.drain(id);
     else if (action === "resume") this.scheduler.workers.resume(id);
-    else { this.db.prepare("UPDATE worker_bindings SET revoked=1 WHERE worker_id=?").run(id); this.scheduler.workers.drain(id); this.sockets.get(id)?.close(4003, "revoked"); }
+    else { this.db.prepare("UPDATE worker_bindings SET revoked=1 WHERE worker_id=?").run(id); this.scheduler.workers.drain(id); this.sockets.get(id)?.close(4003, "revoked");
+      for (const [streamId, stream] of this.streams) if (stream.workerId === id) this.finishStream(streamId, "worker_revoked"); }
   }
-  close() { for (const ws of this.sockets.values()) { ws.data.channel?.close(); ws.terminate(); } this.sockets.clear(); }
+  async upgradeWorker(id: string, request: WorkerUpgradeRequest = {}): Promise<unknown> {
+    const worker = this.list().find(item => item.workerId === id);
+    if (!worker || worker.revoked) throw new ExecutionError(404, "worker_not_found");
+    if (!worker.connected) throw new ExecutionError(503, "worker_disconnected");
+    if (!worker.health?.capabilities?.includes(WORKER_UPGRADE_CAPABILITY)) {
+      throw new ExecutionError(409, "worker_upgrade_unsupported");
+    }
+    return this.scheduler.workers.client(id).call("POST", "/v1/upgrade", request, AbortSignal.timeout(15000));
+  }
+  close() {
+    for (const id of [...this.streams.keys()]) this.finishStream(id, "service_stopping");
+    for (const ws of this.sockets.values()) { ws.data.channel?.close(); ws.terminate(); } this.sockets.clear(); }
 }

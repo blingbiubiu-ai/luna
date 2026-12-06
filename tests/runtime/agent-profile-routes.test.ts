@@ -19,7 +19,7 @@ let connection: DataConnection<typeof schema>;
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "luna-agent-routes-"));
   mkdirSync(join(home, "data"), { recursive: true });
-  writeFileSync(join(home, "config.yaml"), "messaging:\n  default_channel_id: ''\n  channels: []\n");
+  writeFileSync(join(home, "config.yaml"), "{}\n");
   setLunaHome(home);
   reloadConfig();
   connection = new DataConnection(schema);
@@ -42,7 +42,7 @@ function app(authenticated = true) {
       (c as any).set("lunaAuthorizationDb", connection.db);
       (c as any).set("dashboardAuthSession", {
         authenticated: true,
-        user: { id: "admin", name: "Admin", provider: "test" },
+        account: { id: "admin", name: "Admin", provider: "test" },
       });
       (c as any).set("lunaRequestAuthKind", "dashboard-cookie");
       await next();

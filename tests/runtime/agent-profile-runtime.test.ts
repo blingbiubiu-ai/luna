@@ -25,16 +25,17 @@ function setup() {
   const home = mkdtempSync(join(tmpdir(), "luna-agent-runtime-"));
   homes.push(home);
   mkdirSync(join(home, "data"), { recursive: true });
-  writeFileSync(join(home, "config.yaml"), "messaging:\n  default_channel_id: ''\n  channels: []\n");
+  writeFileSync(join(home, "config.yaml"), "{}\n");
   setLunaHome(home);
   reloadConfig();
   const connection = new DataConnection(schema);
   const cipher = AgentSecretCipher.fromEnvironment({
     LUNA_AGENT_CONFIG_MASTER_KEY: randomBytes(32).toString("base64"),
   });
-  const profiles = new AgentProfileStore(connection.db, cipher, fixtureScope(connection.db).agentId);
+  const scope = fixtureScope(connection.db);
+  const profiles = new AgentProfileStore(connection.db, cipher, "fixture-owner");
   const active = new ActiveAgentConfigService(connection.db, cipher);
-  return { connection, profiles, active };
+  return { connection, profiles, active, agentId: scope.agentId };
 }
 
 afterEach(() => {
@@ -44,7 +45,7 @@ afterEach(() => {
 
 describe("ActiveAgentConfigService", () => {
   test("activates only a validated revision and resolves a secret-bearing snapshot", () => {
-    const { connection, profiles, active } = setup();
+    const { connection, profiles, active, agentId } = setup();
     const profile = profiles.createProfile({
       name: "Codex",
       agentType: "codex",
@@ -52,15 +53,15 @@ describe("ActiveAgentConfigService", () => {
       env: { OPENAI_BASE_URL: "https://api.example.test/v1" },
       secrets: { OPENAI_API_KEY: { set: "secret-value" } },
     });
-    expect(() => active.activate(profiles.agentId, profile.latestRevision.id, "fixture-owner"))
+    expect(() => active.activate(agentId, profile.latestRevision.id, "fixture-owner"))
       .toThrow(/validated/i);
     profiles.recordValidation(profile.latestRevision.id, {
       success: true,
       message: "connected",
     });
 
-    active.activate(profiles.agentId, profile.latestRevision.id, "fixture-owner");
-    const snapshot = active.resolveExecutionSnapshot(profiles.agentId);
+    active.activate(agentId, profile.latestRevision.id, "fixture-owner");
+    const snapshot = active.resolveExecutionSnapshot(agentId);
 
     expect(snapshot).toMatchObject({
       profileId: profile.id,
@@ -79,7 +80,7 @@ describe("ActiveAgentConfigService", () => {
   });
 
   test("activation changes only the Agent pointer", () => {
-    const { connection, profiles, active } = setup();
+    const { connection, profiles, active, agentId } = setup();
     const profile = profiles.createProfile({
       name: "Claude",
       agentType: "claude",
@@ -91,7 +92,7 @@ describe("ActiveAgentConfigService", () => {
     connection.db.insert(runnerContexts).values(fixtureRunnerContext(connection.db, contextRow(connection.db, "context-1"))).run();
     const before = connection.db.select().from(runnerContexts).get()!;
 
-    active.activate(profiles.agentId, profile.latestRevision.id, "fixture-owner");
+    active.activate(agentId, profile.latestRevision.id, "fixture-owner");
 
     expect(connection.db.select().from(runnerContexts).get()).toEqual(before);
     expect(connection.db.select().from(activeAgentConfig).all()).toHaveLength(1);
@@ -99,7 +100,7 @@ describe("ActiveAgentConfigService", () => {
   });
 
   test("resolves the active runner type without decrypting credentials", () => {
-    const { connection, profiles, active } = setup();
+    const { connection, profiles, active, agentId } = setup();
     const profile = profiles.createProfile({
       name: "Codex",
       agentType: "codex",
@@ -108,11 +109,11 @@ describe("ActiveAgentConfigService", () => {
       secrets: { OPENAI_API_KEY: { set: "secret-value" } },
     });
     profiles.recordValidation(profile.latestRevision.id, { success: true, message: "ok" });
-    active.activate(profiles.agentId, profile.latestRevision.id, "fixture-owner");
+    active.activate(agentId, profile.latestRevision.id, "fixture-owner");
 
     const withoutKey = new ActiveAgentConfigService(connection.db, undefined);
-    expect(withoutKey.resolveActiveAgentType(profiles.agentId)).toBe("codex");
-    expect(() => withoutKey.resolveExecutionSnapshot(profiles.agentId)).toThrow(/secret key is unavailable/i);
+    expect(withoutKey.resolveActiveAgentType(agentId)).toBe("codex");
+    expect(() => withoutKey.resolveExecutionSnapshot(agentId)).toThrow(/secret key is unavailable/i);
     connection.close();
   });
 });

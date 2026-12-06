@@ -21,6 +21,8 @@ export interface ReservationRecord {
   reservationId: string;
   requestHash: string;
   state: "preparing" | "ready" | "cancelling" | "cancelled" | "released";
+  /** False until the reservation is sent to an Executor; absent on older records (treated as possibly sent). */
+  executorBound?: boolean;
 }
 
 /** Durable occupancy is independent of HTTP connections and process-local locks. */
@@ -68,7 +70,7 @@ export class EnvironmentStore {
         environment = { id: key, instanceId: randomUUID(), spec: request.spec, state: "creating", containerId: null, endpoint: null, bootId: null, idleSince: null };
         this.db.prepare("INSERT INTO worker_environments VALUES (?,?)").run(key, JSON.stringify(environment));
       }
-      const reservation: ReservationRecord = { requestId: request.requestId, environmentId: key, occupant: request.occupant, reservationId: randomUUID(), requestHash: hash, state: "preparing" };
+      const reservation: ReservationRecord = { requestId: request.requestId, environmentId: key, occupant: request.occupant, reservationId: randomUUID(), requestHash: hash, state: "preparing", executorBound: false };
       this.db.prepare("INSERT INTO worker_reservations VALUES (?,?,?,?)").run(reservation.requestId, key, occupantId(request.occupant), JSON.stringify(reservation));
       return { environment, reservation };
     });
@@ -110,10 +112,20 @@ export class EnvironmentStore {
       if (!reservation) throw new ExecutionError(404, "preparation_not_found");
       if (["cancelled", "released"].includes(reservation.state)) return reservation;
       const environment = this.require(reservation.environmentId);
-      reservation.state = creationDefinitelyStopped && environment.containerId === null ? "cancelled" : "cancelling";
+      // An Executor never told about this reservation holds no state to fence, so no container is needed to cancel it.
+      reservation.state = reservation.executorBound === false || (creationDefinitelyStopped && environment.containerId === null) ? "cancelled" : "cancelling";
       this.saveReservation(reservation);
       this.updateIdle(environment);
       return reservation;
+    });
+  }
+
+  /** Persist before the Executor call: after a crash the reservation is conservatively treated as sent. */
+  markExecutorBound(requestId: string): void {
+    transaction(this.db, () => {
+      const reservation = this.reservation(requestId);
+      if (!reservation) throw new ExecutionError(404, "preparation_not_found");
+      if (reservation.executorBound !== true) { reservation.executorBound = true; this.saveReservation(reservation); }
     });
   }
 
@@ -156,6 +168,20 @@ export class EnvironmentStore {
     });
   }
 
+  /** Adopt a new snapshot or limits for the same container; only an idle environment may switch. */
+  retarget(id: string, target: EnvironmentSpec): void {
+    transaction(this.db, () => {
+      const env = this.require(id);
+      if (environmentKey(target) !== id) throw new ExecutionError(409, "environment_scope_conflict");
+      if (env.pendingSpec || ["draining", "reaping"].includes(env.state)) throw new ExecutionError(409, "environment_draining");
+      // Only a limit change waits for idle; a new snapshot is switched under running Jobs.
+      if (contentHash(env.spec.resources) !== contentHash(target.resources) && this.active(id).length) throw new ExecutionError(503, "environment_mount_pending");
+      if (env.spec.imageDigest !== target.imageDigest) throw new ExecutionError(409, "environment_replacement_required");
+      env.spec = target;
+      this.saveEnvironment(env);
+    });
+  }
+
   /** Docker absence has been verified; new admission may now create the target container. */
   finishReplacement(id: string): void {
     transaction(this.db, () => {
@@ -179,6 +205,15 @@ export class EnvironmentStore {
     this.saveEnvironment(env);
   }
 
+  /** Remove a stopped environment and its settled reservations (Shadow deletion). */
+  forget(id: string): void {
+    if (this.active(id).length) throw new ExecutionError(409, "environment_occupied");
+    transaction(this.db, () => {
+      this.db.prepare("DELETE FROM worker_reservations WHERE environment_id=?").run(id);
+      this.db.prepare("DELETE FROM worker_environments WHERE id=?").run(id);
+    });
+  }
+
   handle(requestId: string, workerId: string): EnvironmentHandle {
     const reservation = this.reservation(requestId);
     if (!reservation) throw new ExecutionError(404, "preparation_not_found");
@@ -191,13 +226,26 @@ export class EnvironmentStore {
   private updateIdle(env: EnvironmentRecord): void { if (!this.active(env.id).length) env.idleSince = Date.now(); this.saveEnvironment(env); }
 }
 
+/** Launch configuration shared by every occupant; the snapshot version is not part of it. */
 function environmentConfiguration(spec: EnvironmentSpec): unknown {
-  return {...spec,scopeKey:"shared-within-shadow"};
+  const {resourceSelection: _, ...rest} = spec;
+  return {...rest,scopeKey:"shared-within-shadow"};
 }
 
+/**
+ * Records written before the memory and persona parts left the resource
+ * snapshot still carry their two revisions. They are dropped on read so such an
+ * environment can still be listed, reaped and replaced; its old digest never
+ * matches a current selection, so it is never reused.
+ */
+function currentSpec(spec:unknown):EnvironmentSpec {
+ const selection=(spec as {resourceSelection?:Record<string,unknown>}|null)?.resourceSelection;
+ if(selection && typeof selection==="object"){delete selection.agentMemoryRevision;delete selection.shadowConfigRevision;}
+ return EnvironmentSpec.parse(spec);
+}
 function decodeEnvironment(body:string):EnvironmentRecord {
  const record=JSON.parse(body) as EnvironmentRecord;
- record.spec=EnvironmentSpec.parse(record.spec);
- if(record.pendingSpec)record.pendingSpec=EnvironmentSpec.parse(record.pendingSpec);
+ record.spec=currentSpec(record.spec);
+ if(record.pendingSpec)record.pendingSpec=currentSpec(record.pendingSpec);
  return record;
 }

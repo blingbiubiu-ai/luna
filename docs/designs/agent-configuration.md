@@ -1,18 +1,31 @@
 # Agent Configuration
 
+Codex Profiles can select a [plugin model source](model-gateway.md). The nullable
+`model_provider_json` revision field names provider, provider account, credential revision and release
+digest; it names no Worker. This source participates in execution fingerprints and is retained when a
+revision omits the field; explicit null returns to ordinary connection mode. Gateway URL/Key and plugin
+source are mutually exclusive. Plugin validation runs through the model gateway with a short-lived key
+and is checked again before activation.
+
+The Model Configuration page exposes account login and catalog management. "Add from Provider"
+uses the same Profile store/test/activation workflow, resolves the account's imported login
+reference, and automatically supplies connection settings. API URL and upstream credentials
+are not copied into the Profile form. A manual gateway option remains available for other sources.
+
 ## Responsibility Boundary
 
 Agent configuration is Dashboard-managed runtime state. `config.yaml` does not
 contain an Agent type or model. A new Luna installation starts normally. Each Agent reports `setup_required` until its owner creates, tests, and activates a Profile. Runtime status reports service/channel health without a global Agent model.
 
-The Model Configuration page lists the signed-in user's owned Agents. The link
-from My Agents selects the current Agent. Profile reads, mutations and
-connection tests include its `agentId`, and the Service checks ownership.
-Switching Agents clears the open editor and uses a separate query cache.
+Profiles form a library owned by an account: every Agent of that account can
+activate any of its revisions, and Shadows can fix one. The account-level 模型 page
+(`/account/models`, on the platform rail) shows the library and sets the active
+revision of the Agent chosen in its selector (`?agent=`).
 
 The supported Agent types are `claude` and `codex`. Their
 descriptors provide known environment fields and allowed custom prefixes. The
-Profile data model remains generic: every revision contains a model, the
+Profile data model remains generic: every revision contains a model, an
+execution driver (`stdio` default or `pty` interactive pseudo-terminal), the
 model-change resume policy, non-sensitive environment values, and write-only
 secret values.
 
@@ -35,9 +48,12 @@ may contain provider-specific behavior and require review before migration.
 
 ## Persistence And Secrets
 
-`agent_profiles` owns stable names and Agent types. Each edit creates an
-immutable `agent_profile_revisions` row. `active_agent_config` has one pointer per `agent_id` to a validated revision; activation does not rewrite runner contexts
-or scan the database.
+`agent_profiles` owns stable names and Agent types; `account_id` names the owning
+account. Each edit creates an
+immutable `agent_profile_revisions` row (including `execution_driver`, defaulting to `stdio`). `active_agent_config` has one pointer per `agent_id` to a validated revision of the Agent owner's library; activation does not rewrite runner contexts
+or scan the database. Triggers reject an active pointer or Shadow selection that
+names another account's profile, and `runner_invocation_config_scope` checks the
+same owner relation for invocation configuration.
 
 Secrets are stored separately in `agent_profile_secrets` with AES-256-GCM.
 Luna reads the 32-byte base64 master key from
@@ -51,10 +67,10 @@ to create or resolve secret-bearing revisions.
 
 ## Validation And Activation
 
-An Agent owner manages Profiles through the Agent-scoped configuration API. The existing `/settings/agents` client still needs Agent selection. A revision must pass
+An account manages its Profiles through the configuration API; status and activation name one of its Agents. A revision must pass
 the connection test before activation. The test launches a one-shot
-`luna-runner:latest` container with a 60-second timeout and runs the image's
-`job-main.js` directly with the selected Agent type, model, and revision
+`luna-runner:latest` container with a 60-second timeout and runs
+`job-main.js` (mounting the local Executor runtime bundle read-only when testing `executionDriver: "pty"`) with the selected Agent type, execution driver, model, and revision
 environment over stdin. It has no business workspace, runner session,
 or Luna Service credential mounts. Test output is bounded and configured values
 are redacted before persistence or response.
@@ -73,7 +89,25 @@ cannot be deleted until the selection is released. The Dashboard marks draft or
 failed-validation choices unavailable and shows the active model beside the
 default option.
 
-Kernel requires an explicit Agent/Shadow scope and validates active state. Main and Work resolve from the actual session; Task resolves from the actual task. Task result notifications and session triggers resolve runner type from their destination session. Cached runner identity includes Agent, revision and configuration fingerprint. There is no global current/default-Agent fallback. New executions resolve the Shadow's fixed revision, or the Agent's active revision when the Shadow inherits. Invocation registration persists `agent_config_json` containing Agent/Profile/Revision IDs, activation sequence, runner type/model and configuration fingerprints, without environment or secrets. Recovery resolves that exact revision and verifies fingerprints; missing or changed references fail closed. Main and Work restore the invocation before model selection; Task resolves its original model type before preparing its context. Transport validates the pinned type/model before preparing or submitting a Job. Database triggers reject a cross-Agent/revision reference or later replacement of the reference.
+An Agent owner can also define named Task Roles in `agent_task_roles`
+(`slug`, `name`, `description`, validated `profile_id`/`revision_id`, optional
+`prompt_instructions`, `enabled`, `sort_order`) and an optional Agent-level Task
+default model selection in `agent_task_default_models` (`mode: inherit | fixed`,
+validated `profile_id`/`revision_id`), managed via
+`/api/agents/:agentId/task-roles` (and `/api/agents/:agentId/task-roles/default-model`)
+and the standalone Task Roles Dashboard page (`/$agentId/task-roles`).
+SQLite triggers enforce that a Task Role or Task default model's profile belongs
+to the Agent's owner account, and `AgentProfileStore.deleteProfile` refuses to
+delete a profile referenced by any non-deleted Agent's Task Role or Task default
+model. When Main dispatches a Task with `role`, `tasks.task_role_id` /
+`tasks.task_role_slug` record the selection and
+`ActiveAgentConfigService.resolveTaskExecutionSnapshot` resolves the Task's
+execution snapshot in priority order: enabled Task Role revision → Agent Task
+default model (`agent_task_default_models` when `mode === "fixed"`) → Shadow
+fixed selection → Agent active revision (while active/recoverable invocations
+remain pinned to their `agent_config_json`).
+
+Kernel requires an explicit Agent/Shadow scope and validates active state. Main resolves from the actual session; Task resolves from the actual task. Task result notifications and session triggers resolve runner type from their destination session. Cached runner identity includes Agent, revision and configuration fingerprint. There is no global current/default-Agent fallback. New executions resolve the Shadow's fixed revision, or the Agent's active revision when the Shadow inherits. Invocation registration persists `agent_config_json` containing Agent/Profile/Revision IDs, activation sequence, runner type/model and configuration fingerprints, without environment or secrets. Recovery resolves that exact revision and verifies fingerprints; missing or changed references fail closed. Main restores the invocation before model selection; Task resolves its original model type before preparing its context. Transport validates the pinned type/model before preparing or submitting a Job. Database triggers reject a cross-Agent/revision reference or later replacement of the reference.
 
 An unconfigured/mock invocation can have no model reference, but Claude/Codex transport rejects it. Production service environment creation records the selected snapshot reference alongside invocation registration. A profile used by an unsettled invocation cannot be deleted even after another profile activates. Credentials are decrypted again from the pinned revision on recovery; model activation cannot swap the credentials of an existing invocation. Scope/lifecycle admission checks still run before reuse. Full end-to-end recovery with the new Worker topology and the converted real database remains pending.
 
@@ -126,15 +160,20 @@ replacements are submitted; duplicate names and blank replacement values are
 rejected. Existing plaintext values are never fetched by the dashboard.
 
 
-## Agent-owned Profile storage and management API
+## Account-owned Profile storage and management API
 
-`agent_profiles.agent_id` is mandatory and immutable. Profile names are unique within `(agent_id, agent_type, name)`. AgentProfileStore requires an explicit Agent at construction and filters list/get/revision mutation/validation/deletion by that ownership. Revisions and encrypted secrets retain their profile binding; the store cannot validate or delete another Agent's revision/profile by ID. Public Profile views include agentId and expose only configured-secret metadata.
+`agent_profiles.account_id` is mandatory and immutable. Profile names are unique within `(account_id, agent_type, name)`. AgentProfileStore is constructed for one account and filters list/get/revision mutation/validation/deletion by it. Revisions and encrypted secrets retain their profile binding, which does not include an Agent; the store cannot validate or delete another account's revision/profile by ID. Public Profile views include `accountId` and expose only configured-secret metadata. Deleting a profile is refused while any Agent points at it, any live Shadow fixes it, or an unsettled invocation uses it.
 
-The existing `/api/agent-config` routes now require an explicit `agentId` query parameter and an authenticated Dashboard user who owns that Agent. A platform administrator does not receive implicit access to other owners' configurations. Revision test/activation resolves ownership before any secret-bearing snapshot or connection executor is called. After asynchronous connection testing, ownership is checked again before recording validation. Missing scope is rejected, with no default Agent.
+`/api/agent-config` acts on the signed-in Dashboard account. Library routes (types, profiles, revisions, connection tests, deletion) need no Agent. `status` and `activate` require an `agentId` query parameter naming an Agent the account owns; an `agentId` for another owner's Agent is rejected even on library routes. A platform administrator does not receive implicit access to other accounts' configurations. Connection tests resolve the revision from the account library before any secret-bearing snapshot or connection executor is called.
 
-All configuration requests require explicit Agent scope. Runtime overview reports service health rather than a global model.
+Plugin model sources are validated against the signed-in account's gateway login; they need no Agent. Runtime overview reports service health rather than a global model.
 
-Dashboard memory pages read Agent-scoped shared memory; personality pages edit
-Shadow-scoped USER and SOUL. Saves use the revision captured when opening the
-draft. Stale writes require reloading. Scope changes reset editor state and
+Dashboard memory pages list Agent-scoped memory entries with their origin and
+revision history ([Agent memory](agent-memory.md)). A Shadow's persona is edited
+there as `persona` entries of that Shadow. Saves use the revision captured when
+opening the draft. Stale writes require reloading. Scope changes reset editor state and
 Agent-scoped knowledge directory, file, search and Git caches.
+
+Agent settings also manage an optional Git knowledge source. Source configuration
+and operation state live outside the knowledge repository; initialization and
+manual synchronization run in Service. See [Agent knowledge Git sources](agent-knowledge-sources.md).

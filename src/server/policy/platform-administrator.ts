@@ -1,16 +1,29 @@
-import {eq} from "drizzle-orm";
-import type {DrizzleDB} from "@/data";
-import {users} from "@/data/schema";
-import {resolveOperationPolicy} from "@/operations/operation-registry";
-import {AuthorizationRuleStore} from "./authorization-rule-store";
-import {evaluateOperationPolicy} from "./operation-policy";
+import { eq } from "drizzle-orm";
+import type { DrizzleDB } from "@/data";
+import { accounts } from "@/data/schema";
+import { isSuperAdminAccountId } from "@/identity/account-store";
+import { resolveOperationPolicy } from "@/operations/operation-registry";
+import { AuthorizationRuleStore } from "./authorization-rule-store";
+import { evaluateOperationPolicy } from "./operation-policy";
 
-/** Platform management requires an active human and a platform-scoped grant. */
-export function isPlatformAdministrator(db:DrizzleDB,userId:string):boolean {
- const user=db.select().from(users).where(eq(users.id,userId)).get();
- if(user?.kind!=="human" || user.status!=="active")return false;
- const operation=resolveOperationPolicy(db,"system.admin");
- return Boolean(operation && evaluateOperationPolicy({operation,
-  grants:new AuthorizationRuleStore(db,{kind:"platform"}).getEffectiveGrantsForUser(userId),
- }).decision==="allow");
+/** Built-in access-token operator account holds unrevokable super-administrator authority. */
+export function isSuperAdministrator(db: DrizzleDB, accountId: string): boolean {
+  if (!isSuperAdminAccountId(accountId)) return false;
+  const account = db.select().from(accounts).where(eq(accounts.id, accountId)).get();
+  return account === undefined || account.status === "active";
+}
+
+/** Platform management requires either the built-in super administrator or an active account with `system.admin`. */
+export function isPlatformAdministrator(db: DrizzleDB, accountId: string): boolean {
+  if (isSuperAdministrator(db, accountId)) return true;
+  const account = db.select().from(accounts).where(eq(accounts.id, accountId)).get();
+  if (account?.status !== "active") return false;
+  const operation = resolveOperationPolicy(db, "system.admin");
+  return Boolean(
+    operation &&
+      evaluateOperationPolicy({
+        operation,
+        grants: new AuthorizationRuleStore(db, { kind: "platform" }).getEffectiveGrantsForUser(accountId),
+      }).decision === "allow",
+  );
 }

@@ -1,9 +1,10 @@
 import {toolDisplay} from "@luna/runner-protocol/tool-display";
+import {summarizeCommand} from "./command-summary";
 import { and, eq } from "drizzle-orm";
 import type { DrizzleDB } from "@/data";
 import { nativeProgressDeliveries } from "@/data/schema";
 import type { NormalizedInboundMessage } from "@/channels";
-import type { OutboundChannelOperation, NativeProgressEntry } from "@/work/types";
+import type { OutboundChannelOperation, NativeProgressEntry } from "@/channels/outbound";
 
 type Operation = Omit<OutboundChannelOperation, "id" | "channelId">;
 export interface CotRequest {
@@ -16,6 +17,11 @@ export interface CotResponse {code?: number; msg?: string; data?: {cot_id?: stri
 type Request = (request: CotRequest) => Promise<CotResponse>;
 type State = typeof nativeProgressDeliveries.$inferSelect.state;
 const event = (event_type: string, content: object) => ({event_type, content: JSON.stringify(content), timestamp: Date.now()});
+const MAX_ENTRIES = 306;
+const MAX_TOOLS_PER_GROUP = 10;
+const MAX_BYTES = 256 * 1024;
+const TERMINAL_RESERVE_BYTES = 4 * 1024;
+const eventBytes = (events: ReturnType<typeof event>[]) => Buffer.byteLength(JSON.stringify(events));
 
 /** A snapshot-to-append stream adapter. Checkpoints survive adapter/service restarts.
  * The provider has no documented idempotency key for create/append: an unknown
@@ -33,7 +39,7 @@ export class NativeTaskProgress {
       : eq(nativeProgressDeliveries.id, key)).get();
     if (!row && updating) throw new Error("Native progress receipt unavailable; use status-card --resend");
     if (!row) {
-      this.db.insert(nativeProgressDeliveries).values({id:key, channelId:this.channelId, state:{sentEntries:[]}, updatedAt:Date.now()}).run();
+      this.db.insert(nativeProgressDeliveries).values({id:key, channelId:this.channelId, state:{sentEntries:[],progressBudget:{entries:0,bytes:0,exhausted:false}}, updatedAt:Date.now()}).run();
       row = this.db.select().from(nativeProgressDeliveries).where(eq(nativeProgressDeliveries.id,key)).get()!;
     }
     const id = row.id;
@@ -73,6 +79,8 @@ export class NativeTaskProgress {
     }
     if (!state.terminal) {
       const append = async (events: ReturnType<typeof event>[], next: State) => {
+        const budget = state.progressBudget ?? {entries:state.sentEntries.length,bytes:0,exhausted:false};
+        next = {...next, progressBudget:{...(next.progressBudget ?? budget),bytes:budget.bytes + eventBytes(events)}};
         save({...state,pending:"append"});
         await call({method:"PUT",url:"/open-apis/im/v1/message_cot",data:{cot_id:state.cotId,message_id:messageId,events}});
         save({...next,pending:undefined});
@@ -84,54 +92,105 @@ export class NativeTaskProgress {
           event("REASONING_START",{messageId:`reason-${messageId}`}),
         ], {...state,started:true});
         const seen = new Set(state.sentEntries);
-        const entries: NativeProgressEntry[] = [{id: "task-title", text: operation.statusCard?.title ?? "任务进度"}, ...(operation.nativeProgress ?? []),
-          ...(terminal ? [{id: "terminal-note", text: operation.content || (operation.statusCard?.status === "completed" ? "任务已完成，结果由主会话汇报。" : "本轮执行已结束。")}] : [])];
+        let draft = state;
+        let batch: ReturnType<typeof event>[] = [];
+        const flush = async () => {
+          if (!batch.length) return;
+          await append(batch,draft); batch = []; draft = state;
+        };
+        const queue = async (events: ReturnType<typeof event>[], next: State) => {
+          const requestBytes = (items: ReturnType<typeof event>[]) => Buffer.byteLength(JSON.stringify({cot_id:state.cotId,message_id:messageId,events:items}));
+          if (requestBytes(events) > 8 * 1024) throw new Error("Native progress entry exceeds request budget");
+          if (batch.length && requestBytes([...batch,...events]) > 8 * 1024) await flush();
+          batch.push(...events); draft = next;
+        };
+        const showTerminalNote = terminal && operation.statusCard?.status !== "completed";
+        const entries: NativeProgressEntry[] = [
+          ...(operation.nativeProgress ?? []),
+          ...(showTerminalNote ? [{id: "terminal-note", text: operation.content || "本轮执行已结束。"}] : []),
+        ];
         for (const entry of entries) {
           if (seen.has(entry.id)) continue;
           const nodeId = `${messageId}-${entry.id}`;
-          let next = {...state, sentEntries:[...state.sentEntries,entry.id]};
+          const budget = draft.progressBudget ?? {entries:draft.sentEntries.length,bytes:0,exhausted:false};
+          const closesTool = entry.toolPhase === "result" && !!draft.openTools?.[entry.toolCallId ?? entry.id];
+          const addedNodes = entry.id === "terminal-note" || closesTool ? 0 : 1;
+          if (entry.id !== "terminal-note" && budget.exhausted && !closesTool) continue;
+          let next = {...draft, sentEntries:[...draft.sentEntries,entry.id]};
           const events: ReturnType<typeof event>[] = [];
           if (entry.toolName || entry.toolPhase === "result") {
             const callId = entry.toolCallId ?? entry.id;
             const toolNodeId = `${messageId}-tool-${callId}`;
-            const tools = {...state.openTools};
-            const parent = state.lastReasoningId ?? `reason-${messageId}`;
-            if (entry.toolPhase !== "result" || !tools[callId]) {
-              events.push(event("TOOL_CALL_START", {toolCallId:toolNodeId, toolCallName:entry.toolName ?? "tool",
-                title:entry.toolTitle ?? toolLabel(entry.toolName ?? "tool"), icon:toolIcon(entry.toolName ?? "tool"), parentMessageId:parent}),
-                event("TOOL_CALL_END", {toolCallId:toolNodeId}));
-              tools[callId] = toolNodeId;
+            const tools = {...draft.openTools};
+            const parent = draft.lastReasoningId ?? `reason-${messageId}`;
+            const groupCount = draft.toolGroupCount ?? 0;
+            if (!closesTool && groupCount >= MAX_TOOLS_PER_GROUP) {
+              if (draft.toolGroupEllipsisSent) {
+                seen.add(entry.id);
+                continue;
+              }
+              const ellipsisId = `${parent}-tool-ellipsis`;
+              events.push(
+                event("TOOL_CALL_START", {toolCallId: ellipsisId, toolCallName: "more", title: "任务处理中", icon: "default", parentMessageId: parent}),
+                event("TOOL_CALL_END", {toolCallId: ellipsisId}),
+                toolResult(ellipsisId, "任务处理中"),
+              );
+              next = {...next, toolGroupEllipsisSent: true};
+            } else {
+              if (entry.toolPhase !== "result" || !tools[callId]) {
+                const name = entry.toolName ?? "tool";
+                events.push(event("TOOL_CALL_START", {toolCallId:toolNodeId, toolCallName:name,
+                  title:nativeToolTitle(name, entry.toolTitle), icon:toolIcon(name), parentMessageId:parent}),
+                  event("TOOL_CALL_END", {toolCallId:toolNodeId}));
+                tools[callId] = toolNodeId;
+                next = {...next, toolGroupCount: groupCount + 1};
+              }
+              if (entry.toolPhase === "result") {
+                events.push(toolResult(toolNodeId, entry.toolOutcome === "interrupted" ? "本轮已结束，未确认工具结果" : entry.text === "工具执行失败" ? "工具执行失败" : "工具调用已结束"));
+                delete tools[callId];
+              }
+              next = {...next, openTools:tools};
             }
-            if (entry.toolPhase === "result") {
-              events.push(toolResult(toolNodeId, entry.text === "工具执行失败" ? "工具执行失败" : "工具调用已结束"));
-              delete tools[callId];
-            }
-            next = {...next, openTools:tools};
           } else {
             events.push(event("REASONING_MESSAGE_START",{messageId:nodeId,role:"reasoning"}),
               event("REASONING_MESSAGE_CONTENT",{messageId:nodeId,delta:entry.text.slice(0,800)}),
               event("REASONING_MESSAGE_END",{messageId:nodeId}));
-            next = {...next, lastReasoningId:nodeId};
+            next = {...next, lastReasoningId:nodeId, toolGroupCount: 0, toolGroupEllipsisSent: false};
           }
-          await append(events,next);
+          if (entry.id !== "terminal-note" && ((addedNodes > 0 && budget.entries >= MAX_ENTRIES - 6) || budget.bytes + eventBytes(events) > MAX_BYTES - TERMINAL_RESERVE_BYTES)) {
+            if (budget.exhausted) continue;
+            const noticeId = `${messageId}-progress-limit`;
+            const notice = [event("REASONING_MESSAGE_START",{messageId:noticeId,role:"reasoning"}),
+              event("REASONING_MESSAGE_CONTENT",{messageId:noticeId,delta:"进度已达到展示上限，后续仅汇报最终状态。可在 Dashboard 查看完整工具进度和结果。"}),
+              event("REASONING_MESSAGE_END",{messageId:noticeId})];
+            await queue(notice,{...draft,lastReasoningId:noticeId,sentEntries:[...draft.sentEntries,"progress-limit"],
+              progressBudget:{...budget,bytes:budget.bytes+eventBytes(notice),exhausted:true}});
+            seen.add("progress-limit");
+            continue;
+          }
+          next = {...next,progressBudget:{...budget,entries:budget.entries+addedNodes,bytes:budget.bytes+eventBytes(events)}};
+          await queue(events,next);
           seen.add(entry.id);
         }
+        await flush();
       }
       if (terminal) {
+        const done = operation.statusCard?.status === "completed" || operation.statusCard?.status === "waiting" || operation.statusCard?.status === "cancelled";
         if (!state.pending && !state.ended) {
           // Close unfinished nodes honestly; a missing result does not imply success.
           for (const [callId, toolNodeId] of Object.entries(state.openTools ?? {})) {
             const remaining = {...state.openTools}; delete remaining[callId];
-            await append([toolResult(toolNodeId, "本轮已结束，未收到工具结果")], {...state, openTools:remaining});
+            const events = [toolResult(toolNodeId, "本轮已结束，未收到工具结果")];
+            if ((state.progressBudget?.bytes ?? 0) + eventBytes(events) > MAX_BYTES - 512) break;
+            await append(events, {...state, openTools:remaining});
           }
-          const successful = operation.statusCard?.status === "completed";
           await append([
             event("REASONING_END", {messageId:state.lastReasoningId ?? `reason-${messageId}`}),
-            ...(successful ? [event("RUN_FINISHED", {threadId:operation.sessionId ?? inbound.surface.externalId,runId:id,status:"done"})] : []),
-          ], {...state, openTools:{}, ended:true, ...(successful ? {terminal:true} : {})});
+            ...(done ? [event("RUN_FINISHED", {threadId:operation.sessionId ?? inbound.surface.externalId,runId:id,status:"done"})] : []),
+          ], {...state, openTools:{}, ended:true, ...(done ? {terminal:true} : {})});
         }
         if (!state.terminal) await call({method:"POST",url:`/open-apis/im/v1/message_cot/complete/${encodeURIComponent(state.cotId!)}`,
-          params:{message_id:messageId,reason:operation.statusCard?.status === "completed" ? "done" : "error"}},true);
+          params:{message_id:messageId,reason:done ? "done" : "error"}},true);
         save({...state,terminal:true,pending:undefined});
       }
     }
@@ -141,6 +200,13 @@ export class NativeTaskProgress {
   }
 }
 
+function nativeToolTitle(name: string, rawTitle?: string): string {
+  const title = rawTitle ?? toolLabel(name);
+  if (toolIcon(name) === "bash" && title.startsWith("执行 ") && title !== "执行命令") {
+    return summarizeCommand(title.slice(3));
+  }
+  return title;
+}
 function toolIcon(name: string): string { return toolDisplay(name).icon; }
 function toolLabel(name: string): string { return toolDisplay(name).label; }
 function toolResult(id: string, text: string) {

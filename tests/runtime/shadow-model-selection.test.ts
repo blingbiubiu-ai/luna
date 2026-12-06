@@ -21,7 +21,7 @@ beforeEach(()=>{
   previousHome=config.paths.home;home=mkdtempSync(join(tmpdir(),"luna-shadow-model-"));setLunaHome(home);
   db=new DataConnection(schema);alice=fixtureScope(db.db,"alice");bob=fixtureScope(db.db,"bob");
   const cipher=AgentSecretCipher.fromEnvironment({LUNA_AGENT_CONFIG_MASTER_KEY:randomBytes(32).toString("base64")});
-  profiles=new AgentProfileStore(db.db,cipher,alice.agentId);active=new ActiveAgentConfigService(db.db,cipher);
+  profiles=new AgentProfileStore(db.db,cipher,"alice");active=new ActiveAgentConfigService(db.db,cipher);
   first=profiles.createProfile({name:"First",agentType:"codex",model:"model-first",env:{},secrets:{OPENAI_API_KEY:{set:"first-secret"}}});
   second=profiles.createProfile({name:"Second",agentType:"codex",model:"model-second",env:{},secrets:{OPENAI_API_KEY:{set:"second-secret"}}});
   for(const profile of [first,second])profiles.recordValidation(profile.latestRevision.id,{success:true,message:"ok"});
@@ -30,7 +30,7 @@ beforeEach(()=>{
 afterEach(()=>{db.close();setLunaHome(previousHome);rmSync(home,{recursive:true,force:true});});
 function app(actor="alice") {
   return new Hono().use("*",async(c,next)=>{
-    (c as any).set("dashboardAuthSession",{authenticated:true,user:{id:actor,name:actor,provider:"test"}});
+    (c as any).set("dashboardAuthSession",{authenticated: true, account: {id:actor,name:actor,provider:"test"}});
     (c as any).set("lunaRequestAuthKind","dashboard-cookie");await next();
   }).route("/agents",createPlatformAgentRoutes(db.db));
 }
@@ -61,7 +61,7 @@ test("fixed selection stays on its selected revision and does not require a glob
 });
 
 test("model selection rejects foreign revisions, unvalidated drafts and non-owner updates",async()=>{
-  const foreign=new AgentProfileStore(db.db,undefined,bob.agentId).createProfile({name:"Foreign",agentType:"codex",model:"foreign",env:{},secrets:{}});
+  const foreign=new AgentProfileStore(db.db,undefined,"bob").createProfile({name:"Foreign",agentType:"codex",model:"foreign",env:{},secrets:{}});
   expect((await save({mode:"fixed",revisionId:foreign.latestRevision.id})).status).toBe(409);
   const draft=profiles.createRevision(second.id,{model:"draft-model",env:{},secrets:{}});
   expect((await save({mode:"fixed",revisionId:draft.id})).status).toBe(409);

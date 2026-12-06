@@ -1,5 +1,8 @@
 import {fixtureTaskOwnership} from "../helpers/platform-fixtures";
-import {fixtureNamedSession, fixtureScope, fixtureSessionOwnership} from "../helpers/platform-fixtures";
+import {fixtureNamedSession, fixtureOwnerUserId, fixtureScope, fixtureSessionOwnership} from "../helpers/platform-fixtures";
+
+/** The fixture Agent belongs to account "user-1"; runtime actors are its owner user. */
+const OWNER_USER = fixtureOwnerUserId("user-1");
 import {
   existsSync,
   mkdirSync,
@@ -500,9 +503,9 @@ describe("TaskRunSupervisor", () => {
     const taskId = _createTask("task-invalid-restart-source");
     const {agentId} = fixtureScope(database.db, "user-1");
     const shadow = new AgentStore(database.db).createShadow("user-1", agentId, {name: "Other Shadow"}, "foreign-source");
-    const session = new SessionStore(database.db).createLocalSession("user-1", {agentId, shadowId: shadow.id});
+    const session = new SessionStore(database.db).createLocalSession(OWNER_USER, {agentId, shadowId: shadow.id});
     const source = new MessageStore(database.db).append({
-      sessionId: session.id, senderUserId: "user-1", role: "user",
+      sessionId: session.id, senderUserId: OWNER_USER, role: "user",
       content: [{type: "text", text: "Foreign input"}],
     });
     const supervisor = new TaskRunSupervisor({db: database.db, runnerType: "mock"});
@@ -725,16 +728,16 @@ describe("TaskRunSupervisor", () => {
       prompt: "Investigate playback failures.",
     });
     expect(run?.materializedPrompt).toContain(
-      `Title: Task ${taskId}`,
+      `"title":"Task ${taskId}"`,
     );
     expect(run?.materializedPrompt).toContain(
-      "New user input:\nInvestigate playback failures.",
+      "<user_input>\nInvestigate playback failures.\n</user_input>",
     );
     expect(run?.materializedPrompt).toContain(
-      "Confirmed facts:\n- EU users see 502 during playback.",
+      '"facts":["EU users see 502 during playback."]',
     );
     expect(run?.materializedPrompt).toContain(
-      "Launch assumptions:\n- Start with CDN and origin timeout evidence.",
+      '"assumptions":["Start with CDN and origin timeout evidence."]',
     );
   });
 
@@ -751,14 +754,14 @@ describe("TaskRunSupervisor", () => {
         root_message_key: null,
         title: "task launch context",
         created_at: 1000,
-        updated_at: 1000, ...fixtureSessionOwnership(database.db,"feishu","task-launch-context")})
+        updated_at: 1000, ...fixtureSessionOwnership(database.db,"feishu","task-launch-context","user-1")})
       .run();
     const taskId = _createTask("task-supervisor-launch-context", "session-task-launch-context");
     const messageStore = new MessageStore(database.db);
     const sourceMessage = messageStore.append({
       sessionId: "session-task-launch-context",
       channelMessageKey: "message-source-context",
-      senderUserId: "user-1",
+      senderUserId: OWNER_USER,
       role: "user",
       content: [{ type: "text", text: "source message: 用户反馈播放失败 did=123" }],
       channel: { type: "feishu", id: "task-launch-context" },
@@ -872,13 +875,13 @@ describe("TaskRunSupervisor", () => {
         contextPackIds: [launchPack.id],
       },
     });
-    expect(runs[0]?.materializedPrompt).toContain("Launch context:");
-    expect(runs[0]?.materializedPrompt).toContain("role=source");
+    expect(runs[0]?.materializedPrompt).toContain("<launch_context>");
+    expect(runs[0]?.materializedPrompt).toContain('"role":"source"');
     expect(runs[0]?.materializedPrompt).toContain("source message: 用户反馈播放失败 did=123");
-    expect(runs[0]?.materializedPrompt).toContain("role=launch_context");
+    expect(runs[0]?.materializedPrompt).toContain('"role":"launch_context"');
     expect(runs[0]?.materializedPrompt).toContain("source turn context: 只影响 Android 端");
     expect(runs[0]?.materializedPrompt).toContain(
-      "New user input:\nInvestigate current playback failure.",
+      "<user_input>\nInvestigate current playback failure.\n</user_input>",
     );
     expect(runs[1]).toMatchObject({
       inputSnapshot: {
@@ -886,9 +889,9 @@ describe("TaskRunSupervisor", () => {
         contextPackIds: [launchPack.id, updatePack!.id],
       },
     });
-    expect(runs[1]?.materializedPrompt).toContain("Update context:");
+    expect(runs[1]?.materializedPrompt).toContain("<update_context>");
     expect(runs[1]?.materializedPrompt).toContain("latest restart context");
-    expect(runs[1]?.materializedPrompt).not.toContain("Launch context:");
+    expect(runs[1]?.materializedPrompt).not.toContain("<launch_context>");
     expect(runs[1]?.materializedPrompt).toContain("source turn context: 只影响 Android 端");
     expect(seedRecords).toHaveLength(1);
     expect(seedRecords[0]).toMatchObject({
@@ -975,7 +978,7 @@ describe("TaskRunSupervisor", () => {
       contextPackIds: [emptyPack.id],
     });
     expect(store.listRunsForTask(taskId)[0]?.materializedPrompt).toContain(
-      "Update context:",
+      "<update_context>",
     );
   });
 
@@ -987,7 +990,7 @@ describe("TaskRunSupervisor", () => {
     const sourceMessage = messageStore.append({
       sessionId: "session-launch-excludes-output",
       channelMessageKey: "message-launch-source",
-      senderUserId: "user-1",
+      senderUserId: OWNER_USER,
       role: "user",
       content: [{ type: "text", text: "source message: 建个任务" }],
       channel: { type: "feishu", id: "launch-excludes-output" },
@@ -997,7 +1000,7 @@ describe("TaskRunSupervisor", () => {
     const coalescedMessage = messageStore.append({
       sessionId: "session-launch-excludes-output",
       channelMessageKey: "message-launch-context",
-      senderUserId: "user-1",
+      senderUserId: OWNER_USER,
       role: "user",
       content: [{ type: "text", text: "input context: 带上这条补充" }],
       channel: { type: "feishu", id: "launch-excludes-output" },
@@ -1032,7 +1035,7 @@ describe("TaskRunSupervisor", () => {
       taskId,
       sessionId: "session-launch-excludes-output",
       messageId: sourceMessage.id,
-      userId: "user-1",
+      userId: OWNER_USER,
     });
 
     const launchPack = contextPackStore
@@ -2223,7 +2226,7 @@ describe("executeTaskRun", () => {
     expect(existsSync(claudeMdPath)).toBe(true);
     expect(existsSync(agentsMdPath)).toBe(true);
     expect(readFileSync(claudeMdPath, "utf-8")).toContain(
-      "# Task Runner Runtime Prompt",
+      "<role>\nYou are the execution agent for one durable Luna Task.",
     );
     expect(readFileSync(claudeMdPath, "utf-8")).not.toContain(
       "@.luna-prompts/task-runner/instructions.md",
@@ -2235,14 +2238,12 @@ describe("executeTaskRun", () => {
       "luna artifacts materialize artifact:<id> --json",
     );
     expect(readFileSync(agentsMdPath, "utf-8")).toContain(
-      "reference the file only through that ref",
+      "Reference the file only through that ref",
     );
     const agentsMd = readFileSync(agentsMdPath, "utf-8");
-    expect(agentsMd).toContain("$HOME/.luna-resources/config/USER.md");
-    expect(agentsMd).toContain("$HOME/.luna-resources/config/SOUL.md");
-    expect(agentsMd).toContain("$HOME/.luna-resources/memory/");
-    expect(agentsMd).toContain("read-only snapshots");
-    expect(agentsMd).toContain("Stable Runner Context");
+    expect(agentsMd).toContain("Read the `luna-memory` skill before writing");
+    expect(agentsMd).toContain("luna memory get <id>");
+    expect(agentsMd).toContain("Stable runner context is available");
     expect(agentsMd).toContain(".luna/runner-context.json");
     expect(agentsMd).toContain("Per-turn or per-run user input");
     const contextFile = JSON.parse(
@@ -2256,7 +2257,7 @@ describe("executeTaskRun", () => {
         task: {
           id: taskId,
           type: "task",
-          createdByUserId: "user-1",
+          createdByUserId: OWNER_USER,
         },
         deliverySubscriptions: [
           {
@@ -2368,7 +2369,7 @@ function _createTask(taskId: string, sourceSessionId?: string): string {
       severity: null,
       title: `Task ${taskId}`,
       summary: "Initial task summary",
-      creator_user_id: "user-1",
+      creator_user_id: OWNER_USER,
       context_json: null,
       created_at: now,
       updated_at: now,
@@ -2383,7 +2384,7 @@ function _taskMessage(key: string): string {
   const sessionId = "session-" + key;
   fixtureNamedSession(database.db, sessionId, "user-1");
   return new MessageStore(database.db).append({
-    sessionId, channelMessageKey: key, senderUserId: "user-1", role: "user",
+    sessionId, channelMessageKey: key, senderUserId: OWNER_USER, role: "user",
     content: [{type: "text", text: key}],
   }).id;
 }
@@ -2429,7 +2430,7 @@ test("Runtime recovery attaches the original Task Run without applying legacy in
     const taskId = _createTask("runtime-recover-task");
     const runnerContext = new RunnerContextStore(database.db).resolveForTask(taskId, "mock");
     const run = store.createRun({ taskId, reason: "initial", runnerType: "mock", runnerContextId: runnerContext.id, inputSnapshot: { prompt: "original" } });
-    new InvocationStore(database.db).register({ id: "inv_task_resume", runnerKind: "task", actorUserId: "user-1", runnerContextId: runnerContext.id, sessionId: null, taskId, taskRunId: run.id, originId: run.id,
+    new InvocationStore(database.db).register({ id: "inv_task_resume", runnerKind: "task", actorUserId: OWNER_USER, runnerContextId: runnerContext.id, sessionId: null, taskId, taskRunId: run.id, originId: run.id,
       inputSnapshot: { version: 1, kind: "task", input: { taskId, taskRunId: run.id, runnerContextId: runnerContext.id } } as never, contextPackIds: [] });
     const calls: string[] = [];
     const supervisor = new TaskRunSupervisor({ db: database.db, runnerType: "mock", executeRun: async input => {
@@ -2460,11 +2461,11 @@ test("explicit cancellation aborts the existing process and revokes its authorit
   });
   const run = supervisor.startInitialRun({taskId, inputSnapshot: {}});
   const ledger = new InvocationStore(database.db);
-  ledger.register({id: "cancel-invocation", runnerKind: "task", actorUserId: "user-1", runnerContextId: run.runnerContextId!, sessionId: null,
+  ledger.register({id: "cancel-invocation", runnerKind: "task", actorUserId: OWNER_USER, runnerContextId: run.runnerContextId!, sessionId: null,
     taskId, taskRunId: run.id, originId: run.id,
     inputSnapshot: decodeInvocation({version: 1, kind: "task", input: {taskId, taskRunId: run.id, runnerContextId: run.runnerContextId!}}), contextPackIds: []});
   const token = new AccessTokenService({db: database.db, signingSecret: "task-cancel-fixture"}).issueToken({
-    userId: "user-1", source: "runner", role: "runner", name: "Task", runnerKind: "task",
+    userId: OWNER_USER, source: "runner", role: "runner", name: "Task", runnerKind: "task",
     sourceRunnerJobId: run.runnerContextId!, sourceTaskId: taskId, sourceTaskRunId: run.id, now: Date.now(),
     ttlMs: 60_000, metadata: {invocationId: "cancel-invocation"},
   });
@@ -2481,4 +2482,98 @@ test("explicit cancellation aborts the existing process and revokes its authorit
     expect(store.listRunsForTask(taskId)).toMatchObject([{status: "cancelled", finalReportArtifactId: null}]);
     expect(database.db.select().from(lunaSchema.tasks).where(eq(lunaSchema.tasks.id, taskId)).get()?.status).toBe("cancelled");
   } finally {release(); await supervisor.waitForIdle();}
+});
+
+function _registerTaskInvocation(id: string, taskId: string, run: {id: string; runnerContextId: string | null}) {
+  return import("../../src/runners/invocation-store").then(({InvocationStore}) => {
+    const ledger = new InvocationStore(database.db);
+    ledger.register({id, runnerKind: "task", actorUserId: OWNER_USER, runnerContextId: run.runnerContextId!, sessionId: null,
+      taskId, taskRunId: run.id, originId: run.id,
+      inputSnapshot: decodeInvocation({version: 1, kind: "task", input: {taskId, taskRunId: run.id, runnerContextId: run.runnerContextId!}}), contextPackIds: []});
+    const token = new AccessTokenService({db: database.db, signingSecret: "task-supervisor-fixture"}).issueToken({
+      userId: OWNER_USER, source: "runner", role: "runner", name: "Task", runnerKind: "task",
+      sourceRunnerJobId: run.runnerContextId!, sourceTaskId: taskId, sourceTaskRunId: run.id, now: Date.now(),
+      ttlMs: 60_000, metadata: {invocationId: id},
+    });
+    ledger.bindToken(id, token.record.id);
+    return {ledger, tokenId: token.record.id};
+  });
+}
+
+test("restart revokes the superseded run's authority even before its transport attached an abort listener", async () => {
+  const taskId = _createTask("task-restart-revokes");
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {release = resolve;});
+  // The fake executor never reaches the runtime transport, like a run aborted
+  // while still preparing runner files.
+  const supervisor = new TaskRunSupervisor({db: database.db, runnerType: "mock",
+    executeRun: async input => {
+      if (input.runIndex === 1) { await gate; throw new Error("aborted during preparation"); }
+      return await new Promise<ExecuteTaskRunResult>(() => {});
+    }});
+  const first = supervisor.startInitialRun({taskId, inputSnapshot: {}});
+  const {ledger, tokenId} = await _registerTaskInvocation("restart-old-invocation", taskId, first);
+  try {
+    supervisor.restartTaskRun({taskId, inputSnapshot: {}, updatedTaskSummary: "s", updateSummary: "new facts"});
+    expect(ledger.require("restart-old-invocation").state).toBe("revoked");
+    expect(database.db.select().from(lunaSchema.accessTokens).where(eq(lunaSchema.accessTokens.id, tokenId)).get()?.revokedAt).not.toBeNull();
+    release();
+    // The superseded run's settled cleanup can now finish its revoked invocation.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(ledger.require("restart-old-invocation").settledAt).not.toBeNull();
+    expect(store.listRunsForTask(taskId).map(run => run.status)).toEqual(["cancelled", "running"]);
+  } finally {
+    release();
+    supervisor.cancelTaskRun({taskId, runId: store.getActiveRunForTask(taskId)!.id, reason: "test cleanup"});
+  }
+});
+
+test("a run cancelled by another authority without aborting the process closes its status card", async () => {
+  const taskId = _createTask("task-external-cancel");
+  const cancelled: unknown[] = [];
+  const results: unknown[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {release = resolve;});
+  const supervisor = new TaskRunSupervisor({db: database.db, runnerType: "mock",
+    executeRun: async () => { await gate; throw new Error("Invocation is no longer active"); },
+    onTaskResult: result => {results.push(result);},
+    runNotifications: {onRunCancelled: event => {cancelled.push(event);}},
+  });
+  const run = supervisor.startInitialRun({taskId, inputSnapshot: {}});
+  // Same writes as JobReconciler.completeCancelledBusiness for a revoked Task invocation.
+  database.db.update(lunaSchema.taskRuns).set({status: "cancelled", cancel_reason: "actor_inactive", finished_at: Date.now()})
+    .where(eq(lunaSchema.taskRuns.id, run.id)).run();
+  release();
+  await supervisor.waitForIdle();
+  expect(cancelled).toEqual([{taskRunId: run.id, reason: "actor_inactive"}]);
+  expect(results).toHaveLength(0);
+});
+
+test("restartTaskRun without sourceMessageId materializes fact update_context without Date RangeError", async () => {
+  fixtureNamedSession(database.db, "session-trigger-task-update", "user-1");
+  const taskId = _createTask("task-trigger-update-no-source-message", "session-trigger-task-update");
+  const supervisor = new TaskRunSupervisor({
+    db: database.db,
+    runnerType: "mock",
+  });
+
+  const restarted = supervisor.restartTaskRun({
+    taskId,
+    operationId: "op-trigger-update-1",
+    updatedTaskSummary: "核实 2 个 iOS P2 缺陷归属",
+    updateSummary: "Pipeline 104234775 已结束，请核实 2 个 iOS P2 缺陷是否与本 MR 相关。",
+    inputSnapshot: {
+      operation: "task.update",
+      operationId: "op-trigger-update-1",
+      sessionId: "session-trigger-task-update",
+      messageRowIds: [],
+    },
+  });
+  await supervisor.waitForIdle();
+
+  const persisted = store.listRunsForTask(taskId).find((run) => run.id === restarted.id);
+  expect(persisted?.status).toBe("completed");
+  expect(persisted?.error).toBeNull();
+  expect(persisted?.materializedPrompt).toContain("<update_context>");
+  expect(persisted?.materializedPrompt).toContain("Pipeline 104234775 已结束，请核实 2 个 iOS P2 缺陷是否与本 MR 相关。");
 });

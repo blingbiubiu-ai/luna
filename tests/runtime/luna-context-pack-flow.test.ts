@@ -1,4 +1,4 @@
-import { fixtureSessionOwnership } from "../helpers/platform-fixtures";
+import { fixtureOwnerUserId, fixtureSessionOwnership } from "../helpers/platform-fixtures";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +20,6 @@ import {
   taskRuns,
   tasks,
 } from "../../src/data/schema";
-import { IdentityDirectory } from "../../src/identity/identity-directory";
 import type { MainRunnerRunInput } from "../../src/main-runner/main-runner";
 import { MainRunner } from "../../src/main-runner/main-runner";
 import type { TestMainPlan } from "./support/main-command-plan";
@@ -34,7 +33,7 @@ import type {
   InboundChannelMessage,
   MessageContentBlock,
 } from "../../src/sessions/types";
-import { normalizedInboundFromDirectCallForTest } from "../../src/work/direct-call-inbound-adapter";
+import { normalizedInboundFromDirectCallForTest } from "./support/direct-call-inbound-adapter";
 
 const TEST_ACCESS_TOKEN_SECRET = "luna-context-pack-flow-secret";
 
@@ -51,16 +50,11 @@ const fastSessionConfig = {
   coalesce_idle_ms: 1,
   coalesce_max_wait_ms: 25,
   max_batch_size: 8,
-  max_task_actions_per_batch: 3,
-  processing_notice_after_ms: 1500,
   stale_claim_ms: 120000,
-  turn_warn_after_ms: 120000,
-  max_queue_depth: 50,
   activation_context_window_ms: 300000,
   activation_context_max_messages: 12,
   activation_context_max_chars: 6000,
   activation_context_recent_unprocessed_messages: 10,
-  activation_context_max_cc_reporters: 1,
   group_bot_aliases: [],
   group_activation_followup_window_ms: 300000,
   group_activation_followup_senders: "requester_and_reporters",
@@ -158,8 +152,7 @@ describe("Luna context pack FakeFeishu flow", () => {
       }),
     ]);
 
-    const sessionsResponse = await getJson<DashboardSession[]>("/api/sessions");
-    const session = sessionsResponse.find((row) => row.id === pack.ownerId);
+    const session = await getJson<DashboardSession>(`/api/sessions/${pack.ownerId}`);
     expect(session?.launchContextPacks.map((item) => item.id)).not.toContain(
       pack.id,
     );
@@ -190,7 +183,7 @@ describe("Luna context pack FakeFeishu flow", () => {
     expect(turnItem.messages).toHaveLength(1);
     expect(kernel.database.db.select().from(sessionCommands).all()).toMatchObject([{kind: "message.send", payload: {content: "收到，我会结合群聊上下文处理。"}}]);
     expect(turnItem.turn.materializedPrompt).toContain(
-      "# Luna Main Runner Turn Input",
+      "<events>\n",
     );
     expect(turnItem.turn.materializedPrompt).toContain("@Luna 帮忙处理一下");
   });
@@ -266,8 +259,7 @@ describe("Luna context pack FakeFeishu flow", () => {
       ]),
     );
 
-    const sessionsResponse = await getJson<DashboardSession[]>("/api/sessions");
-    const apiThread = sessionsResponse.find((row) => row.id === pack.ownerId);
+    const apiThread = await getJson<DashboardSession>(`/api/sessions/${pack.ownerId}`);
     expect(apiThread?.launchContextPacks).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -409,13 +401,12 @@ describe("Luna context pack FakeFeishu flow", () => {
     );
     const [run] = kernel.database.db.select().from(taskRuns).all();
     const materializedPrompt = run?.materialized_prompt ?? "";
-    expect(materializedPrompt).toContain("Launch context:");
-    expect(materializedPrompt).toContain("role=source");
+    expect(materializedPrompt).toContain("<launch_context>");
+    expect(materializedPrompt).toContain('"role":"source"');
     expect(materializedPrompt).toContain("播放失败 did=4453477614363128");
     expect(materializedPrompt).toContain("只影响 Android 端");
-    expect(
-      materializedPrompt.indexOf("只影响 Android 端"),
-    ).toBeLessThan(materializedPrompt.indexOf("播放失败 did=4453477614363128"));
+    const launchContext = materializedPrompt.slice(materializedPrompt.indexOf("<launch_context>"));
+    expect(launchContext.indexOf("只影响 Android 端")).toBeLessThan(launchContext.indexOf("播放失败 did=4453477614363128"));
     expect(materializedPrompt).toContain(
       "![image](workspace/uploads/images/android-playback.png)",
     );
@@ -434,7 +425,7 @@ describe("Luna context pack FakeFeishu flow", () => {
 
     const taskDetail = await getJson<DashboardTask>(`/api/tasks/${task!.id}`);
     expect(taskDetail.contextPacks.map((item) => item.id)).toContain(pack.id);
-    expect(taskDetail.runs[0]?.materializedPrompt).toContain("Launch context:");
+    expect(taskDetail.runs[0]?.materializedPrompt).toContain("<launch_context>");
     expect(taskDetail.runs[0]?.contextPacks.map((item) => item.id)).toContain(
       pack.id,
     );
@@ -443,7 +434,7 @@ describe("Luna context pack FakeFeishu flow", () => {
     );
 
     const taskList = await getJson<DashboardTask[]>("/api/tasks");
-    expect(taskList[0]?.contextPacks.map((item) => item.id)).toContain(pack.id);
+    expect(taskList[0]).toMatchObject({ id: taskDetail.id, contextPacks: [], timeline: [] });
   });
 });
 
@@ -625,7 +616,7 @@ function contextSessionRow(input: {
     parent_session_id: input.parentSessionId ?? null,
     title: input.title,
     status: "active",
-    created_by_user_id: "user-1",
+    created_by_user_id: fixtureOwnerUserId(ownerId),
     created_at: input.now,
     updated_at: input.now,
     last_activity_at: input.now,
@@ -643,26 +634,14 @@ async function getJson<T>(path: string): Promise<T> {
 }
 
 function issueDashboardApiToken(db: DrizzleDB): string {
-  const user = new IdentityDirectory(db).materializeIdentityClaims({
-    kind: "human",
-    displayName: "Dashboard API Test User",
-    claims: [
-      {
-        namespace: "local",
-        kind: "local_id",
-        value: "dashboard-api-test-user",
-        scope: "",
-        confidence: "manual",
-      },
-    ],
-  });
-  ownerId = user.id;
+  // The Dashboard API is called with the owner account's personal token.
+  ownerId = "dashboard-api-test-user";
   ({agent_id: agentId} = fixtureSessionOwnership(db, "feishu", "feishu-main", ownerId));
   return new AccessTokenService({
     db,
     signingSecret: TEST_ACCESS_TOKEN_SECRET,
   }).issueToken({
-    userId: user.id,
+    accountId: ownerId,
     name: "Context pack dashboard API test token",
     source: "cli",
     role: "user",
@@ -678,35 +657,7 @@ async function freshKernel(): Promise<RuntimeKernel> {
 }
 
 function writeRuntimeConfig(home: string): void {
-  writeFileSync(
-    join(home, "config.yaml"),
-    [
-      "messaging:",
-      "  default_channel_id: fake",
-      "  channels: []",
-      "session:",
-      "  coalesce_idle_ms: 1",
-      "  coalesce_max_wait_ms: 25",
-      "  max_batch_size: 8",
-      "  max_task_actions_per_batch: 3",
-      "  processing_notice_after_ms: 1500",
-      "  stale_claim_ms: 120000",
-      "  turn_warn_after_ms: 120000",
-      "  max_queue_depth: 50",
-      "  activation_context_window_ms: 300000",
-      "  activation_context_max_messages: 12",
-      "  activation_context_max_chars: 6000",
-      "  activation_context_recent_unprocessed_messages: 10",
-      "  activation_context_max_cc_reporters: 1",
-      "  group_bot_aliases: []",
-      "  group_activation_followup_window_ms: 300000",
-      "  group_activation_followup_senders: requester_and_reporters",
-      "  group_activation_followup_max_messages: 8",
-      "  group_activation_followup_recent_messages: 3",
-      "  group_activation_followup_interrupt_on_other_user: true",
-      "",
-    ].join("\n"),
-  );
+  writeFileSync(join(home, "config.yaml"), "{}\n");
 }
 
 function restoreEnv(name: string, value: string | undefined): void {

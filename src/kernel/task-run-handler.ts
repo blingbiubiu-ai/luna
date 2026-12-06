@@ -1,12 +1,25 @@
+import { memoryInjection } from "@/agents/agent-memory-injection";
+import { buildTaskCapabilities, compactTurnCapabilities } from "@/runners/capabilities";
+import { compact, dataBlock, joinBlocks, turnClock, zonedIso } from "@/runners/turn-envelope";
+import { promptBlock } from "@luna/host-runtime/prompt-blocks";
 import type {AgentExecutionSnapshot} from "@/agent-config";
 import {TaskScopeResolver} from "@/agents/task-scope";
 import { prepareRunnerFiles } from "@/runners/prepare-runner-files";
 import { randomUUID } from "node:crypto";
+import {TaskProgressStore,runPredicate} from "@/timeline/task-progress-store";
+import { LiveProgress } from "@/messaging/notifications/live-progress";
+import type { TaskStatusCardStepEvent } from "@/messaging/notifications/task-status-card-updater";
+import type { NativeProgressEntry } from "@/channels/outbound";
+import { lookupChannelSurfaceKind } from "@/channels/directory-store";
+import { createLogger } from "@/shared";
+const progressLogger = createLogger("task-progress");
 import { InvocationStore } from "@/runners/invocation-store";
-import { taskInvocations, requireTaskReportCompletion } from "@/tasks/task-report-store";
+import { TaskInboxStore } from "@/tasks/task-inbox-store";
+import { taskInvocations, requireTaskReportCompletion, type TaskRunSettlementOutcome } from "@/tasks/task-report-store";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 
 import {
   ContextPackStore,
@@ -15,6 +28,7 @@ import {
 } from "@/context";
 import type { DrizzleDB } from "@/data";
 import {
+  agentTaskRoles,
   artifacts as artifactRows,
   messages,
   taskRuns,
@@ -44,10 +58,10 @@ import {
 } from "@/kernel/agents";
 import { getKernel } from "@/server/routes/kernel";
 import { runnerArtifactAllowlistFromInput } from "@/main-runner/artifact-allowlist";
-import { ensureTaskRunnerWorkspaceInstructions } from "@/task-runner/workspace-instructions";
 import { TaskSubscriptionStore } from "@/tasks/task-subscription-store";
 import type { TaskSubscription } from "@/tasks/types";
 import { renderMessageBlocksForRunner } from "@/main-runner/context-builder";
+import { PlatformSettingsStore } from "@/platform/platform-settings-store";
 import type { MessageContentBlock } from "@/sessions/types";
 import { extractTextContent, type UserMessage } from "@/shared";
 import { FakeRunnerAdapter } from "../../extensions/runners/mock/fake-runner-adapter";
@@ -66,26 +80,47 @@ export interface ExecuteTaskRunInput {
   readonly runIndex?: number;
   readonly sourceMessageId?: string;
   readonly signal?: AbortSignal;
-  readonly onProgress?: () => Promise<void> | void;
+  readonly onProgress?: (events?: readonly TaskStatusCardStepEvent[], nativeProgress?: readonly NativeProgressEntry[]) => Promise<void> | void;
 }
 
 /**
  * Result contract returned by reusable Task Runner execution.
  */
-export interface ExecuteTaskRunResult {
-  readonly finalReportArtifactId: string;
+export type ExecuteTaskRunResult =
+  | {
+      readonly kind?: "completed";
+      readonly finalReportArtifactId: string;
+    }
+  | {
+      readonly kind: "waiting";
+      readonly pauseReason: string;
+      readonly finalReportArtifactId?: undefined;
+    };
+
+export interface TaskPromptInboxEvent {
+  readonly id: string;
+  readonly kind: string;
+  readonly source: string;
+  readonly correlationId?: string | null | undefined;
+  readonly content: string;
+  readonly payload?: Record<string, unknown> | null | undefined;
+  readonly createdAt: number;
 }
 
 export interface BuildTaskRunPromptInput {
   readonly taskType: string;
+  readonly roleSlug?: string;
+  readonly rolePrompt?: string;
   readonly title: string;
   readonly summary: string;
   readonly reason: string;
   readonly pendingText: string;
   readonly launchContext?: readonly TaskRunPromptContextItem[];
   readonly updateContext?: readonly TaskRunPromptContextItem[];
+  readonly taskEvents?: readonly TaskPromptInboxEvent[];
   readonly facts: readonly string[];
   readonly assumptions: readonly string[];
+  readonly timezone?: string;
 }
 
 export interface TaskRunPromptContextItem {
@@ -107,13 +142,28 @@ export async function executeTaskRun(
 ): Promise<ExecuteTaskRunResult> {
   const timeline = new TimelineStore(input.db);
   const artifacts = new ArtifactStore(input.db);
-  const pendingText = _inputSnapshotText(input.inputSnapshot);
+  const pendingText = taskRunInputText(input.inputSnapshot);
   _throwIfAborted(input.signal);
-  const activeInvocation = new InvocationStore(input.db).findActive({ runnerKind: "task", taskRunId: input.taskRunId });
+  const invocations = new InvocationStore(input.db);
+  const activeInvocation = invocations.findActive({ runnerKind: "task", taskRunId: input.taskRunId });
+  while (invocations.pending().some(item => item.runnerKind === "task" && item.taskId === input.taskId && item.id !== activeInvocation?.id && item.state === "revoked")) {
+    _throwIfAborted(input.signal);
+    if (input.runnerType !== "mock") getKernel().runtimeAgentTransport?.recoverCancellations();
+    await delay(250, undefined, input.signal ? { signal: input.signal } : {});
+  }
   const agentConfig=input.runnerType === "mock" ? undefined : getKernel().resolveAgentExecutionSnapshot(
-    new TaskScopeResolver(input.db).task(input.taskId),activeInvocation?.id);
-  if(agentConfig) input={...input,runnerType:agentConfig.agentType,
-    runnerContext:new RunnerContextStore(input.db).resolveForTask(input.taskId,agentConfig.agentType)};
+    new TaskScopeResolver(input.db).task(input.taskId),activeInvocation?.id,{ taskId: input.taskId });
+  if (agentConfig) {
+    const resolvedContext = new RunnerContextStore(input.db).resolveForTask(input.taskId, agentConfig.agentType);
+    if (!activeInvocation && resolvedContext.id !== input.runnerContext.id) {
+      input.db
+        .update(taskRuns)
+        .set({ runner_type: agentConfig.agentType, runner_context_id: resolvedContext.id })
+        .where(and(eq(taskRuns.id, input.taskRunId), eq(taskRuns.status, "running")))
+        .run();
+    }
+    input = { ...input, runnerType: agentConfig.agentType, runnerContext: resolvedContext };
+  }
   if (activeInvocation?.activeJobId) {
     const run = input.db.select().from(taskRuns).where(eq(taskRuns.id, input.taskRunId)).get();
     if (!run?.materialized_prompt) throw new Error("Recoverable Task Run is missing its persisted prompt");
@@ -122,12 +172,14 @@ export async function executeTaskRun(
   const taskRow = _taskRowById(input.db, input.taskId);
   const deliverySubscriptions = new TaskSubscriptionStore(input.db).listForTask(input.taskId);
   const instructionFiles = input.runnerType==="mock"
-    ? await prepareRunnerFiles(input.runnerContext, _buildTaskRunnerContextFile(input.taskId, taskRow, deliverySubscriptions), input.signal)
+    ? await prepareRunnerFiles(input.runnerContext, _buildTaskRunnerContextFile(input.db, input.taskId, taskRow, deliverySubscriptions), input.signal)
     : undefined;
   const runnerContext = instructionFiles ? new RunnerContextStore(input.db).syncInstructionFingerprint(input.runnerContext.id, instructionFiles.instructionFingerprint).runnerContext : input.runnerContext;
   const promptPackage = _buildTaskRunPromptPackage({
     db: input.db,
     taskId: input.taskId,
+    taskRunId: input.taskRunId,
+    runnerContextId: runnerContext.id,
     reason: input.reason,
     inputSnapshot: input.inputSnapshot,
     pendingText,
@@ -138,15 +190,13 @@ export async function executeTaskRun(
     taskRunId: input.taskRunId,
     materializedPrompt: promptPackage.materializedPrompt,
   });
-  if (runnerContext.runner_session_id === null) {
-    _recordTaskRunSeedRecords({
-      db: input.db,
-      taskId: input.taskId,
-      runnerContextId: runnerContext.id,
-      launchPacks: promptPackage.launchPacks,
-      launchItemsByPackId: promptPackage.launchItemsByPackId,
-    });
-  }
+  _recordTaskRunSeedRecords({
+    db: input.db,
+    taskId: input.taskId,
+    runnerContextId: runnerContext.id,
+    launchPacks: promptPackage.deliveredPacks,
+    launchItemsByPackId: promptPackage.deliveredItemsByPackId,
+  });
 
   if (input.runnerType === "mock") {
     return await _runFakeTask({
@@ -188,6 +238,8 @@ export async function executeTaskRun(
 function _buildTaskRunPromptPackage(input: {
   readonly db: DrizzleDB;
   readonly taskId: string;
+  readonly taskRunId: string;
+  readonly runnerContextId: string;
   readonly reason: string;
   readonly inputSnapshot: unknown;
   readonly pendingText: string;
@@ -195,27 +247,49 @@ function _buildTaskRunPromptPackage(input: {
 }): {
   readonly promptInput: BuildTaskRunPromptInput;
   readonly materializedPrompt: string;
-  readonly launchPacks: readonly ContextPackRow[];
-  readonly launchItemsByPackId: ReadonlyMap<string, readonly ContextPackItemRow[]>;
+  readonly deliveredPacks: readonly ContextPackRow[];
+  readonly deliveredItemsByPackId: ReadonlyMap<string, readonly ContextPackItemRow[]>;
 } {
   const taskRow = _taskRowById(input.db, input.taskId);
   const contextPackStore = new ContextPackStore(input.db);
   const runContext = _taskRunContextPacks({
     store: contextPackStore,
     taskId: input.taskId,
+    runnerContextId: input.runnerContextId,
     reason: input.reason,
     inputSnapshot: input.inputSnapshot,
     isNewSession: input.isNewSession,
   });
-  const launchItemsByPackId = new Map<string, readonly ContextPackItemRow[]>();
-  for (const pack of runContext.launchPacks) {
-    launchItemsByPackId.set(pack.id, contextPackStore.listItemsForPack(pack.id));
+  const deliveredPacks = [...runContext.launchPacks, ...runContext.updatePacks];
+  const deliveredItemsByPackId = new Map<string, readonly ContextPackItemRow[]>();
+  for (const pack of deliveredPacks) {
+    deliveredItemsByPackId.set(pack.id, contextPackStore.listItemsForPack(pack.id));
   }
-  // Use persisted Task context so replayed or restarted runs see the same facts
-  // and launch assumptions that were recorded at dispatch time.
+  const inboxRows = new TaskInboxStore(input.db).consumePending({
+    taskId: input.taskId,
+    runnerContextId: input.runnerContextId,
+    runId: input.taskRunId,
+    includeContextRebuild: input.isNewSession,
+  });
+  const taskEvents: TaskPromptInboxEvent[] = inboxRows.map(ev => ({
+    id: ev.id,
+    kind: ev.kind,
+    source: ev.source,
+    correlationId: ev.correlationId,
+    content: ev.content,
+    payload: ev.payloadJson,
+    createdAt: ev.createdAt,
+  }));
   const context = _isRecord(taskRow?.context_json) ? taskRow.context_json : {};
+  const taskRole = taskRow?.task_role_id
+    ? input.db.select().from(agentTaskRoles).where(eq(agentTaskRoles.id, taskRow.task_role_id)).get()
+    : undefined;
+  const roleSlug = taskRole?.slug ?? taskRow?.task_role_slug ?? undefined;
+  const rolePrompt = taskRole?.enabled && taskRole.promptInstructions?.trim() ? taskRole.promptInstructions.trim() : undefined;
   const promptInput: BuildTaskRunPromptInput = {
     taskType: taskRow?.type ?? "task",
+    ...(roleSlug ? { roleSlug } : {}),
+    ...(rolePrompt ? { rolePrompt } : {}),
     title: taskRow?.title ?? input.taskId,
     summary: taskRow?.summary ?? "",
     reason: input.reason,
@@ -230,14 +304,16 @@ function _buildTaskRunPromptPackage(input: {
       store: contextPackStore,
       packs: runContext.updatePacks,
     }),
+    ...(taskEvents.length > 0 ? { taskEvents } : {}),
     facts: _stringList(context.knownFacts),
     assumptions: _stringList(context.assumptions),
+    timezone: new PlatformSettingsStore(input.db).get().general.timezone,
   };
   return {
     promptInput,
     materializedPrompt: buildTaskRunPrompt(promptInput),
-    launchPacks: runContext.launchPacks,
-    launchItemsByPackId,
+    deliveredPacks,
+    deliveredItemsByPackId,
   };
 }
 
@@ -250,6 +326,7 @@ function _taskRowById(db: DrizzleDB, taskId: string) {
 }
 
 function _buildTaskRunnerContextFile(
+  db: DrizzleDB,
   taskId: string,
   taskRow: typeof tasks.$inferSelect | undefined,
   subscriptions: readonly TaskSubscription[],
@@ -270,28 +347,40 @@ function _buildTaskRunnerContextFile(
       deliverySubscriptions: subscriptions
         .slice()
         .sort((a, b) => a.id.localeCompare(b.id))
-        .map((subscription) => ({
-          sessionId: subscription.session_id,
-          channel: {
-            type: subscription.channel_type,
-            id: subscription.channel_id,
-          },
-          surface: {
-            kind: subscription.group_id === null ? "p2p" : "group",
-            externalId: subscription.group_id ?? subscription.channel_id,
-          },
-          ...(subscription.thread_key !== null
-            ? {
-                thread: {
-                  externalId: subscription.thread_key,
-                  ...(subscription.root_message_key !== null
-                    ? { rootMessageExternalId: subscription.root_message_key }
-                    : {}),
-                },
-              }
-            : {}),
-          visibility: subscription.visibility,
-        })),
+        .map((subscription) => {
+          const resolvedKind = lookupChannelSurfaceKind(
+            db,
+            { type: subscription.channel_type, id: subscription.channel_id },
+            subscription.group_id,
+          );
+          return {
+            sessionId: subscription.session_id,
+            channel: {
+              type: subscription.channel_type,
+              id: subscription.channel_id,
+            },
+            surface: {
+              kind:
+                resolvedKind === "p2p" || resolvedKind === "group"
+                  ? resolvedKind
+                  : subscription.group_id === null
+                    ? "p2p"
+                    : "group",
+              externalId: subscription.group_id ?? subscription.channel_id,
+            },
+            ...(subscription.thread_key !== null
+              ? {
+                  thread: {
+                    externalId: subscription.thread_key,
+                    ...(subscription.root_message_key !== null
+                      ? { rootMessageExternalId: subscription.root_message_key }
+                      : {}),
+                  },
+                }
+              : {}),
+            visibility: subscription.visibility,
+          };
+        }),
     },
   } as const;
 }
@@ -332,7 +421,7 @@ async function _runFakeTask(input: {
   readonly artifacts: ArtifactStore;
   readonly runMetadata: Record<string, unknown>;
   readonly signal?: AbortSignal;
-  readonly onProgress?: () => Promise<void> | void;
+  readonly onProgress?: (events?: readonly TaskStatusCardStepEvent[], nativeProgress?: readonly NativeProgressEntry[]) => Promise<void> | void;
 }): Promise<ExecuteTaskRunResult> {
   _throwIfAborted(input.signal);
   const sandbox = new FakeSandboxRuntime({
@@ -396,7 +485,7 @@ async function _runAgentTask(input: {
   readonly inputSnapshot: unknown;
   readonly materializedPrompt: string;
   readonly signal?: AbortSignal;
-  readonly onProgress?: () => Promise<void> | void;
+  readonly onProgress?: (events?: readonly TaskStatusCardStepEvent[], nativeProgress?: readonly NativeProgressEntry[]) => Promise<void> | void;
 }): Promise<ExecuteTaskRunResult> {
   _throwIfAborted(input.signal);
   if (!["claude", "codex"].includes(input.runnerType)) {
@@ -447,19 +536,54 @@ async function _runAgentTask(input: {
   const invocationId = new InvocationStore(input.db).findActive({ runnerKind: "task", taskRunId: input.taskRunId })?.id ?? randomUUID();
   taskInvocations(input.db).set(invocationId, {taskId: input.taskId, taskRunId: input.taskRunId,
     runnerContextId: runnerContext.id, ...(input.signal ? {signal: input.signal} : {})});
+  const progressStore=new TaskProgressStore(input.db);
+  const progress = new LiveProgress<TaskStatusCardStepEvent>({
+    persist: summary => progressStore.text(input.taskRunId,summary) ?? input.timeline.append({taskId:input.taskId,type:"runner.step",summary,
+      data:{...input.runMetadata,publicProgress:true,nativeText:summary}}),
+    transient: event => {
+      const jobId=new InvocationStore(input.db).require(invocationId).activeJobId;
+      const job=jobId?new InvocationStore(input.db).job(jobId):undefined;
+      return (job?progressStore.tool(job,event.toolCallId!):undefined) ?? {id:event.id,type:"runner.tool",summary:event.toolTitle??event.text,
+        data:{...input.runMetadata,toolName:event.toolName,toolCallId:event.toolCallId,nativeCallId:event.toolCallId,
+          status:event.toolPhase==="start"?"running":event.text==="工具执行失败"?"failed":"ended",publicProgress:true}};
+    },
+    entryId: entry => entry.id!,
+    send: async entries => {await input.onProgress?.(entries);},
+    onError: error => progressLogger.warn({err: error, taskId: input.taskId}, "task progress update failed"),
+  });
   try {
   const serviceEnv=buildLunaServiceRunnerEnv({
     runnerKind:"task",agentConfig:snapshot,invocationId,runnerContextId:runnerContext.id,
     sessionId:taskRow?.primary_session_id??undefined,taskId:input.taskId,taskRunId:input.taskRunId,
     artifactIds:runnerArtifactAllowlistFromInput({prompt:input.materializedPrompt,snapshot:input.inputSnapshot}),
-    requestedByIdentity,requestedByUserId:canonicalUserIdForRequestedIdentity(input.db,requestedByIdentity),db:input.db,
+    requestedByIdentity,requestedByUserId:canonicalUserIdForRequestedIdentity(input.db,snapshot.agentId,requestedByIdentity),db:input.db,
   });
   if(!new InvocationStore(input.db).require(invocationId).activeJobId){
     const subscriptions=new TaskSubscriptionStore(input.db).listForTask(input.taskId);
-    const prepared=await prepareRunnerFiles(runnerContext,_buildTaskRunnerContextFile(input.taskId,taskRow,subscriptions),input.signal,invocationId);
+    const prepared=await prepareRunnerFiles(runnerContext,_buildTaskRunnerContextFile(input.db,input.taskId,taskRow,subscriptions),input.signal,invocationId);
     runnerContext=new RunnerContextStore(input.db).syncInstructionFingerprint(runnerContext.id,prepared.instructionFingerprint).runnerContext;
   }
-  for await (const event of runner.stream(userMessage, {
+  // The artifact allowlist above is derived from the Task prompt alone; memory text must not widen it.
+  const actor = new InvocationStore(input.db).require(invocationId).actorUserId;
+  // The newest input is what the Run is about; title and summary stand in only when there is none.
+  const memory = memoryInjection(input.db, {agentId: runnerContext.agent_id, shadowId: runnerContext.shadow_id, actorUserId: actor,
+    sessionId: taskRow?.primary_session_id ?? null, taskId: input.taskId, runnerContextId: runnerContext.id},
+    input.pendingText.trim() || [taskRow?.title, taskRow?.summary].filter(Boolean).join("\n"));
+  const timezone = new PlatformSettingsStore(input.db).get().general.timezone;
+  const capabilities = buildTaskCapabilities({
+    agentId: runnerContext.agent_id,
+    shadowId: runnerContext.shadow_id,
+    taskId: input.taskId,
+    taskRunId: input.taskRunId,
+    actorUserId: actor,
+  });
+  const turnMessage: UserMessage = {...userMessage, content: [{type: "text", text: joinBlocks([
+    dataBlock("capabilities", {json: compactTurnCapabilities(capabilities)}),
+    input.materializedPrompt,
+    dataBlock("memory", {text: memory.text ?? ""}),
+    dataBlock("now", {json: turnClock(new Date(), timezone)}),
+  ])}]};
+  for await (const event of runner.stream(turnMessage, {
     cwd: runnerContext.runner_root_path,
     isNewSession: runnerContext.runner_session_id === null,
     runnerContextId: runnerContext.id,
@@ -480,36 +604,15 @@ async function _runAgentTask(input: {
       _persistRunnerSessionId(input.db, runnerContext.id, event.id);
     }
     if (event.role === "tool") {
-      for (const block of event.content) {
-        input.timeline.append({taskId: input.taskId, type: "runner.step", summary: block.content === "工具执行失败" ? "工具执行失败" : "工具调用已结束",
-          data: {...input.runMetadata, publicProgress: true, toolPhase: "result", toolCallId: block.tool_use_id}});
-        await input.onProgress?.();
-      }
+      for (const block of event.content) progress.toolResult(block.tool_use_id, block.content === "工具执行失败");
     }
-    if (event.role !== "assistant") {
-      continue;
-    }
+    if (event.role !== "assistant") continue;
     const publicText = extractTextContent(event, {includeThinking: false, includeToolUse: false});
     for (const block of event.content) {
-      if (block.type !== "tool_use") continue;
-      input.timeline.append({taskId: input.taskId, type: "runner.step", summary: block.displayTitle ?? `调用工具：${block.name}`,
-        data: {...input.runMetadata, reason: input.reason, publicProgress: true, toolName: block.name, toolTitle: block.displayTitle ?? block.name, toolPhase: "start", toolCallId: block.id}});
-      await input.onProgress?.();
+      if (block.type === "tool_use") progress.toolStart(block.id, block.name, block.displayTitle);
     }
     const stepSummary = publicText.trim() ? runnerProgressStepFromAssistant({...event, content: [{type: "text", text: publicText}]}) : undefined;
-    if (stepSummary !== undefined && stepSummary.trim() !== "LUNA_NOTHING_TO_SEND") {
-      input.timeline.append({
-        taskId: input.taskId,
-        type: "runner.step",
-        summary: stepSummary,
-        data: {
-          ...input.runMetadata,
-          publicProgress: true,
-          reason: input.reason,
-        },
-      });
-      await input.onProgress?.();
-    }
+    if (stepSummary?.trim() && stepSummary.trim() !== "LUNA_NOTHING_TO_SEND") progress.summary(stepSummary);
     const text = extractTextContent(event, {
       includeThinking: false,
       includeToolUse: false,
@@ -519,9 +622,11 @@ async function _runAgentTask(input: {
     }
   }
 
+  memory.commit();
   _throwIfAborted(input.signal);
   return requireTaskReportCompletion(input.db, input.taskRunId, finalText);
   } finally {
+    await progress.close();
     taskInvocations(input.db).delete(invocationId);
   }
 }
@@ -530,25 +635,41 @@ async function _runAgentTask(input: {
  * Builds the Task Runner prompt from the durable Task record instead of assuming
  * every Task follows one domain-specific workflow.
  */
+/** The persisted input of one Task Run. The current time and memory are added when it is sent. */
 export function buildTaskRunPrompt(input: BuildTaskRunPromptInput): string {
-  return [
-    `You are handling a Luna ${input.taskType} Task.`,
-    `Run reason: ${input.reason}`,
-    `Title: ${input.title}`,
-    `Summary: ${input.summary}`,
-    "",
-    _contextSection("Launch context", input.launchContext ?? []),
-    _contextSection("Update context", input.updateContext ?? []),
-    _bulletSection("Confirmed facts", input.facts),
-    _bulletSection("Launch assumptions", input.assumptions),
-    input.pendingText ? `New user input:\n${input.pendingText}` : "",
-    "",
-    "Submit these report sections through luna task report --request-id final-report --stdin, then end with LUNA_NOTHING_TO_SEND:",
-    "Output requirements:",
-    ..._outputRequirements(input.taskType),
-  ]
-    .filter((line) => line.length > 0)
-    .join("\n");
+  const formatAt = (value: number | undefined) => {
+    if (value === undefined || !Number.isFinite(value)) return undefined;
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? zonedIso(date, input.timezone) : undefined;
+  };
+  const context = (items: readonly TaskRunPromptContextItem[] | undefined) => (items ?? []).map((item) => compact({
+    role: item.role, source: item.source, reason: item.reason, at: formatAt(item.occurredAt),
+    text: item.text.trim(),
+  }));
+  const events = (input.taskEvents ?? []).map((ev) => compact({
+    id: ev.id,
+    kind: ev.kind,
+    source: ev.source,
+    correlationId: ev.correlationId ?? undefined,
+    at: formatAt(ev.createdAt),
+    content: ev.content,
+    payload: ev.payload ?? undefined,
+  }));
+  const launch = context(input.launchContext), update = context(input.updateContext);
+  return joinBlocks([
+    dataBlock("task", { json: compact({ type: input.taskType, role: input.roleSlug, reason: input.reason, title: input.title, summary: input.summary, facts: input.facts, assumptions: input.assumptions }) }),
+    input.rolePrompt?.trim() ? promptBlock("role_instructions", input.rolePrompt.trim()) : "",
+    launch.length ? dataBlock("launch_context", { json: launch }) : "",
+    update.length ? dataBlock("update_context", { json: update }) : "",
+    events.length ? dataBlock("task_events", { json: events }) : "",
+    dataBlock("user_input", { text: input.pendingText }),
+    promptBlock("completion", [
+      "- Milestone updates while continuing work: `luna say --to main --text '...'`",
+      "- Blocking questions or approvals needed from Main: `luna ask --to main --text '...' [--wait 60s]`",
+      "- Suspend cleanly while waiting on external CI/jobs or pending requests: `luna tasks pause [--wake-in 20m] --reason '...'`",
+      "- Final report when the Task is complete: `luna tasks report --stdin` (plain Markdown tailored to the task's scope, evidence, and verification).",
+    ].join("\n")),
+  ]);
 }
 
 export function buildTaskRunPromptForRunner(
@@ -558,31 +679,10 @@ export function buildTaskRunPromptForRunner(
   return buildTaskRunPrompt(input);
 }
 
-function _contextSection(
-  title: string,
-  items: readonly TaskRunPromptContextItem[],
-): string {
-  if (items.length === 0) {
-    return "";
-  }
-  return [
-    `${title}:`,
-    ...items.map((item) => {
-      const header =
-        `- role=${item.role} source=${item.source} reason=${item.reason}`;
-      const text = _indentMultiline(item.text.trim());
-      return text.length > 0 ? `${header}\n  ${text}` : header;
-    }),
-  ].join("\n");
-}
-
-function _indentMultiline(text: string): string {
-  return text.replace(/\n/g, "\n  ");
-}
-
 function _taskRunContextPacks(input: {
   readonly store: ContextPackStore;
   readonly taskId: string;
+  readonly runnerContextId: string;
   readonly reason: string;
   readonly inputSnapshot: unknown;
   readonly isNewSession: boolean;
@@ -601,11 +701,19 @@ function _taskRunContextPacks(input: {
   if (input.reason !== "restart") {
     return { launchPacks, updatePacks: [] };
   }
-  const updatePacks = selectedPacks.filter((pack) => pack.kind === "task_update");
-  const latestUpdatePack = updatePacks.at(-1);
+  const seededPackIds = new Set(
+    input.store
+      .listSeedRecords("task", input.taskId)
+      .filter((record) => record.runnerContextId === input.runnerContextId)
+      .map((record) => record.seedContextPackId),
+  );
+  const allUpdates = selectedPacks.filter((pack) => pack.kind === "task_update");
+  const unseenUpdates = input.isNewSession
+    ? allUpdates
+    : allUpdates.filter((pack) => !seededPackIds.has(pack.id));
   return {
     launchPacks,
-    updatePacks: latestUpdatePack === undefined ? [] : [latestUpdatePack],
+    updatePacks: unseenUpdates,
   };
 }
 
@@ -645,7 +753,7 @@ function _promptContextItemsForPacks(input: {
             source: _contextPackItemSource(item.item),
             reason: item.item.reason,
             text,
-            occurredAt: item.occurredAt,
+            ...(item.occurredAt === undefined ? {} : { occurredAt: item.occurredAt }),
           },
         ];
       }),
@@ -653,11 +761,11 @@ function _promptContextItemsForPacks(input: {
 }
 
 function comparePromptContextItems(
-  left: { readonly item: ContextPackItemRow; readonly occurredAt: number },
-  right: { readonly item: ContextPackItemRow; readonly occurredAt: number },
+  left: { readonly item: ContextPackItemRow; readonly occurredAt: number | undefined },
+  right: { readonly item: ContextPackItemRow; readonly occurredAt: number | undefined },
 ): number {
   return (
-    left.occurredAt - right.occurredAt ||
+    (left.occurredAt ?? Number.MAX_SAFE_INTEGER) - (right.occurredAt ?? Number.MAX_SAFE_INTEGER) ||
     left.item.displayOrder - right.item.displayOrder ||
     left.item.id.localeCompare(right.item.id)
   );
@@ -666,19 +774,19 @@ function comparePromptContextItems(
 function _contextPackItemOccurredAt(
   db: DrizzleDB,
   item: ContextPackItemRow,
-): number {
+): number | undefined {
   const messageId =
     item.sourceMessageId ??
     (item.itemKind === "message" ? item.itemId : undefined) ??
     _messageIdForTimelineEntry(db, item.sourceEntryId ?? item.itemId);
   if (messageId === undefined) {
-    return Number.MAX_SAFE_INTEGER;
+    return undefined;
   }
   return db
     .select({ occurredAt: messages.occurredAt })
     .from(messages)
     .where(eq(messages.id, messageId))
-    .get()?.occurredAt ?? Number.MAX_SAFE_INTEGER;
+    .get()?.occurredAt;
 }
 
 function _contextPackItemText(
@@ -809,45 +917,6 @@ function _stableStringify(value: unknown): string {
     .join(",")}}`;
 }
 
-function _bulletSection(title: string, values: readonly string[]): string {
-  const cleanValues = values
-    .map((value) => value.trim())
-    .filter((value) => value.length > 0);
-  if (cleanValues.length === 0) {
-    return "";
-  }
-  return [title + ":", ...cleanValues.map((value) => `- ${value}`)].join(
-    "\n",
-  );
-}
-
-function _outputRequirements(taskType: string): string[] {
-  switch (taskType) {
-    case "question":
-      return [
-        "- Direct answer",
-        "- Supporting evidence",
-        "- Remaining uncertainty",
-        "- Suggested next checks",
-      ];
-    case "task":
-      return [
-        "- Completed work",
-        "- Files or systems touched",
-        "- Verification",
-        "- Residual risks",
-        "- Follow-up needed",
-      ];
-    default:
-      return [
-        "- Completed work",
-        "- Relevant evidence or context",
-        "- Verification or confidence level",
-        "- Follow-up needed",
-      ];
-  }
-}
-
 function _pendingText(
   pendingInputs: readonly { readonly text: string }[],
 ): string {
@@ -858,6 +927,18 @@ function _stringList(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string")
     : [];
+}
+
+/**
+ * The new user input of a Task Run. A run started by a Main task command has none beyond its
+ * context: the messages it names already reach the run as launch or update context, so the
+ * command snapshot (raw inbound payload, sender profile) is never shown to the Runner.
+ */
+export function taskRunInputText(inputSnapshot: unknown): string {
+  if (inputSnapshot !== null && typeof inputSnapshot === "object" && typeof (inputSnapshot as {operation?: unknown}).operation === "string") {
+    return "";
+  }
+  return _inputSnapshotText(inputSnapshot);
 }
 
 function _inputSnapshotText(inputSnapshot: unknown): string {
@@ -1154,24 +1235,10 @@ function _latestRunnerStepSummaries(
   taskId: string,
   options: { readonly taskRunId?: string } = {},
 ): string[] {
-  return db
-    .select()
-    .from(timelineEvents)
-    .where(eq(timelineEvents.task_id, taskId))
-    .orderBy(asc(timelineEvents.created_at), asc(timelineEvents.id))
-    .all()
-    .filter((event) => event.type.startsWith("runner."))
-    .filter((event) => {
-      if (options.taskRunId === undefined) {
-        return true;
-      }
-      return (
-        _isRecord(event.data) &&
-        event.data.taskRunId === options.taskRunId
-      );
-    })
-    .slice(-8)
-    .map((event) => event.summary);
+  return db.select().from(timelineEvents)
+    .where(and(eq(timelineEvents.task_id,taskId),inArray(timelineEvents.type,["runner.step","runner.failed","runner.cancelled","runner.report_submitted"]),
+      options.taskRunId?runPredicate(options.taskRunId):undefined))
+    .orderBy(desc(timelineEvents.created_at),desc(timelineEvents.id)).limit(8).all().reverse().map(event=>event.summary);
 }
 
 function _isRecord(value: unknown): value is Record<string, unknown> {

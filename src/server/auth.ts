@@ -4,11 +4,13 @@ import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 
 import type { DrizzleDB } from "@/data";
-import { ChannelDirectoryStore } from "@/channels/directory-store";
-import { DASHBOARD_CHANNEL_ID } from "@/channels/dashboard/dashboard-channel";
 import { InvocationService } from "@/runners/invocation-service";
-import { users } from "@/data/schema";
-import { eq } from "drizzle-orm";
+import {
+  AccountStore,
+  isSuperAdminAccountId,
+  SUPER_ADMIN_ACCOUNT_ID,
+  type AccountIdentityClaimInput,
+} from "@/identity/account-store";
 
 import { DEFAULT_LUNA_DASHBOARD_TOKEN } from "@luna/host-runtime/defaults";
 import {
@@ -18,14 +20,18 @@ import {
 import { getKernel } from "./routes/kernel";
 
 const SESSION_COOKIE = "luna_dashboard_session";
-const SESSION_TTL_SECONDS = 60 * 60 * 12;
-const LOCAL_USER = {
-  id: "local-dashboard-user",
-  name: "Local dashboard user",
+/** A Dashboard sign-in lasts 30 days from its last renewal; one in use is renewed (see `renewSession`). */
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
+/** The local-token sign-in has no person behind it, so its name is a placeholder a linked chat identity may replace. */
+export const LOCAL_ACCOUNT_NAME = "Local dashboard user";
+const LOCAL_ACCOUNT = {
+  id: SUPER_ADMIN_ACCOUNT_ID,
+  name: LOCAL_ACCOUNT_NAME,
   provider: "local-token",
 } as const;
 
-export interface DashboardAuthUser {
+/** A signed-in Dashboard account. */
+export interface DashboardAccount {
   readonly id: string;
   readonly name: string;
   readonly provider: string;
@@ -34,14 +40,14 @@ export interface DashboardAuthUser {
 
 export interface DashboardAuthSession {
   readonly authenticated: boolean;
-  readonly user: DashboardAuthUser | null;
+  readonly account: DashboardAccount | null;
 }
 
 export type LunaRequestAuthKind = "dashboard-cookie" | "luna-access-token";
 
 export interface DashboardAuthProvider {
   readonly id: string;
-  authenticateToken(token: string): Promise<DashboardAuthUser | null>;
+  authenticateToken(token: string): Promise<DashboardAccount | null>;
 }
 
 export interface DashboardAuthMiddlewareOptions {
@@ -49,7 +55,8 @@ export interface DashboardAuthMiddlewareOptions {
 }
 
 interface ServiceBearerAuthResult {
-  readonly user: DashboardAuthUser;
+  /** The account of a personal token; absent for a runner token, which acts as `claims.actorUserId`. */
+  readonly account?: DashboardAccount;
   readonly claims: LunaAccessTokenClaims;
 }
 
@@ -59,7 +66,7 @@ export function createLocalTokenAuthProvider(
   return {
     id: "local-token",
     async authenticateToken(candidate: string) {
-      return secureEqual(candidate, token) ? LOCAL_USER : null;
+      return secureEqual(candidate, token) ? LOCAL_ACCOUNT : null;
     },
   };
 }
@@ -91,44 +98,130 @@ export class DashboardAuthService {
     readonly sessionToken: string;
     readonly session: DashboardAuthSession;
   } | null> {
-    const user = await this._provider.authenticateToken(token);
-    if (user === null) {
+    const account = await this._provider.authenticateToken(token);
+    if (account === null) {
       return null;
     }
+    return this.issueSession(account);
+  }
+
+  issueSession(account: DashboardAccount): {
+    readonly sessionToken: string;
+    readonly session: DashboardAuthSession;
+  } {
     const sessionToken = this._signSession({
-      sub: user.id,
-      name: user.name,
-      provider: user.provider,
-      ...(user.avatarUrl === undefined ? {} : { avatarUrl: user.avatarUrl }),
+      sub: account.id,
+      name: account.name,
+      provider: account.provider,
+      ...(account.avatarUrl === undefined ? {} : { avatarUrl: account.avatarUrl }),
       exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
     });
     return {
       sessionToken,
       session: {
         authenticated: true,
-        user,
+        account,
       },
     };
+  }
+
+  issueOAuthState(input: {
+    readonly next: string | null | undefined;
+    readonly invite?: string | null;
+    readonly ttlSeconds?: number;
+    readonly nowSeconds?: number;
+  }): {
+    readonly state: string;
+    readonly nonce: string;
+    readonly next: string;
+    readonly invite: string | null;
+  } {
+    const nonce = randomBytes(16).toString("hex");
+    const next = normalizeDashboardNextPath(input.next);
+    const invite = input.invite?.trim() || null;
+    const now = input.nowSeconds ?? Math.floor(Date.now() / 1000);
+    const claims: OAuthStateClaims = {
+      kind: "feishu-oauth-state",
+      nonce,
+      next,
+      ...(invite ? { invite } : {}),
+      exp: now + (input.ttlSeconds ?? 600),
+    };
+    const payload = base64UrlEncode(JSON.stringify(claims));
+    return {
+      state: `${payload}.${this._signature(payload)}`,
+      nonce,
+      next,
+      invite,
+    };
+  }
+
+  verifyOAuthState(
+    state: string,
+    cookieNonce?: string,
+    nowSeconds = Math.floor(Date.now() / 1000),
+  ): { readonly next: string; readonly nonce: string; readonly invite: string | null } | null {
+    const [payload, signature, extra] = state.split(".");
+    if (!payload || !signature || extra !== undefined) {
+      return null;
+    }
+    if (!secureEqual(signature, this._signature(payload))) {
+      return null;
+    }
+    try {
+      const claims = JSON.parse(base64UrlDecode(payload)) as Partial<OAuthStateClaims>;
+      if (
+        claims.kind !== "feishu-oauth-state" ||
+        typeof claims.nonce !== "string" ||
+        claims.nonce.length === 0 ||
+        typeof claims.next !== "string" ||
+        typeof claims.exp !== "number"
+      ) {
+        return null;
+      }
+      if (claims.exp < nowSeconds) {
+        return null;
+      }
+      if (cookieNonce && !secureEqual(cookieNonce, claims.nonce)) {
+        return null;
+      }
+      return {
+        next: normalizeDashboardNextPath(claims.next),
+        nonce: claims.nonce,
+        invite: typeof claims.invite === "string" && claims.invite.trim().length > 0 ? claims.invite.trim() : null,
+      };
+    } catch {
+      return null;
+    }
   }
 
   sessionFromRequest(c: Context): DashboardAuthSession {
     const token = getCookie(c, SESSION_COOKIE);
     if (!token) {
-      return { authenticated: false, user: null };
+      return { authenticated: false, account: null };
     }
     const claims = this._verifySession(token);
     if (claims === null) {
-      return { authenticated: false, user: null };
+      return { authenticated: false, account: null };
     }
     return {
       authenticated: true,
-      user: {
+      account: {
         id: claims.sub,
         name: claims.name,
         provider: claims.provider,
         ...(claims.avatarUrl === undefined ? {} : { avatarUrl: claims.avatarUrl }),
       },
     };
+  }
+
+  /** Reissues a valid session past half its lifetime, so a Dashboard in use stays signed in and an idle one expires. */
+  renewSession(c: Context): void {
+    const token = getCookie(c, SESSION_COOKIE);
+    const claims = token ? this._verifySession(token) : null;
+    const now = Math.floor(Date.now() / 1000);
+    if (claims === null || claims.exp - now > SESSION_TTL_SECONDS / 2) return;
+    this.setSessionCookie(c, this._signSession({...claims, exp: now + SESSION_TTL_SECONDS}));
   }
 
   setSessionCookie(c: Context, sessionToken: string): void {
@@ -214,16 +307,17 @@ export function createDashboardAuthMiddleware(
       await next();
       return;
     }
-    const session = auth.sessionFromRequest(c);
+    let session = auth.sessionFromRequest(c);
     if (session.authenticated) {
-      if (options.db !== undefined && session.user !== null) {
-        const user = options.db.select().from(users).where(eq(users.id, session.user.id)).get();
-        if (user?.status === "deleted") {
+      if (options.db !== undefined && session.account !== null) {
+        const account = ensureDashboardAccount(options.db, session.account);
+        if (account.status !== "active") {
           deleteCookie(c, SESSION_COOKIE);
-          return c.json({ status: "error", message: "用户已删除，请重新登录。" }, 401);
+          return c.json({ status: "error", message: "账号已停用或删除，请联系管理员。" }, 401);
         }
-        ensureDashboardUser(options.db, session.user, { bindDashboardIdentity: true });
+        session = withStoredProfile(session, account);
       }
+      auth.renewSession(c);
       c.set("lunaRequestAuthKind", "dashboard-cookie" satisfies LunaRequestAuthKind);
       c.set("dashboardAuthSession", session);
       await next();
@@ -233,14 +327,11 @@ export function createDashboardAuthMiddleware(
       ? authenticateServiceBearer(c, options.db)
       : null;
     if (bearerAuth !== null) {
-      if (options.db !== undefined) {
-        ensureDashboardUser(options.db, bearerAuth.user);
-      }
       c.set("lunaRequestAuthKind", "luna-access-token" satisfies LunaRequestAuthKind);
       c.set("lunaAccessTokenClaims", bearerAuth.claims);
       c.set("dashboardAuthSession", {
         authenticated: true,
-        user: bearerAuth.user,
+        account: bearerAuth.account ?? null,
       } satisfies DashboardAuthSession);
       await next();
       return;
@@ -273,12 +364,13 @@ export function dashboardAuthSessionFromContext(
     null;
 }
 
-export function dashboardRequesterUserIdFromContext(
+/** The signed-in account of a Dashboard cookie or a personal token; undefined for a runner token. */
+export function requesterAccountIdFromContext(
   c: Context,
 ): string | undefined {
   const session = dashboardAuthSessionFromContext(c);
-  return session?.authenticated === true && session.user !== null
-    ? session.user.id
+  return session?.authenticated === true && session.account !== null
+    ? session.account.id
     : undefined;
 }
 
@@ -288,49 +380,31 @@ export function lunaAccessTokenClaimsFromContext(
   return c.get("lunaAccessTokenClaims") as LunaAccessTokenClaims | undefined;
 }
 
-export function ensureDashboardUser(
+/** Records a signed-in account and keeps its profile and optional verified identity claims current. */
+export function ensureDashboardAccount(
   db: DrizzleDB,
-  user: DashboardAuthUser,
-  options: { bindDashboardIdentity?: boolean } = {},
-): void {
-  const now = String(Date.now());
-  const existing = db.select().from(users).where(eq(users.id, user.id)).get();
-  if (existing === undefined) {
-    db.insert(users)
-      .values({
-        id: user.id,
-        kind: "human",
-        displayName: user.name,
-        avatarUrl: user.avatarUrl ?? null,
-        status: "active",
-        mergedIntoUserId: null,
-        profileSource: "dashboard",
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
-  } else if (
-    existing.displayName !== user.name ||
-    existing.profileSource !== "dashboard" ||
-    (user.avatarUrl !== undefined && existing.avatarUrl !== user.avatarUrl)
-  ) {
-    db.update(users)
-      .set({
-        displayName: user.name,
-        ...(user.avatarUrl === undefined ? {} : { avatarUrl: user.avatarUrl }),
-        profileSource: "dashboard",
-        updatedAt: now,
-      })
-      .where(eq(users.id, user.id))
-      .run();
+  account: DashboardAccount,
+  identityClaims?: readonly AccountIdentityClaimInput[],
+) {
+  if (isSuperAdminAccountId(account.id)) {
+    return new AccountStore(db).ensure({
+      id: account.id,
+      name: LOCAL_ACCOUNT_NAME,
+      avatarUrl: null,
+      placeholderName: false,
+    });
   }
-  if (options.bindDashboardIdentity && (existing === undefined || existing.status === "active")) {
-    new ChannelDirectoryStore(db).ensureAuthenticatedIdentity(
-      { type: "dashboard", id: DASHBOARD_CHANNEL_ID },
-      { externalId: user.id, kind: "user", displayName: user.name },
-      user.id,
-    );
-  }
+  return new AccountStore(db).ensure({
+    ...account,
+    ...(identityClaims === undefined ? {} : { identityClaims }),
+    placeholderName: account.provider === "local-token",
+  });
+}
+
+/** The session shows the account's stored name and avatar, which may differ from the sign-in's placeholder. */
+export function withStoredProfile(session: DashboardAuthSession, stored: {displayName: string; avatarUrl: string | null}): DashboardAuthSession {
+  if (!session.account) return session;
+  return {...session, account: {...session.account, name: stored.displayName, ...(stored.avatarUrl ? {avatarUrl: stored.avatarUrl} : {})}};
 }
 
 export function isPublicPath(pathname: string): boolean {
@@ -344,8 +418,8 @@ export function isPublicPath(pathname: string): boolean {
     pathname === "/api/auth/cli/poll" ||
     pathname === "/api/auth/cli/confirm-channel-token" ||
     pathname === "/auth/cli" ||
-    pathname === "/api/auth/sso/start" ||
-    pathname === "/api/auth/sso/callback" ||
+    pathname === "/api/auth/feishu/start" ||
+    pathname === "/api/auth/feishu/callback" ||
     (!isApiPath(pathname) && isStaticAssetPath(pathname))
   );
 }
@@ -399,11 +473,9 @@ function authenticateServiceBearer(
       new InvocationService(authDb).requireActive(verified.claims, verified.claims.runnerKind);
     }
     return {
-      user: {
-        id: verified.user.id,
-        name: verified.user.displayName,
-        provider: "luna-access-token",
-      },
+      ...(verified.subject.kind === "account"
+        ? { account: { id: verified.subject.id, name: verified.subject.displayName, provider: "luna-access-token" } }
+        : {}),
       claims: verified.claims,
     };
   } catch {
@@ -472,8 +544,19 @@ function base64UrlDecode(value: string): string {
   return Buffer.from(value, "base64url").toString("utf-8");
 }
 
-function isSecureRequest(c: Context): boolean {
-  return new URL(c.req.url).protocol === "https:";
+export function normalizeDashboardNextPath(value: string | null | undefined): string {
+  if (!value || !value.startsWith("/") || value.startsWith("//")) {
+    return "/";
+  }
+  return value;
+}
+
+export function isSecureRequest(c: Context): boolean {
+  if (new URL(c.req.url).protocol === "https:") {
+    return true;
+  }
+  const forwarded = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  return forwarded === "https";
 }
 
 interface SessionClaims {
@@ -481,5 +564,13 @@ interface SessionClaims {
   readonly name: string;
   readonly provider: string;
   readonly avatarUrl?: string | null;
+  readonly exp: number;
+}
+
+interface OAuthStateClaims {
+  readonly kind: "feishu-oauth-state";
+  readonly nonce: string;
+  readonly next: string;
+  readonly invite?: string;
   readonly exp: number;
 }

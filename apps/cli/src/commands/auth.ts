@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 
 import type { CliResult, Env, LunaCredentials } from "@luna/cli-support/types";
-import { deleteCredentials, readCredentials, writeCredentials } from "@luna/cli-support/env";
+import { deleteCredentials, isInactiveTurnEnv, readCredentials, writeCredentials } from "@luna/cli-support/env";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseJsonPayload, resolveServiceBaseUrl, serviceErrorMessage } from "@luna/cli-support/service-client";
 import { authHelpText, authSubcommandHelpText } from "@luna/cli-support/help";
@@ -23,6 +23,7 @@ export async function runAuthCli(argv: readonly string[], env: Env): Promise<Cli
     const credentials = readCredentials(env);
     const serviceUrl = credentials?.serviceUrl ?? resolveServiceBaseUrl(env);
     if (credentials === undefined) {
+      const inactiveTurn = isInactiveTurnEnv(env);
       return {
         status: "ok",
         output: JSON.stringify({
@@ -30,6 +31,7 @@ export async function runAuthCli(argv: readonly string[], env: Env): Promise<Cli
           localCredentials: false,
           serviceUrl,
           valid: false,
+          ...(inactiveTurn ? { reason: "inactive_pty_turn" } : {}),
         }),
       };
     }

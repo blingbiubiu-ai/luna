@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   AgentProfileConnectionTester,
   buildConnectionTestDockerArgs,
   type AgentConnectionTestRequest,
 } from "../../src/agent-config";
+import { materializeConnectionTestRuntime } from "../../src/agent-config/agent-profile-connection-tester";
 
 describe("AgentProfileConnectionTester", () => {
   test("keeps stdin attached for the one-shot worker protocol", () => {
@@ -26,6 +30,22 @@ describe("AgentProfileConnectionTester", () => {
     expect(args[args.indexOf("-w") + 1]).toBe("/luna-runner/agent-profile-test");
     expect(args[args.indexOf("--entrypoint") + 1]).toBe("bun");
     expect(args.slice(-2)).toEqual(["luna-runner:latest", "/app/agent-runner/dist/job-main.js"]);
+
+    const ptyArgs = buildConnectionTestDockerArgs(
+      "test-pty-container",
+      {
+        image: "luna-runner:latest",
+        runnerType: "claude",
+        executionDriver: "pty",
+        model: "claude-sonnet-4-6",
+        prompt: "test",
+        env: {},
+        timeoutMs: 60_000,
+      },
+      "/host/executor/dist",
+    );
+    expect(ptyArgs).toContain("type=bind,src=/host/executor/dist,dst=/opt/luna-runtime/current,readonly");
+    expect(ptyArgs.slice(-2)).toEqual(["luna-runner:latest", "/opt/luna-runtime/current/job-main.js"]);
   });
 
   test("uses a disposable one-shot runner request without business operations", async () => {
@@ -38,10 +58,8 @@ describe("AgentProfileConnectionTester", () => {
     });
 
     const result = await tester.testSnapshot({
-      agentId: "connection-test-agent",
       profileId: "profile",
       revisionId: "revision",
-      activationSequence: 0,
       agentType: "codex",
       model: "gpt-5",
       resumeOnModelChange: true,
@@ -64,15 +82,21 @@ describe("AgentProfileConnectionTester", () => {
     expect(JSON.stringify(captured)).not.toContain("LUNA_ACCESS_TOKEN");
   });
 
-  test("scrubs submitted secrets from failures", async () => {
+  test("scrubs submitted secrets from failures and unwraps runner error envelopes", async () => {
     const tester = new AgentProfileConnectionTester({
-      execute: async () => ({ success: false, output: "bad token secret-value" }),
+      execute: async () => ({
+        success: false,
+        output: [
+          "---LUNA_OUTPUT_START---",
+          JSON.stringify({ status: "error", error: "Provider rejected token secret-value (401)" }),
+          "---LUNA_OUTPUT_END---",
+          "WARNING: platform mismatch",
+        ].join("\n"),
+      }),
     });
     const result = await tester.testSnapshot({
-      agentId: "connection-test-agent",
       profileId: "p",
       revisionId: "r",
-      activationSequence: 0,
       agentType: "claude",
       model: "model",
       resumeOnModelChange: true,
@@ -82,7 +106,36 @@ describe("AgentProfileConnectionTester", () => {
       configFingerprint: "c",
     });
     expect(result.success).toBe(false);
+    expect(result.message).toBe("Provider rejected token [REDACTED] (401)");
     expect(result.message).not.toContain("secret-value");
-    expect(result.message).toContain("[REDACTED]");
+    expect(result.message).not.toContain("LUNA_OUTPUT_START");
+  });
+
+  test("mounts runtime dist for stdio as well as pty and materializes bundled job-main.js with readable permissions", () => {
+    const stdioMounted = buildConnectionTestDockerArgs(
+      "test-stdio-mounted",
+      {
+        image: "luna-runner-developer:latest",
+        runnerType: "codex",
+        model: "deepseek-v4.1-flash",
+        prompt: "test",
+        env: {},
+        timeoutMs: 60_000,
+      },
+      "/host/runtime/abc",
+    );
+    expect(stdioMounted).toContain("type=bind,src=/host/runtime/abc,dst=/opt/luna-runtime/current,readonly");
+    expect(stdioMounted.slice(-2)).toEqual(["luna-runner-developer:latest", "/opt/luna-runtime/current/job-main.js"]);
+
+    const root = mkdtempSync(join(tmpdir(), "luna-conn-test-runtime-"));
+    try {
+      const first = materializeConnectionTestRuntime("console.log('v1');", root);
+      const second = materializeConnectionTestRuntime("console.log('v1');", root);
+      expect(second).toBe(first);
+      expect(readFileSync(join(first, "job-main.js"), "utf8")).toBe("console.log('v1');");
+      expect(statSync(join(first, "job-main.js")).mode & 0o444).toBe(0o444);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

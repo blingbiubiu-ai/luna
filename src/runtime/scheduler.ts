@@ -1,11 +1,12 @@
 import type {ResourceScope} from "@luna/host-runtime/scoped-runner-resources";
-import {ShadowPlacements, type BoundWorkerResolver} from "./shadow-placements";
+import {ShadowPlacements} from "./shadow-placements";
+import type {PlacementResolver} from "./placement-resolver";
 import { ContextPreparationManager } from "./context-preparation";
 import { CONTEXT_RESET_NOTICE, retryableDelivery } from "./delivery";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { Assignment, Credentials, EnvironmentHandle, JobSnapshot, isTerminal, JobRequest } from "@luna/runner-protocol";
+import { Assignment, Credentials, EnvironmentHandle, JobSnapshot, isTerminal, JobRequest, type EnvironmentSpec } from "@luna/runner-protocol";
 import { contentHash, ExecutionError, transaction, readPrivateJson, writePrivateJson, type SqlDatabase } from "@luna/execution-store";
 import { ExecutionClient, TokenAuthority, type RpcClient } from "@luna/execution-transport";
 import { SchedulerStore, type ScheduledJob } from "./scheduler-store";
@@ -21,9 +22,9 @@ interface PrivateCredential { credentialId: string; token: string; }
 interface PreparationReply { handle: unknown; controlCredential: PrivateCredential; }
 interface CancelPreparationReply { state: string; handle?: unknown; controlCredential?: PrivateCredential; }
 
-export type AllowedWorkers = (scope: ResourceScope, options?: {includePaused?: boolean}) => readonly string[];
+/** Expected waits before execution; these never count toward the preparation failure deadline. */
+const PREPARATION_WAIT_CODES = new Set(["capacity_exhausted", "context_busy", "preparation_cancellation_pending"]);
 
-/** Reconciles durable assignments; uncertain execution always stays on its original Worker. */
 export class RuntimeScheduler {
   readonly jobs: SchedulerStore;
   readonly events: RuntimeEventStore;
@@ -32,13 +33,25 @@ export class RuntimeScheduler {
   readonly placements:ShadowPlacements;
   readonly preparation: ContextPreparationManager;
   readonly mode: RuntimeModeController;
+  /** The container limits of a Shadow's environment: its placement snapshot, or the Runtime-wide defaults. */
+  resources(scope: ResourceScope): EnvironmentSpec["resources"] {
+    const override = this.resolver?.resources(scope);
+    if (!override) return this.config.resources;
+    return {
+      ...this.config.resources,
+      ...(override.cpus !== undefined ? { cpus: override.cpus } : {}),
+      ...(override.memory !== undefined ? { memory: override.memory } : {}),
+      ...(override.dataDiskGib !== undefined ? { dataDiskGib: override.dataDiskGib } : {}),
+      ...(override.systemDiskGib !== undefined ? { systemDiskGib: override.systemDiskGib } : {}),
+    };
+  }
   isContextFileBusy: (contextId: string) => boolean = () => false;
   private readonly inflight = new Set<string>();
   private stopping = false;
-  constructor(private readonly db: SqlDatabase, readonly config: RuntimeConfig, private readonly grants: TokenAuthority, readonly allowedWorkers?: AllowedWorkers,readonly preparationSettled?:(id:string)=>boolean,boundWorker?: BoundWorkerResolver) {
+  constructor(private readonly db: SqlDatabase, readonly config: RuntimeConfig, private readonly grants: TokenAuthority, readonly resolver?: PlacementResolver, readonly preparationSettled?: (id: string) => boolean) {
     this.jobs = new SchedulerStore(db); this.events = new RuntimeEventStore(db);
     this.workers = new WorkerRegistry(db, config.homeWorkerId); this.contexts = new ContextRouter(db, this.workers);
-    this.placements=new ShadowPlacements(db,this.workers,boundWorker);
+    this.placements = new ShadowPlacements(db, this.workers, resolver);
     this.preparation = new ContextPreparationManager(db, this);
     db.exec(`CREATE TABLE IF NOT EXISTS runtime_bindings (job_id TEXT PRIMARY KEY,body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runtime_released_jobs (job_id TEXT PRIMARY KEY);`);
@@ -101,6 +114,18 @@ export class RuntimeScheduler {
             current.placementState = "terminal"; current.terminalResult = { state: "failed", reason: code };
             this.jobs.save(current); this.events.append(job.jobId, "placement", current); return;
           }
+          if (!current.assignment && !current.cancelRequested && !PREPARATION_WAIT_CODES.has(code)) {
+            // Nothing has executed yet, so a persistent failure is settled instead of retried silently forever.
+            const since = current.preparationFailingSince ?? Date.now();
+            if (Date.now() - since >= this.config.preparationFailureTimeoutMs) {
+              current.failureReason = code; current.lastError = { code, at: Date.now() };
+              this.jobs.save(current);
+              const settled = this.jobs.cancel(job.jobId);
+              this.events.append(job.jobId, "placement", settled);
+              return;
+            }
+            if (current.preparationFailingSince === undefined) { current.preparationFailingSince = since; this.jobs.save(current); }
+          }
           if (current.lastError?.code === code) return;
           current.lastError = { code, at: Date.now() };
           if (current.workerId && current.placementState !== "terminal") current.placementState = "reconnecting";
@@ -160,7 +185,7 @@ export class RuntimeScheduler {
         if(current.job.resourceRevision!==prepared.resourceRevision)throw new ExecutionError(409,"resource_revision_changed");
         this.placements.require(prepared.scope,prepared.workerId,prepared.scope.placementGeneration,current.job.runnerContextId);
         const route=this.placements.bindContext(prepared.scope,current.job.runnerContextId,current.job.scopeKey,
-          this.allowedWorkers?.(prepared.scope)??[],current.job.projectId);
+          this.resolver?.allowedWorkers(prepared.scope)??[],current.job.projectId);
         this.contexts.requireCapacity(route.workerId);
         if (current.contextWorkerId && current.contextWorkerId !== route.workerId) {
           const previous = this.db.prepare("SELECT 1 FROM runtime_previous_preparations WHERE invocation_id=? AND worker_id=?")
@@ -176,7 +201,7 @@ export class RuntimeScheduler {
           this.jobs.save(current);
         }
         const reserved = this.jobs.reserve(id, route.workerId);
-        delete reserved.lastError;
+        delete reserved.lastError; delete reserved.preparationFailingSince;
         this.jobs.save(reserved);
         this.events.append(id, "placement", reserved);
         return reserved;
@@ -196,7 +221,7 @@ export class RuntimeScheduler {
           transaction(this.db, () => {
             const job = this.jobs.require(id);
             job.placementState = "terminal";
-            job.terminalResult = { state: "cancelled", reason: "cancelled_during_preparation" };
+            job.terminalResult = job.failureReason ? { state: "failed", reason: job.failureReason } : { state: "cancelled", reason: "cancelled_during_preparation" };
             delete job.lastError;
             this.jobs.save(job);
             this.events.append(id, "placement", job);
@@ -346,7 +371,7 @@ export class RuntimeScheduler {
 
   private prepareRequest(job: ScheduledJob) {
     return { requestId: `prep_${job.assignmentId}`, ...(job.job.resourceRevision ? { resourceRevision: job.job.resourceRevision } : {}), ...(job.job.projectId ? { projectId: job.job.projectId } : {}), occupant: { kind: "job", invocationId:job.job.invocationId,scope:job.job.scope, jobId: job.jobId, assignmentId: job.assignmentId, requestHash: job.requestHash, scopeKey: job.job.scopeKey, contextId: job.job.runnerContextId },
-      spec: { protocolVersion:2,scope:job.job.scope,resourceSelection:job.job.resources,environmentId: job.job.environmentId, scopeKey: job.job.scopeKey, mode: this.config.mode, imageDigest: this.workers.imageDigest(job.workerId!), callbackRuntimeId: this.config.runtimeId, resources: this.config.resources } };
+      spec: { protocolVersion:2,scope:job.job.scope,resourceSelection:job.job.resources,...(job.job.rootAccess ? { rootAccess: true } : {}),environmentId: job.job.environmentId, scopeKey: job.job.scopeKey, mode: this.config.mode, imageDigest: this.workers.imageDigest(job.workerId!), callbackRuntimeId: this.config.runtimeId, resources: this.resources(job.job.scope) } };
   }
   private ingestCredential(instanceId: string): PrivateCredential {
     const file = this.secretPath("ingest", instanceId);

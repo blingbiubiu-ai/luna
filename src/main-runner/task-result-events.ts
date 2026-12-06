@@ -6,7 +6,7 @@ import { taskReportForRun } from "@/tasks/task-report-store";
 import { runnerAnswers } from "@/messaging/runner-answer";
 import { taskResultMessageOrigin } from "@/runners/main-invocation-registry";
 import { sessionDispatcherFor } from "@/sessions/session-dispatcher";
-import { sessionTriggers } from "@/data/schema";
+import { runnerOperations, sessionTriggers } from "@/data/schema";
 import { createHash } from "node:crypto";
 
 import { and, asc, desc, eq, ne } from "drizzle-orm";
@@ -15,6 +15,7 @@ import { artifactizeLocalFileReferencesInValue } from "@/artifacts/local-file-ar
 import type { TaskSubscription } from "@/tasks/types";
 import type { TaskRunNotificationService } from "@/tasks/task-run-notification-service";
 import type { NormalizedInboundMessage } from "@/channels";
+import { lookupChannelSurfaceKind } from "@/channels/directory-store";
 import type { DrizzleDB } from "@/data";
 import {
   taskRuns,
@@ -28,11 +29,12 @@ import {
   type NotificationAttempt,
 } from "@/messaging/notifications/notification-attempt-store";
 import { RunnerContextStore } from "@/runners/runner-context-store";
-import type { WorkReplyChannel } from "@/work/types";
+import { ensureTurnDeltaPack } from "@/context";
+import type { ReplyChannel } from "@/channels/outbound";
 import { createLogger, uuid } from "@/shared";
 
 import { MainRunnerContextBuilder } from "./context-builder";
-import type { MainRunner } from "./main-runner";
+import { MainRunnerFreshLaunchReplayRequiredError, type MainRunner } from "./main-runner";
 import type {
   TaskResultForMainRunner,
   MainRunnerInput,
@@ -49,7 +51,7 @@ export interface TaskResultEventPublisherOptions {
   readonly mainRunner: Pick<MainRunner, "run">;
   readonly channelForSubscription: (
     subscription: TaskSubscription,
-  ) => WorkReplyChannel | undefined;
+  ) => ReplyChannel | undefined;
   readonly taskRunNotifications?: Pick<
     TaskRunNotificationService,
     "onRunCompleted" | "onRunFailed"
@@ -67,7 +69,7 @@ export class TaskResultEventPublisher {
   private readonly _mainRunner: Pick<MainRunner, "run">;
   private readonly _channelForSubscription: (
     subscription: TaskSubscription,
-  ) => WorkReplyChannel | undefined;
+  ) => ReplyChannel | undefined;
   private readonly _taskRunNotifications:
     | Pick<TaskRunNotificationService, "onRunCompleted" | "onRunFailed">
     | undefined;
@@ -159,7 +161,21 @@ export class TaskResultEventPublisher {
       try {
         await sessionDispatcherFor(this._db).dispatch(
           { kind: "task_result", sessionId: subscription.session_id },
-          () => this._executeForSubscription({ result: eventRow.result, subscription }),
+          async () => {
+            const origin = {
+              originId: taskResultMessageOrigin(eventRow.result.taskRunId, subscription.session_id),
+              sessionId: subscription.session_id,
+              runnerKind: "main" as const,
+            };
+            try {
+              await this._executeForSubscription({ result: eventRow.result, subscription });
+              new InvocationStore(this._db).finishOrigin(origin, () => {});
+            } catch (error) {
+              if (error instanceof RuntimeDetachedError) throw error;
+              new InvocationStore(this._db).finishOrigin(origin, () => {});
+              throw error;
+            }
+          },
         );
         const latestAttempt = this._attempts.requireById(attempt.id);
         if (latestAttempt.status === "sent") {
@@ -235,13 +251,10 @@ export class TaskResultEventPublisher {
     });
     const attempt = claim.attempt;
     const recovering = new InvocationStore(this._db).findActive({ runnerKind: "main", sessionId: input.subscription.session_id, originId: taskResultMessageOrigin(result.taskRunId, input.subscription.session_id) });
-    if (!recovering && attempt.status === "sent" && attempt.outbound_id !== null) {
+    if (!recovering && (attempt.status === "skipped" || (attempt.status === "sent" && attempt.outbound_id !== null))) {
       return true;
     }
     if (!recovering && this._completeCommandReply(input.result, input.subscription, attempt)) return true;
-    const context = this._contextBuilder.buildForSession(
-      input.subscription.session_id,
-    );
 
     const channel = this._channelForSubscription(input.subscription);
     if (channel === undefined) {
@@ -260,7 +273,13 @@ export class TaskResultEventPublisher {
     await this._runMain({
       result,
       subscription: input.subscription,
-      context,
+      attemptId: attempt.id,
+      triggerId:
+        this._db
+          .select({ id: sessionTriggers.id })
+          .from(sessionTriggers)
+          .where(eq(sessionTriggers.dedupeKey, dedupeKey))
+          .get()?.id ?? attempt.id,
     }).catch(
       (err) => {
         if (err instanceof RuntimeDetachedError) throw err;
@@ -282,8 +301,28 @@ export class TaskResultEventPublisher {
     );
 
     if (this._completeCommandReply(input.result, input.subscription, attempt)) return true;
+    if (this._mayEndSilently(input.result, input.subscription)) {
+      this._attempts.markSkipped(attempt.id);
+      return true;
+    }
     this._attempts.markFailed(attempt.id);
     throw new Error("Main Runner completed without submitting the task result through a message command");
+  }
+
+  /**
+   * A result needs a reply unless nobody is waiting on it: Main started the run
+   * as a quiet background check, or in this turn Main already sent the Task on
+   * (update, restart or cancel), so the work continues there.
+   */
+  private _mayEndSilently(result: TaskResultForMainRunner, subscription: TaskSubscription): boolean {
+    const run = this._db.select({ input: taskRuns.input_snapshot }).from(taskRuns).where(eq(taskRuns.id, result.taskRunId)).get();
+    if ((run?.input as { quiet?: unknown } | null | undefined)?.quiet === true) return true;
+    const origin = taskResultMessageOrigin(result.taskRunId, subscription.session_id);
+    return this._db.select().from(runnerOperations)
+      .where(and(eq(runnerOperations.sessionId, subscription.session_id), eq(runnerOperations.originId, origin))).all()
+      .some(row => row.status === "applied"
+        && (row.request.kind === "task.update" || row.request.kind === "task.restart" || row.request.kind === "task.cancel")
+        && row.request.payload.taskId === result.taskId);
   }
 
   private _completeCommandReply(
@@ -382,36 +421,109 @@ export class TaskResultEventPublisher {
   private async _runMain(input: {
     readonly result: TaskResultForMainRunner;
     readonly subscription: TaskSubscription;
-    readonly context: ReturnType<
-      MainRunnerContextBuilder["buildForSession"]
-    >;
+    readonly attemptId: string;
+    readonly triggerId: string;
   }): Promise<MainRunnerCompletion> {
-    const runnerContext = this._runnerContexts.resolveForSession(
-      input.subscription.session_id,
-      this._runnerType(input.subscription.session_id),
-    );
-    const mainRunnerInput: MainRunnerInput = {
-      type: "task_result",
-      sessionId: input.subscription.session_id,
-      taskId: input.result.taskId,
-      result: { ...input.result, artifactRefs: taskResultArtifactRefs(this._db, input.result.taskId, input.result.artifactIds) },
-      context: input.context,
+    const runOnce = async () => {
+      const runnerContext = this._runnerContexts.resolveForSession(
+        input.subscription.session_id,
+        this._runnerType(input.subscription.session_id),
+      );
+      const includeLaunchSeed = runnerContext.runner_session_id === null;
+      const baseSeedBuild = includeLaunchSeed
+        ? this._contextBuilder.buildForSessionWithEntries(
+            input.subscription.session_id,
+            {
+              includeLaunchSeed: true,
+              createdForInvocationId: input.triggerId,
+            },
+          )
+        : undefined;
+      const launchSeedEntryIds = new Set(baseSeedBuild?.contextEntryIds ?? []);
+      const deltaPackId = ensureTurnDeltaPack({
+        db: this._db,
+        sessionId: input.subscription.session_id,
+        invocationId: input.triggerId,
+        runnerContext,
+        turnFlavor: "task_result",
+        launchSeedEntryIds,
+      });
+      const context = this._contextBuilder.buildForSession(
+        input.subscription.session_id,
+        {
+          includeLaunchSeed,
+          createdForInvocationId: input.triggerId,
+          ...(deltaPackId !== undefined ? { deltaContextPackIds: [deltaPackId] } : {}),
+        },
+      );
+      const taskOrigin = this._db
+        .select({
+          creatorUserId: tasks.creator_user_id,
+          sourceMessageId: tasks.source_message_id,
+        })
+        .from(tasks)
+        .where(eq(tasks.id, input.result.taskId))
+        .get();
+      const surfaceKind = input.subscription.thread_key !== null
+        ? "thread"
+        : input.subscription.group_id !== null
+          ? lookupChannelSurfaceKind(this._db, {
+              type: input.subscription.channel_type,
+              id: input.subscription.channel_id,
+            }, input.subscription.group_id) ?? "group"
+          : input.subscription.channel_type === "dashboard"
+            ? "p2p"
+            : undefined;
+      const mainRunnerInput: MainRunnerInput = {
+        type: "task_result",
+        sessionId: input.subscription.session_id,
+        taskId: input.result.taskId,
+        ...(surfaceKind === "p2p" || surfaceKind === "group" || surfaceKind === "thread"
+          ? { surface: surfaceKind }
+          : {}),
+        ...(taskOrigin?.creatorUserId ? { requesterUserId: taskOrigin.creatorUserId } : {}),
+        ...(taskOrigin?.sourceMessageId ? { sourceMessageId: taskOrigin.sourceMessageId } : {}),
+        result: {
+          ...input.result,
+          artifactRefs: taskResultArtifactRefs(this._db, input.result.taskId, input.result.artifactIds),
+        },
+        context,
+      };
+      return await this._mainRunner.run({
+        input: mainRunnerInput,
+        runnerContext,
+        turnId: input.triggerId,
+      });
     };
-    const completion = await this._mainRunner.run({
-      input: mainRunnerInput,
-      runnerContext,
-    });
-
-    return completion;
+    try {
+      return await runOnce();
+    } catch (error) {
+      if (error instanceof MainRunnerFreshLaunchReplayRequiredError) {
+        return await runOnce();
+      }
+      throw error;
+    }
   }
 
   private _activeStatusCardSubscriptions(taskId: string): TaskSubscription[] {
+    const taskRow = this._db
+      .select({ primarySessionId: tasks.primary_session_id })
+      .from(tasks)
+      .where(eq(tasks.id, taskId))
+      .get();
+    const primarySessionId = taskRow?.primarySessionId ?? null;
     return this._db
       .select()
       .from(taskSubscriptions)
       .where(eq(taskSubscriptions.task_id, taskId))
       .orderBy(asc(taskSubscriptions.id))
-      .all();
+      .all()
+      .filter((subscription) =>
+        primarySessionId === null
+          ? true
+          : subscription.session_id === primarySessionId ||
+            subscription.notification_level !== "none",
+      ) as TaskSubscription[];
   }
 
   private _relatedUserIdForTask(taskId: string): string | undefined {
@@ -435,7 +547,12 @@ export class TaskResultEventPublisher {
       },
       surface: {
         externalId: subscription.group_id ?? subscription.channel_id,
-        kind: subscription.group_id !== null ? "group" : "unknown",
+        kind:
+          lookupChannelSurfaceKind(
+            this._db,
+            { type: subscription.channel_type, id: subscription.channel_id },
+            subscription.group_id,
+          ) ?? (subscription.group_id !== null ? "group" : "unknown"),
       },
       ...(subscription.thread_key !== null
         ? {
@@ -564,7 +681,7 @@ export class TaskResultEventPublisher {
         asc(notificationAttempts.id),
       )
       .all()
-      .filter((attempt) => attempt.status !== "sent");
+      .filter((attempt) => attempt.status !== "sent" && attempt.status !== "skipped");
   }
 
   private _taskResultEventForAttempt(

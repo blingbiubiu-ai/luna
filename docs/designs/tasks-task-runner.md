@@ -31,6 +31,7 @@ A Task Run is one execution turn for the Task subagent. It owns:
 
 - `new`
 - `running`
+- `waiting` (suspended cleanly while waiting on an open `Request` to Main or a scheduled `tasks pause --wake-in` timer; container released, `runner_session_id` preserved for `--resume`)
 - `completed`
 - `failed`
 - `cancelled`
@@ -41,30 +42,30 @@ Workflow statuses such as `INVESTIGATING`, `RESOLVED`, and `ESCALATED` are not p
 
 Typical lifecycle:
 
-1. Main Runner requests task creation or update through `luna task create|update|restart` , while the Main process is still running.
+1. Main Runner requests task creation or update through `luna tasks create|update|restart`, while the Main process is still running.
 2. Runtime persists the task, source context pack, and dispatch marker.
-3. Task Run Supervisor creates an initial or restart run.
-4. Task Runner materializes the prompt and begins execution.
-5. The runner calls tools, queries knowledge, invokes plugin operation commands, or writes workspace files.
+3. Task Run Supervisor creates an initial, restart, or resume run.
+4. Task Runner materializes the prompt (`<task>`, `<launch_context>` / `<update_context>`, `<task_events>`, `<user_input>`, `<completion>`) and begins execution.
+5. During multi-stage work, Task Runner may send non-terminal milestone updates (`luna say --to main`), ask mid-run non-blocking or blocking questions (`luna ask --to main [--wait 60s]`), or suspend while waiting on external CI/jobs (`luna tasks pause [--wake-in <duration>] --reason "..."`).
 6. User-visible files are registered through `luna artifacts register <path>`.
-7. When the Task Run completes, Runtime updates task status, timeline, enabled status cards, and result delivery.
+7. When the Task achieves its goal and calls `luna tasks report`, Runtime updates task status to `completed`, timeline, enabled status cards, and result delivery.
 
-Each Task Run stores source context packs, materialized prompt, runner context, timeline events, final report/artifacts, and terminal status.
+Each Task Run stores source context packs, materialized prompt, runner context, timeline events, pause reason / final report artifacts, and terminal or `waiting` status.
 
-## Supplemental Input
+## Supplemental Input (`say --to task:<id>` vs. `tasks update`)
 
-Task supplemental messages are selected by Main Runner task commands, not by keyword detection. If the Main Runner calls `luna task update`, Runtime treats the message as valuable context appended to the Task subagent and starts a new Task Run.
+Supplemental input from Main uses two distinct channels depending on urgency:
 
-Current behavior:
-
-- If there is no active run, supplemental input creates a new restart run immediately.
-- `TaskRunSupervisor.restartTaskRun()` validates the source and records the update context together with its timeline event. If preparation succeeds, it cancels the active run and starts the replacement.
-- A manual restart with no source message stores the supplied text as a fact in the task's update context pack.
-- The old run must not overwrite the new run's terminal status or final report.
-- `luna task list` takes the Agent scope from `LUNA_AGENT_ID` or `--agent-id`.
-  Service applies the caller's existing permissions to task reads.
-- For status/progress questions, Main reads `luna task get --task-id TASK_ID` and replies with `luna messages send`, without starting another run.
-- `luna task update` supplements or corrects task context and starts a new run; `luna task restart` retries with existing information unchanged. Both cancel any active run.
+- **Soft runtime inbox (`luna say --to task:<id>`)**: appends a `peer_message` event to `task_inbox_events` without aborting an active Task Run. Executor wires native `PostToolUse` (locally throttled to once per 15s via a file stamp, injecting `<task_events>` via `additionalContext` only when unread events exist) and `Stop` (blocking premature exit up to 2 times per run if unread events arrived or if the model forgot `tasks report` / `tasks pause` / open `Request`) hooks for both Claude Code and Codex in both `subprocess` and `pty` modes. `TaskReportService.submit` and `pause` also guard against unread inbox events (`409 unread_updates_pending`). If the Task is currently `waiting`, `say --to task:<id>` automatically resumes it.
+- **Preemptive restart (`luna tasks update`)**: used when changed direction, conflicting facts, or new attachments (`sourceMessageIds`) make keeping the current run wasteful. `TaskRunSupervisor.restartTaskRun()` records a `task_update` context pack, cancels any active run, and starts a replacement run (`--resume` receives all unseen `task_update` packs recorded since the last delivered run on that `runnerContextId`).
+- `luna tasks restart` retries a failed or cancelled task with existing information unchanged.
+- `luna tasks cancel` cancels an active `running` run or transitions a suspended `waiting` task directly to `cancelled` (clearing `wake_at`, `wake_reason`, and `block_reason`).
+- **Primary session vs. Watcher sessions (`luna tasks transfer | watch | unwatch`)**:
+  - Every Task has **1 primary session** (`tasks.primary_session_id`) and **0..N subscribed sessions** (`task_subscriptions`). Task Runner mid-run communication (`luna say --to main`, `luna ask --to main`) routes exclusively to `primary_session_id`.
+  - `luna tasks transfer --task-id <id> --to <address> [--origin-notify none|result_only|major_updates]` atomically switches `primary_session_id` and progress-card ownership to the target session without interrupting any active `TaskRun`, while retaining the previous primary session in `task_subscriptions` as a **silent watcher** (`notification_level = "none"`) by default, or `"result_only"` / `"major_updates"` when requested.
+  - `luna tasks watch --task-id <id> [--to <address>] [--notify none|result_only|major_updates]` and `luna tasks unwatch` attach, adjust, or remove watcher sessions within the same Shadow.
+  - Watcher notification levels: `none` (silent on-demand inspection via `tasks list/get/progress`, zero status cards and zero terminal `task_result` wakeups), `result_only` (no intermediate status cards, automatic terminal `task_result` delivery on completion/failure), and `major_updates` (both status cards and terminal `task_result`).
+- For status/progress questions, Main reads `luna tasks get --task-id TASK_ID` and replies directly without starting another run.
 
 ## Launch Prompt
 
@@ -103,11 +104,27 @@ Workspace-local paths are runtime facts:
 
 Task Runner uses the same fixed container execution model as Main Runner and runs through `ContainerAgentRunner`.
 
-The supervisor resolves the active Dashboard Agent Profile when a run begins,
-not when a task was originally queued. Provider/model resume compatibility is
-then checked lazily against the selected task runner context.
+The supervisor resolves the effective Agent Profile when a run begins,
+not when a task was originally queued: if the Task has an enabled `task_role_id`
+(`agent_task_roles`), `resolveTaskExecutionSnapshot` uses that role's validated
+profile revision; otherwise it uses the Agent's fixed Task default model
+(`agent_task_default_models`), then falls back to the Shadow's fixed selection or
+the Agent's active profile. When an Agent has enabled Task Roles, Main receives
+a compact `<task_roles>` catalog (`role`, `name`, `description`, `model`) and
+may select or switch one via `luna tasks create` (`role`) or `luna tasks update`
+(`role` or `null`). Optional `prompt_instructions` on a Task Role are reserved
+and injected as `<role_instructions>` when present. Provider/model resume
+compatibility is then checked lazily against the selected task runner context.
 
-Task Jobs use the scope `task:<task-id>:<runner-type>` and carry the task and Task Run IDs in their Job credentials. In isolated mode, Worker provides a container for the scope. In shared mode, Task uses the common Executor. Both modes use the public HOME and a task-specific working directory. Runtime and Executor serialize executions for the same context. Worker retains context data after container reaping.
+One Task run may take as long as the platform allows: the platform setting
+`execution.taskTimeoutMs` (1 to 10080 minutes, default 600 minutes / 10 hours; Dashboard `/platform/settings` → 运行与重试)
+becomes the Job's `timeoutMs` when the run's Job is created
+(`jobTimeoutMs` in `src/runners/runtime-agent-transport.ts`). Executor stops a
+run that passes it with `execution_timeout`; the run fails, Main is told, and
+the Task can be restarted. A changed setting applies to runs started afterwards.
+Main turns keep the platform-wide `execution.containerTimeoutMs` setting (`platform_settings`, managed on Dashboard `/platform/settings`).
+
+Task Jobs use the scope `task:<task-id>:<runner-type>` and carry the task and Task Run IDs in their Job credentials. In isolated mode, Worker provides a container for the scope. In shared mode, Task uses the common Executor. Both modes use the public HOME and a task-specific working directory. Runtime and Executor serialize executions for the same context: `executeTaskRun` waits for any superseded (`revoked`) invocation of the Task to settle before resolving `runnerContext` and materializing the next run's prompt, and `ContextPreparationManager` returns retryable `503 context_busy` while a prior invocation's job on the same Worker is still draining. Worker retains context data after container reaping.
 
 ## Artifact Output Contract
 
@@ -144,7 +161,8 @@ Status card body comes from runner/LLM output, while artifact links come from pe
 - Runner output explains the conclusion, process, and next steps.
 - Task artifact list provides complete reports, images, files, and previewable resources.
 - Status cards display operational progress and terminal status.
-- Main reads the internal report and sends the user-facing answer through `luna messages send`, including for short answers such as weather results.
+- Main reads the internal report and sends the user-facing answer as its final reply or through `luna say --purpose answer`, including for short answers such as weather results.
+- Scheduled background inspections (`task.run` schedules) invoke `TaskRunSupervisor.restartTaskRun` directly with `quiet: true` so routine runs execute without waking Main first; when a quiet run finds something actionable, its report wakes Main or is picked up by the Shadow's heartbeat.
 
 Do not require the LLM to manually assemble complete report links. When a task has artifact outputs, the notification layer can append links deterministically.
 
@@ -157,6 +175,13 @@ On failure:
 - Aborted or no-longer-active runs must not overwrite current state.
 - Runtime recovery should mark interrupted runs failed instead of blindly rerunning them.
 - Status cards and result notifications should be reconstructable from persisted task state.
+- A Service restart reattaches a run whose Job is still executing. The run's
+  invocation keeps the Agent configuration it started with, so a newer Service
+  that describes that configuration differently still reattaches it.
+- A submitted report finishes the run. When Service cannot follow the run's Job,
+  it revokes the invocation, the recovery pump cancels and drains the Job to a
+  terminal state, and the run then completes with the report; it is never
+  cancelled or left running.
 - Live provider recovery may continue a Task Runner only after the runner
   protocol has emitted a completed-work checkpoint. Before the first
   checkpoint, a transient provider failure is terminal for that Task Run so
@@ -185,16 +210,33 @@ The transaction removes the task, runs, participants, subscriptions, task timeli
 
 Deleted Task references remain visible in the Dashboard. Before removing a task, deletion records only task/session/source-message IDs in `deleted_task_references` (no title, report or execution content). Session lists, session headers, message tags and status/result cards project these relationships as `status=deleted`, with the fixed label “Task deleted” and no task detail link. Historical message text is preserved. Task links in Markdown are replaced with the same non-clickable placeholder when they point to a deleted local task; external-site links remain unchanged. Historical cards and later links can also resolve deletion from `task_deletions`, so older deletions with surviving message references are recognized. Deleting a session removes its retained reference edges. Task detail APIs continue returning 404 after deletion; the placeholder is a reference projection, not a retained Task object.
 
-## User communication boundary
+## User communication boundary & multi-stage interaction
 
-Task Runner communicates findings, missing information and final reports to Main
-through its internal task execution/report flow. It cannot use the runner message
-API to address users. Main asks the user and receives their answer, then chooses
-the task command that supplies further context to the Task.
+Task Runner never addresses external chat surfaces directly; all communication
+goes through Main (`--to main`):
+
+- **Non-terminal milestone updates (`luna say --to main`)**: wakes subscribing
+  Main (`peer_message`) with intermediate findings or registered artifacts while
+  the Task container keeps running.
+- **Mid-run questions & approvals (`luna ask --to main --text ... [--wait 60s]`)**:
+  opens a correlated `Request` (`request_opened` on Main). When independent parallel
+  work exists, omitting `--wait` lets the Task keep working and receive Main's
+  `request_update` mid-run via `<task_events>` (`PostToolUse` / `Stop` hooks). When
+  blocked, `--wait` returns immediately in the same container if Main settles in time
+  (marking the `task_inbox_events` row delivered); otherwise the Task exits cleanly
+  into `waiting` state (`block_reason = "waiting_user"`), releasing the container
+  until Main settles via `luna ask reply <id> --done|--declined --text '...'`, which
+  writes `request_update` to `task_inbox_events` and automatically `--resume`s the Task.
+- **Timed external waits (`luna tasks pause [--wake-in <duration>] --reason "..."`)**:
+  sets `tasks.wake_at` and `block_reason = "waiting_external"`, releasing the
+  container cleanly (`status = "waiting"`). `TaskRunSupervisor.sweepDueWakeups`
+  automatically resumes the Task when `wake_at` arrives.
+- **Final report (`luna tasks report --stdin`)**: reserved exclusively for final
+  Task completion (`--waiting` is removed).
 
 A completed run with status cards enabled updates its operational status card with a neutral completion
-notice. Main receives the task-result event and sends the user-facing explanation
-with `luna messages send --purpose answer`; terminal Main output is not re-sent.
+notice (a suspended `waiting` run updates its status card with the pause reason). Main receives the `task_result` event in `<events>` and sends the user-facing explanation
+as its final reply or with `luna say --purpose answer`; terminal Main output is suppressed when an early CLI answer already owns delivery.
 The result publisher correlates this command with its notification attempt and
 avoids duplicate delivery during recovery.
 
@@ -214,31 +256,51 @@ command source makes supervisor dispatch and restart idempotent. Clarification
 state clears when a task is created. Updates require task ownership or an existing
 subscription in the current conversation.
 
-## Task report command and execution completion
+## Task report, pause, and native CLI hooks
 
-Task calls `luna task report --request-id ID --stdin` with plain report text;
-`--text REPORT` is also supported. `luna task report status COMMAND_ID`
-reads its receipt. These use `POST /api/runner/task-reports` and
-`GET /api/runner/task-reports/:id`. Only the current active Task invocation
-may submit or inspect its report; Main and Work cannot use this capability.
+Task calls `luna tasks report --stdin` with plain report text (`--text REPORT`
+is also supported; CLI derives `Idempotency-Key` automatically), or suspends via
+`luna tasks pause [--wake-in <duration>] --reason "..."`. `luna commands status COMMAND_ID`
+reads receipts (`POST /api/runner/task-reports`, `POST /api/runner/task-reports/pause`,
+and `GET /api/runner/commands/:id`). Only the current active Task invocation may
+submit a report or pause; Main cannot use this capability.
 
-A transaction persists the managed report artifact, task artifact, immutable
+Before accepting `submit` or `pause`, `TaskReportService` checks `task_inbox_events`
+for unread updates (`409 unread_updates_pending`), ensuring the model sees any
+late notes or settled `Request` answers before closing out.
+
+A report transaction persists the managed report artifact, task artifact, immutable
 `task_report_commands` receipt, run report reference and per-subscription
-task-result outbox entries. One report is accepted per run; identical request
-ID and text retries return the same receipt, while changes conflict.
-The publisher wakes Main immediately after commit, before Task process exit.
-Task still cannot address users. Main sends the user-facing message.
+task-result outbox entries. One report is accepted per run; identical retries
+return the same receipt, while changes conflict. The publisher wakes Main
+immediately after commit, before Task process exit.
 
-Task ends with `LUNA_NOTHING_TO_SEND`. A sentinel without an accepted report
-fails execution; terminal prose never becomes a report. The run stays running
-until process settlement. Once accepted, the report survives later process
-errors and startup recovery completes the run from its durable receipt.
-Existing notification deduplication prevents a second delivery on settlement.
-A superseded run cannot publish over the current run.
+Task terminal output is ignored (`terminalOutputMode: "ignored_use_tasks_report"`—no
+`LUNA_NOTHING_TO_SEND` sentinel is required). Completing a run without an
+accepted `luna tasks report`, `luna tasks pause`, or an open `Request` from the
+Task fails execution; terminal prose never becomes a report. Executor wires
+native `PostToolUse` (15s local file-stamp throttle) and `Stop` (up to 2 blocks
+per run) hooks (`apps/executor/src/task-hooks.ts` + `luna internal task-hook`)
+for both Claude Code and Codex so unread inbox events are injected mid-run and
+forgotten `tasks report` / `tasks pause` calls are caught before process exit.
+Once accepted, a report survives later process errors and startup recovery
+completes the run from its durable receipt. A superseded run cannot publish over
+the current run.
 
-Missing information is included in this final command report. Main asks the
-user, receives the answer and starts a new run with `tasks update`. Mid-run
-question/suspend/resume is not implemented.
+### Quiet runs and results without a reply
+
+`luna task update` and `luna task restart` accept `quiet: true` for a background
+check nobody is waiting on. It is stored in the run's input snapshot and does
+not affect the progress card, which `sendStatusCard` controls separately.
+
+A task-result turn normally has to produce an answer message; a turn that ends
+without one fails its delivery and is retried on recovery. Two cases settle
+without a message (`TaskResultEventPublisher._mayEndSilently`): the run was
+quiet, or during that turn Main applied a `task.update`, `task.restart` or
+`task.cancel` for the same Task, so the work continues there. The notification
+attempt is then marked `skipped`, a terminal state recovery does not retry.
+Whether a quiet check found something worth saying is Main's judgment; the
+instructions tell it to reply whenever it did.
 
 
 ## Explicit topic binding and optional status cards
@@ -257,8 +319,12 @@ and writes a `thread_launch` context pack inside the operation transaction.
 The anchor is automatically included. Source messages keep their original
 ownership and are not resent. The operation receipt includes `targetSessionId`.
 This provision step sends no message. Source Main submits a `messages handoff`
-(`session.invoke`) containing the complete request to the returned session. It
-neither sends the topic opening nor creates the topic Task. The target Main is
+(`session.invoke`) containing the request and request-specific context (without
+repeating standing `<soul>` / `<memory>` rules) to the returned session. It
+neither sends the topic opening nor creates the topic Task; when the topic is
+anchored to the current turn's group message and the handoff is accepted, source
+Main finishes with `LUNA_NOTHING_TO_SEND` so the group does not receive a second
+acceptance alongside the topic reply. The target Main is
 invoked through the existing per-session dispatcher with the selected history.
 It first sends its opening answer through CLI in its own session; once delivery
 is confirmed it creates the Task there, omitting `sessionId`. The opening makes
@@ -273,8 +339,9 @@ this topic orchestration uses the receiving Main's current session. Without a
 session ID the task stays in the current session;
 task creation never creates a topic. `sendStatusCard` defaults to true.
 The subscription stores `notification_level=none` for disabled cards and
-`major_updates` for enabled cards. Existing subscription preferences remain
-unchanged on update/restart. Existing historical subscriptions retain their
+`major_updates` for enabled cards. `luna task update` and `luna task restart` accept the same
+`sendStatusCard`: when given, it sets the subscription's level from that run
+on; when omitted, the existing preference is kept. Existing historical subscriptions retain their
 prior setting.
 
 Runtime owns the lifecycle of enabled cards in the bound session. Root-session
@@ -322,6 +389,10 @@ including a resend, returns that receipt without sending another card.
 
 ### Task progress presentation
 
+Current incremental updates, durable tool rows, adapter projections and Native
+delivery budgets are defined in [Progress notifications](progress-notifications.md).
+Tools and public text share the Task timeline; each tool updates one row.
+
 Task creation accepts `sendStatusCard` (true by default) and
 `statusCardStyle: "card" | "native"` (default native for new tasks; existing subscriptions retain their style). `tasks status-card` accepts
 `--style card|native` / JSON `style`. Omitting style retains the current choice;
@@ -344,13 +415,17 @@ change Task execution outcomes. There is no silent style fallback.
 Native entries contain only public assistant text and tool names with stable
 call IDs. Thinking blocks, full tool argument objects and raw tool results are excluded.
 Historical unmarked timeline entries are not exported to native bubbles. The
-Feishu heading is provider-controlled; the task name is the first entry and the
-closing explanation is a final entry before completion. Failed/cancelled runs
-complete with `error`, successful runs with `done`. The dashboard retains its
+Feishu heading is provider-controlled; only real tool calls and public
+assistant commentary are emitted during execution, and a closing explanation is
+appended only for non-completed terminal states (failed, cancelled, waiting, or
+blocked). Failed/cancelled runs complete with `error`, while completed and
+waiting runs complete with `done`. The dashboard retains its
 common status-card projection and records the provider presentation style.
 
 Tool progress is preserved structurally from the CLI provider through the
-Executor/Runtime stream, `RunnerOutputState`, and Task timeline. Provider adapters
+Executor/Runtime stream, `RunnerOutputState`, and the transient progress sender.
+Tool starts insert `runner.tool` rows and results update those rows; public
+Assistant text remains separate `runner.step` rows. Provider adapters
 emit ordered public text, tool-start (call ID, name, display title), and tool-result
 (call ID, outcome) events. Results also emit the existing retry checkpoint;
 progress is never appended to the Runner's final answer. Claude mixed content
@@ -362,11 +437,14 @@ to 80 characters. Codex MCP argument JSON is decoded before extraction. Missing
 subjects retain the category label; no extra model generation is requested.
 
 The Feishu renderer attaches tools to the most recent text node, selects a
-category icon/title, and sends `TOOL_CALL_RESULT` for completion. Open tools and
+category icon/title, and sends `TOOL_CALL_RESULT` for completion. Each tool group
+between text nodes displays at most 10 tool calls followed by a single `...`
+node, resetting when the next public text node arrives. Open tools and
 the latest parent node are checkpointed across restarts. Terminal transitions
-close unresolved tool nodes without claiming success. Successful runs send
-`REASONING_END` then `RUN_FINISHED`; failed/cancelled runs use explicit error
-completion (never `RUN_FINISHED`, which Feishu treats as success). Ambiguous
+close unresolved tool nodes without claiming success. Successful, waiting, and cancelled runs send
+`REASONING_END` then `RUN_FINISHED` (non-completed runs append a terminal note
+before closing so interruptions do not display as failures); failed runs use
+explicit error completion (never `RUN_FINISHED`, which Feishu treats as success). Ambiguous
 terminal appends retain the existing explicit completion recovery path. Native
 headings and disclosure controls remain managed by the Feishu client.
 
@@ -375,19 +453,13 @@ prompt does not require additional narration for progress display. Concrete tool
 progress should be derived from structured tool events by the runtime.
 
 Tool classification and Chinese labels are shared by the provider adapters and
-Feishu renderer in `tool-display.ts`. Subject extraction uses an explicit field
-priority, including full paths,
-`Url`, `toolAction`, `toolSummary`, and `prompt`; display is capped at 80 characters.
+Feishu renderer in `tool-display.ts`. Commands prefer human-readable
+`description`/`toolSummary`/`toolAction`/`subject` over raw command text; file
+tools display the file basename (`读取 <name>` / `写入 <name>` / `编辑 <name>`);
+search/fetch tools format `搜索 <query>` / `访问 <url>`; display is capped at 80
+characters.
 Luna retains credential redaction before display and its existing result-status
 protocol. Tool classification does not use assistant prose or generated labels.
-
-### Work final replies
-
-Work accepts successful final text or a luna.reply presentation document through
-Service's shared final-reply handler. A CLI answer already accepted for the turn
-suppresses duplicate terminal delivery. Progress cards report execution complete
-and answer submitted, not provider-confirmed delivery. Task report commands and
-Task internal terminal report semantics are unchanged.
 
 
 ### Explicit task cancellation
@@ -395,8 +467,8 @@ Task internal terminal report semantics are unchanged.
 Main resolves the intended Task from the conversation for both `/stop` and
 natural-language stop requests. If the target is ambiguous it asks the user;
 there is no automatic whole-session cancellation or special `/stop` bypass.
-Main calls `luna task cancel --request-id ID --json '{"taskId":"...","reason":"..."}'`.
-The command uses the existing conversation scope checks and operation ledger.
+Main calls `luna tasks cancel --json '{"taskId":"...","reason":"..."}'`.
+The command uses the existing conversation scope checks and operation ledger, with deterministic invocation-scoped idempotency and unified inspection via `luna commands status <id>`.
 Preparation freezes the active Run ID, so replay cannot cancel a later explicit
 restart. A run already completed/failed is unchanged (`cancelled: false`).
 
@@ -408,3 +480,17 @@ The existing progress card closes with cancellation text, without the restart
 phrase “New supplemental information received”. The command acknowledgment confirms cancellation requested;
 physical process shutdown may finish shortly afterward. Startup cancellation and
 notification recovery reuse the existing ledgers; no new persistence model is added.
+
+Restart supersession and explicit cancellation share one supervisor rule
+(`TaskRunSupervisor._cancelRun`): the Run state, invocation/token revocation and
+timeline event commit in one transaction before the local process is aborted.
+A superseded run's token is therefore inactive even if the process was aborted
+before its Runtime transport attached an abort listener.
+
+`JobReconciler` can also cancel a running Task Run when its invocation fails
+scope validation (for example an inactive actor or unavailable session). It uses
+the same guarded `TaskRunStore.markCancelled` transition and `runner.cancelled`
+timeline event, and updates `tasks.status` only when the run is the latest. That
+path does not abort the supervisor's signal; when the supervisor observes its
+run cancelled with a live signal it closes the status card through the normal
+`onRunCancelled` notification. No Task-result Main invocation is created.

@@ -4,6 +4,7 @@ import { type ContextPackItemRow, type TaskSourceContextItem } from "@/context";
 import { artifacts, channelIdentities, channelSurfaces, messages, sessionTimelineEntries, sessionTurnEntries, sessions, taskParticipants, taskRuns, taskSubscriptions, tasks, timelineEvents, channelUserBindings, users } from "@/data/schema";
 import { config } from "@/shared";
 
+import { resolveProjectedTaskStatus } from "@/tasks/task-status-projection";
 import {
   buildDashboardContextBundle,
   type DashboardContextBundleRows,
@@ -21,7 +22,12 @@ import {
   linkDashboardArtifactReferencesInMarkdown,
   signDashboardArtifactReferencesInValue,
 } from "./local-paths";
-import { resolveSessionDisplayTitle } from "./session-display-title";
+import {
+  type DirectRecipientRow,
+  resolveSessionDisplayTitle,
+  type SessionDisplayTitleMessage,
+  type UserIdentityLinkRow,
+} from "./session-display-title";
 
 export type ChannelIdentityRow = typeof channelIdentities.$inferSelect;
 export type ChannelSurfaceRow = typeof channelSurfaces.$inferSelect;
@@ -56,9 +62,14 @@ export interface ArtifactRow {
 export interface TaskRow {
   readonly id: string;
   readonly type: string;
+  readonly task_role_id?: string | null;
+  readonly task_role_slug?: string | null;
   readonly title: string;
   readonly summary: string | null;
   readonly status: string;
+  readonly block_reason?: string | null;
+  readonly wake_at?: number | null;
+  readonly wake_reason?: string | null;
   readonly priority: string;
   readonly severity: string | null;
   readonly creator_user_id: string | null;
@@ -85,6 +96,7 @@ export interface TaskRunRow {
   readonly source_message_id: string | null;
   readonly started_at: number;
   readonly finished_at: number | null;
+  readonly pause_reason?: string | null;
   readonly cancel_reason: string | null;
   readonly error: string | null;
   readonly final_report_artifact_id: string | null;
@@ -197,6 +209,8 @@ export interface DashboardTaskRun {
   readonly startedAt: number;
   readonly finished_at: number | null;
   readonly finishedAt: number | null;
+  readonly pause_reason: string | null;
+  readonly pauseReason: string | null;
   readonly cancel_reason: string | null;
   readonly cancelReason: string | null;
   readonly error: string | null;
@@ -248,6 +262,14 @@ export interface DashboardTask {
   readonly id: string;
   readonly type: string;
   readonly status: string;
+  readonly block_reason: string | null;
+  readonly blockReason: string | null;
+  readonly wake_at: number | null;
+  readonly wakeAt: number | null;
+  readonly wake_reason: string | null;
+  readonly wakeReason: string | null;
+  readonly primary_session_id?: string | null;
+  readonly primarySessionId?: string | null;
   readonly priority: string | null;
   readonly severity: string | null;
   readonly title: string;
@@ -298,15 +320,24 @@ export interface DashboardTasksProjectionRows {
   readonly identityRows: readonly ChannelIdentityRow[];
   readonly userRows: readonly UserRow[];
   readonly channelUserBindingRows: readonly ChannelUserBindingRow[];
+  readonly directRecipientRows?: readonly DirectRecipientRow[] | undefined;
+  readonly userIdentityLinkRows?: readonly UserIdentityLinkRow[] | undefined;
+  readonly displayTitleMessages?: readonly SessionDisplayTitleMessage[] | undefined;
   readonly contextBundleRows: DashboardContextBundleRows;
   readonly artifactSigner: DashboardArtifactSigner;
+  readonly summaryOnly?: boolean | undefined;
 }
 
 export function buildDashboardTasks(
   taskRows: readonly TaskRow[],
   input: DashboardTasksProjectionRows,
 ): DashboardTask[] {
-  return taskRows.map((row) => toDashboardTask(row, input));
+  const displayTitleMessages =
+    input.displayTitleMessages ??
+    input.messageRows.map((message) =>
+      toDisplayTitleMessage(message, input.identityRows),
+    );
+  return taskRows.map((row) => toDashboardTask(row, input, displayTitleMessages));
 }
 
 export function buildDashboardTaskContextBundle(
@@ -357,11 +388,22 @@ export function toDashboardTask(
     readonly identityRows: readonly ChannelIdentityRow[];
     readonly userRows: readonly UserRow[];
     readonly channelUserBindingRows: readonly ChannelUserBindingRow[];
+    readonly directRecipientRows?: readonly DirectRecipientRow[] | undefined;
+    readonly userIdentityLinkRows?: readonly UserIdentityLinkRow[] | undefined;
+    readonly displayTitleMessages?: readonly SessionDisplayTitleMessage[] | undefined;
     readonly contextBundleRows: DashboardContextBundleRows;
     readonly artifactSigner: DashboardArtifactSigner;
+    readonly summaryOnly?: boolean | undefined;
   },
+  precomputedDisplayTitleMessages?: readonly SessionDisplayTitleMessage[],
 ): DashboardTask {
   const linkedSessionIds = linkedSessionIdsForTask(row.id, input);
+  const displayTitleMessages =
+    precomputedDisplayTitleMessages ??
+    input.displayTitleMessages ??
+    input.messageRows.map((message) =>
+      toDisplayTitleMessage(message, input.identityRows),
+    );
 
   const linkedSessions = input.sessionRows
     .filter((session) => linkedSessionIds.has(session.id))
@@ -369,10 +411,11 @@ export function toDashboardTask(
       const displayTitle = resolveSessionDisplayTitle({
         row: session,
         surfaceRows: input.surfaceRows,
-        messageRows: input.messageRows.map((message) =>
-          toDisplayTitleMessage(message, input.identityRows),
-        ),
+        messageRows: displayTitleMessages,
         identityRows: input.identityRows,
+        directRecipientRows: input.directRecipientRows,
+        userIdentityLinkRows: input.userIdentityLinkRows,
+        userRows: input.userRows,
       });
       return {
         id: session.id,
@@ -397,19 +440,19 @@ export function toDashboardTask(
   const workSession =
     linkedSessions.find((session) => session.id === row.primary_session_id) ??
     null;
-  const identitySessionRows = input.sessionRows.filter((session) =>
-    linkedSessionIds.has(session.id),
-  );
-  const sourceMessages = taskSourceMessages(row.id, input);
+  const isSummary = input.summaryOnly === true;
+  const sourceMessages = isSummary ? [] : taskSourceMessages(row.id, input);
 
   const taskContext = parseJsonOrNull(row.context_json);
-  const sourceTurnMessages = taskSourceTurnMessages(row.id, input);
-  const contextBundle = buildDashboardTaskContextBundle(row.id, {
-    contextBundleRows: input.contextBundleRows,
-    messageRows: input.messageRows,
-    userRows: input.userRows,
-    artifactSigner: input.artifactSigner,
-  });
+  const sourceTurnMessages = isSummary ? [] : taskSourceTurnMessages(row.id, input);
+  const contextBundle = isSummary
+    ? { contextPacks: [], seedRecords: [] }
+    : buildDashboardTaskContextBundle(row.id, {
+        contextBundleRows: input.contextBundleRows,
+        messageRows: input.messageRows,
+        userRows: input.userRows,
+        artifactSigner: input.artifactSigner,
+      });
   const taskRuns = input.runRows
     .filter((run) => run.task_id === row.id)
     .map((run) =>
@@ -419,18 +462,33 @@ export function toDashboardTask(
         artifactSigner: input.artifactSigner,
       }),
     );
-  const latestRunStatus = taskRuns.reduce<
-    { readonly runIndex: number; readonly status: string } | undefined
-  >((latest, run) =>
-    latest === undefined || run.runIndex > latest.runIndex
-      ? { runIndex: run.runIndex, status: run.status }
-      : latest
-  , undefined)?.status;
+  const latestRun = taskRuns.reduce<DashboardTaskRun | undefined>(
+    (latest, run) =>
+      latest === undefined || run.runIndex > latest.runIndex ? run : latest,
+    undefined,
+  );
+  const resolvedStatus = resolveProjectedTaskStatus(row.status, latestRun?.status);
+  const isWaiting = resolvedStatus === "waiting";
+  const blockReason = isWaiting ? (row.block_reason ?? null) : null;
+  const wakeAt = isWaiting ? (row.wake_at ?? null) : null;
+  const wakeReason = isWaiting
+    ? (row.wake_reason ?? latestRun?.pauseReason ?? null)
+    : null;
 
   return signDashboardArtifactReferencesInValue({
     id: row.id,
     type: row.type,
-    status: latestRunStatus ?? row.status,
+    taskRoleId: row.task_role_id ?? null,
+    taskRoleSlug: row.task_role_slug ?? null,
+    status: resolvedStatus,
+    block_reason: blockReason,
+    blockReason,
+    wake_at: wakeAt,
+    wakeAt,
+    wake_reason: wakeReason,
+    wakeReason,
+    primary_session_id: row.primary_session_id,
+    primarySessionId: row.primary_session_id,
     priority: row.priority,
     severity: row.severity,
     title: row.title,
@@ -454,25 +512,29 @@ export function toDashboardTask(
     taskContext,
     contextPacks: contextBundle.contextPacks,
     seedRecords: contextBundle.seedRecords,
-    runContextSummaries: input.runRows
-      .filter((run) => run.task_id === row.id)
-      .map((run) =>
-        toDashboardTaskRunContextSummary(run, {
-          contextPacks: contextBundle.contextPacks,
-          seedRecords: contextBundle.seedRecords,
-        }),
-      ),
+    runContextSummaries: isSummary
+      ? []
+      : input.runRows
+          .filter((run) => run.task_id === row.id)
+          .map((run) =>
+            toDashboardTaskRunContextSummary(run, {
+              contextPacks: contextBundle.contextPacks,
+              seedRecords: contextBundle.seedRecords,
+            }),
+          ),
     sourceMessages,
     sourceTurnMessages,
     runs: taskRuns,
-    timeline: input.timelineRows
-      .filter((event) => event.task_id === row.id)
-      .map((event) =>
-        toDashboardTimelineEvent(event, {
-          userRows: input.userRows,
-          artifactSigner: input.artifactSigner,
-        }),
-      ),
+    timeline: isSummary
+      ? []
+      : input.timelineRows
+          .filter((event) => event.task_id === row.id)
+          .map((event) =>
+            toDashboardTimelineEvent(event, {
+              userRows: input.userRows,
+              artifactSigner: input.artifactSigner,
+            }),
+          ),
     artifacts: input.artifactRows
       .filter((artifact) => artifact.task_id === row.id)
       .map((artifact) =>
@@ -480,9 +542,11 @@ export function toDashboardTask(
           artifactSigner: input.artifactSigner,
         })
       ),
-    subscriptions: input.subscriptionRows.filter(
-      (subscription) => subscription.task_id === row.id,
-    ),
+    subscriptions: isSummary
+      ? []
+      : input.subscriptionRows.filter(
+          (subscription) => subscription.task_id === row.id,
+        ),
     workSession,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -740,6 +804,8 @@ export function toDashboardTaskRun(
     startedAt: row.started_at,
     finished_at: row.finished_at,
     finishedAt: row.finished_at,
+    pause_reason: row.pause_reason ?? null,
+    pauseReason: row.pause_reason ?? null,
     cancel_reason: row.cancel_reason,
     cancelReason: row.cancel_reason,
     error: row.error,
@@ -862,7 +928,7 @@ export function toDashboardTimelineEvent(
     readonly artifactSigner: DashboardArtifactSigner;
   },
 ): DashboardTimelineEvent {
-  const data = parseJsonOrNull(row.data);
+  const data = parseJsonOrNull(parseJsonOrNull(row.data));
   const runMetadata = timelineRunMetadata(data);
   return signDashboardArtifactReferencesInValue({
     ...row,

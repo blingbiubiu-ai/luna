@@ -436,11 +436,10 @@ describe("TaskRunNotificationService", () => {
         status: "completed",
       },
       content: "处理完成。",
-      statusCardSteps: [
-        "第 1 轮执行",
-        "正在查询天气数据。",
-        "天气数据查询完成。",
-      ],
+      progressUpdate: {mode: "snapshot", entries: [
+        expect.objectContaining({text: "正在查询天气数据。", kind: "text"}),
+        expect.objectContaining({text: "天气数据查询完成。", kind: "text"}),
+      ]},
     });
     expect(notificationStore.requireById(notification.id).state).toBe(
       "terminal",
@@ -551,10 +550,11 @@ describe("TaskRunNotificationService", () => {
     const { TaskRunNotificationService } = await import(
       "../../src/tasks/task-run-notification-service"
     );
-    await new TaskRunNotificationService({
+    const progressService = new TaskRunNotificationService({
       db: database.db,
       channelForNotification: () => channel as never,
-    }).onRunProgress({
+    });
+    await progressService.onRunProgress({
       taskRunId: "task_run_progress_update_1",
     });
 
@@ -570,12 +570,17 @@ describe("TaskRunNotificationService", () => {
         status: "running",
       },
       content: "",
-      statusCardSteps: [
-        "第 1 轮执行",
-        "正在查询日志。",
-      ],
+      progressUpdate: {mode: "snapshot", entries: [expect.objectContaining({text: "正在查询日志。", kind: "text"})]},
     });
     expect(notificationStore.requireById(notification.id).state).toBe("active");
+    operations.length = 0;
+    // No corresponding timeline row: the hot path must use the supplied delta.
+    await progressService.onRunProgress({taskRunId:"task_run_progress_update_1",events:[{
+      id:"new-delta",type:"runner.step",summary:"已找到原因。",created_at:10,updated_at:10,
+      data:{taskRunId:"task_run_progress_update_1",runIndex:1,publicProgress:true},
+    }]});
+    expect(operations).toHaveLength(1);
+    expect(operations[0]).toMatchObject({progressUpdate:{mode:"delta",entries:[{id:"new-delta",kind:"text",text:"已找到原因。",createdAt:10,updatedAt:10}]}});
   });
 });
 

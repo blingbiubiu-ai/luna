@@ -5,7 +5,7 @@ import { workerServer } from "../../apps/worker/src/server";
 import { closeExecutionServer } from "@luna/execution-transport";
 import { contentHash } from "@luna/execution-store";
 import { expect, test } from "bun:test";
-import { realpathSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, cpSync } from "node:fs";
+import { realpathSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, cpSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -53,9 +53,10 @@ test("remote Worker binds once, downloads its scoped snapshot and renders its ow
   const bundles=[bundle,...[{agentId:"agent",shadowId:"second"},{agentId:"other-agent",shadowId:"default"}].map(s=>createScopedResources(s,bundle.files))];
   const allowed:string[]=[];
   const settled = new Set<string>();
-  const scheduler = new RuntimeScheduler(db, config, new TokenAuthority(db),()=>allowed,id => settled.has(id));
+  const resolver = { allowedWorkers: () => allowed, boundWorker: () => undefined, resources: () => undefined, onBound: (_target: unknown, workerId: string) => { allowed.push(workerId); } };
+  const scheduler = new RuntimeScheduler(db, config, new TokenAuthority(db), resolver, id => settled.has(id));
   const runtime = new Runtime(scheduler, new RuntimeFiles(scheduler));
-  const gateway = new WorkerGateway(db, scheduler,(requested,digest)=>bundles.find(b=>b.agentId===requested.agentId && b.shadowId===requested.shadowId && b.selection.digest===digest), (_target, workerId) => { allowed.push(workerId); });
+  const gateway = new WorkerGateway(db, scheduler, (requested, digest) => bundles.find(b => b.agentId === requested.agentId && b.shadowId === requested.shadowId && b.selection.digest === digest), resolver);
   const server = Bun.serve<WorkerSocketData>({ port: 0, hostname: "127.0.0.1", fetch(req, server) {
     if (new URL(req.url).pathname === "/api/worker/connect") {
       try { const workerId = gateway.authenticate(req); if (server.upgrade(req, { data: { workerId, gateway } })) return; } catch { return new Response("unauthorized", { status: 401 }); }
@@ -66,7 +67,7 @@ test("remote Worker binds once, downloads its scoped snapshot and renders its ow
   let manager: EnvironmentManager | undefined;
   let workerServerInstance: ReturnType<typeof workerServer> | undefined;
   try {
-    const code = gateway.createCode({ ownerUserId: "owner", agentId: scope.agentId }).code;
+    const code = gateway.createCode({ accountId: "owner", manager: "account" }).code;
     const bind = () => fetch(new URL("/api/worker/bind", server.url), { method: "POST", body: JSON.stringify({ code }) });
     const response = await bind(); expect(response.status).toBe(200);
     const bound = await response.json() as { workerId: string; token: string };
@@ -89,14 +90,15 @@ test("remote Worker binds once, downloads its scoped snapshot and renders its ow
 
     const client = scheduler.workers.client(bound.workerId);
     const prepared = await scheduler.preparation.prepare({protocolVersion:2,invocationId:"invocation",scope,resources:bundle.selection,
-      contextId:"context",runnerId:"context",scopeKey:"session:context",runnerKind:"work",context:{schemaVersion:1,owner:{type:"session",id:"session"}}});
-    expect(prepared.cwd).toBe(join(workerHome,"agents/agent/shadows/shadow/runners/context"));
-    const instructions = readFileSync(join(prepared.cwd, "AGENTS.md"), "utf8");
-    expect(instructions).toContain(workerHome); expect(instructions).not.toContain(serviceHome);
+      contextId:"context",runnerId:"context",scopeKey:"session:context",runnerKind:"main",context:{schemaVersion:1,owner:{type:"session",id:"session"}}});
+    expect(prepared.cwd).toBe("/home/luna/runners/context");
+    expect(prepared.hostCwd).toBe(join(workerHome,"agents/agent/shadows/shadow/runners/context"));
+    const instructions = readFileSync(join(prepared.hostCwd!, "AGENTS.md"), "utf8");
+    expect(instructions).toContain(prepared.cwd); expect(instructions).not.toContain(serviceHome); expect(instructions).not.toContain(workerHome);
     expect(prepared.instructionFingerprint).toMatch(/^[a-f0-9]{64}$/);
-    expect(JSON.parse(readFileSync(join(prepared.cwd, ".luna/runner-context.json"), "utf8")).owner.id).toBe("session");
+    expect(JSON.parse(readFileSync(join(prepared.hostCwd!, ".luna/runner-context.json"), "utf8")).owner.id).toBe("session");
     if (dockerEnabled) {
-      scheduler.submit({ version: 2, scope:prepared.scope,resources:bundle.selection, jobId: "remote-job", invocationId: "invocation", environmentId: "environment", runnerContextId: "context", scopeKey: "session:context", runnerKind: "work", sessionId: "session", resourceRevision: bundle.selection.digest, input: { runnerType: "codex", prompt: "test" }, credentialsRevision: 1, timeoutMs: 30000 });
+      scheduler.submit({ version: 2, scope:prepared.scope,resources:bundle.selection, jobId: "remote-job", invocationId: "invocation", environmentId: "environment", runnerContextId: "context", scopeKey: "session:context", runnerKind: "main", sessionId: "session", resourceRevision: bundle.selection.digest, input: { runnerType: "codex", prompt: "test" }, credentialsRevision: 1, timeoutMs: 30000 });
       await scheduler.tick();
       const job = scheduler.jobs.require("remote-job");
       expect(job.assignment?.workerId).toBe(bound.workerId);
@@ -109,8 +111,8 @@ test("remote Worker binds once, downloads its scoped snapshot and renders its ow
       expect(manager.store.list().every(e => manager!.store.active(e.id).length === 0)).toBe(true);
       for(const [index,resources] of bundles.slice(1).concat(bundle).entries()){
         const contextId=`context-${index}`,invocationId=`invocation-${index}`,jobId=`job-${index}`;
-        const context=await scheduler.preparation.prepare({protocolVersion:2,invocationId,scope:{agentId:resources.agentId,shadowId:resources.shadowId},resources:resources.selection,contextId,runnerId:contextId,scopeKey:`session:${contextId}`,runnerKind:"work"});
-        scheduler.submit({version:2,scope:context.scope,resources:resources.selection,resourceRevision:resources.selection.digest,jobId,invocationId,environmentId:"environment",runnerContextId:contextId,scopeKey:`session:${contextId}`,runnerKind:"work",sessionId:contextId,input:{runnerType:"codex",prompt:"test"},credentialsRevision:1,timeoutMs:30000});
+        const context=await scheduler.preparation.prepare({protocolVersion:2,invocationId,scope:{agentId:resources.agentId,shadowId:resources.shadowId},resources:resources.selection,contextId,runnerId:contextId,scopeKey:`session:${contextId}`,runnerKind:"main"});
+        scheduler.submit({version:2,scope:context.scope,resources:resources.selection,resourceRevision:resources.selection.digest,jobId,invocationId,environmentId:"environment",runnerContextId:contextId,scopeKey:`session:${contextId}`,runnerKind:"main",sessionId:contextId,input:{runnerType:"codex",prompt:"test"},credentialsRevision:1,timeoutMs:30000});
         await scheduler.tick();expect(scheduler.jobs.require(jobId).assignment?.workerId).toBe(bound.workerId);
         scheduler.cancel(jobId);
         const end=Date.now()+10000;
@@ -121,41 +123,42 @@ test("remote Worker binds once, downloads its scoped snapshot and renders its ow
       for(const environment of environments){
         expect(manager.store.active(environment.id)).toHaveLength(0);
         const container=await manager.driver.inspect(environment);expect(container?.State.Running).toBe(true);
-        const home=join(workerHome,"agents",environment.spec.scope.agentId,"shadows",environment.spec.scope.shadowId);
-        expect(container!.Mounts.some(m=>m.Destination===home && m.RW)).toBe(true);
+        const hostHome=join(workerHome,"agents",environment.spec.scope.agentId,"shadows",environment.spec.scope.shadowId),home="/home/luna";
+        expect(container!.Mounts.some(m=>m.Destination===home && m.RW && [hostHome,`/host_mnt${hostHome}`].includes(m.Source))).toBe(true);
         for(const other of environments.filter(e=>e.id!==environment.id)){
           const foreign=join(workerHome,"agents",other.spec.scope.agentId,"shadows",other.spec.scope.shadowId);
           expect(container!.Mounts.some(m=>m.Destination===foreign)).toBe(false);
           execFileSync("docker",["exec",container!.Id,"test","!","-e",foreign]);
         }
         execFileSync("docker",["exec",container!.Id,"touch",join(home,"own-write")]);
-        expect(readFileSync(join(home,"own-write"),"utf8")).toBe("");
-        expect(container!.Mounts.some(m=>m.Destination===join(home,"config") && !m.RW)).toBe(true);
-        expect(()=>execFileSync("docker",["exec",container!.Id,"touch",join(home,"config/forbidden-write")],{stdio:"ignore"})).toThrow();
+        expect(readFileSync(join(hostHome,"own-write"),"utf8")).toBe("");
+        // Snapshot versions are mounted read-only; .luna-resources is a link into them.
+        expect(container!.Mounts.some(m=>m.Destination===join(home,".luna-resource-versions") && !m.RW)).toBe(true);
+        expect(()=>execFileSync("docker",["exec",container!.Id,"touch",join(home,".luna-resources/forbidden-write")],{stdio:"ignore"})).toThrow();
       }
 
 
       const previous = environments.find(environment => environment.spec.scope.shadowId === scope.shadowId)!;
       const oldContainer = await manager.driver.inspect(previous);
       const updated = createScopedResources(scope, [...bundle.files, {
-        path: "shadow/config/SOUL.md",
+        path: "public/prompts/SOUL.md",
         content: Buffer.from("updated persona").toString("base64"),
         mode: 0o644,
       }]);
       bundles.push(updated);
       const next = {
         protocolVersion: 2 as const, invocationId: "updated-invocation", scope, resources: updated.selection,
-        contextId: "updated-context", runnerId: "updated-context", scopeKey: "session:updated-context", runnerKind: "work" as const,
+        contextId: "updated-context", runnerId: "updated-context", scopeKey: "session:updated-context", runnerKind: "main" as const,
       };
-      await expect(scheduler.preparation.prepare(next)).rejects.toMatchObject({ code: "shadow_resources_pending" });
+      // The new version does not wait for the earlier invocations to settle.
+      const context = await scheduler.preparation.prepare(next);
       settled.add("invocation");
       settled.add("invocation-2");
       await scheduler.tick();
-      const context = await scheduler.preparation.prepare(next);
       scheduler.submit({
         version: 2, scope: context.scope, resources: updated.selection, resourceRevision: updated.selection.digest,
         jobId: "updated-job", invocationId: next.invocationId, environmentId: "environment",
-        runnerContextId: next.contextId, scopeKey: next.scopeKey, runnerKind: "work", sessionId: next.contextId,
+        runnerContextId: next.contextId, scopeKey: next.scopeKey, runnerKind: "main", sessionId: next.contextId,
         input: { runnerType: "codex", prompt: "test" }, credentialsRevision: 1, timeoutMs: 30000,
       });
       await scheduler.tick();
@@ -165,8 +168,9 @@ test("remote Worker binds once, downloads its scoped snapshot and renders its ow
       expect(replacement.spec.resourceSelection.digest).toBe(updated.selection.digest);
       expect(manager.store.list()).toHaveLength(3);
       const container = await manager.driver.inspect(replacement);
-      expect(container?.Id).not.toBe(oldContainer?.Id);
-      expect(execFileSync("docker", ["exec", container!.Id, "cat", join(context.home, "config/SOUL.md")], { encoding: "utf8" })).toBe("updated persona");
+      // A new snapshot switches the HOME link; the container (and its system disk) stays.
+      expect(container?.Id).toBe(oldContainer?.Id);
+      expect(execFileSync("docker", ["exec", container!.Id, "cat", join(context.home, ".luna-resources/prompts/SOUL.md")], { encoding: "utf8" })).toBe("updated persona");
       execFileSync("docker", ["exec", container!.Id, "test", "-f", join(context.home, "own-write")]);
       for (const other of environments.filter(environment => environment.id !== previous.id)) {
         expect((await manager.driver.inspect(other))?.Id).toBe(other.containerId ?? undefined);
@@ -187,11 +191,36 @@ test("remote Worker binds once, downloads its scoped snapshot and renders its ow
       await runtime.drainShadow(scope);
       expect(await manager.driver.inspect(manager.store.require(previous.id))).toBeNull();
       expect(manager.store.require(previous.id).state).toBe("stopped");
-      expect(readFileSync(join(context.home, "own-write"), "utf8")).toBe("");
+      expect(readFileSync(join(workerHome, "agents/agent/shadows/shadow/own-write"), "utf8")).toBe("");
       for (const other of environments.filter(environment => environment.id !== previous.id)) {
         expect((await manager.driver.inspect(other))?.Id).toBe(other.containerId ?? undefined);
       }
     }
+    // Deleting the Shadow purges its Worker data for good: environments, HOME and resource files.
+    const shadowHome = join(workerHome, "agents/agent/shadows/shadow"), shadowResources = join(workerHome, "agents/agent/shadow-resources/shadow");
+    expect(existsSync(shadowHome)).toBe(true);
+    const mine = (environment: { spec: { scope: { shadowId: string } } }) => environment.spec.scope.shadowId === scope.shadowId;
+    const containers = await Promise.all(manager.store.list().filter(mine).map(environment => manager!.driver.inspect(environment)));
+    const others = manager.store.list().filter(environment => !mine(environment));
+    const removedIds = manager.store.list().filter(mine).map(environment => environment.id);
+    settled.add("invocation"); await scheduler.tick();
+    // Without Docker the Worker's HTTP side is not wired, so purge it directly.
+    if (dockerEnabled) await runtime.purgeShadow(scope); else await manager.purgeShadow(scope);
+    expect(existsSync(shadowHome)).toBe(false);
+    expect(existsSync(shadowResources)).toBe(false);
+    expect(manager.store.list().filter(environment => environment.spec.scope.shadowId === scope.shadowId)).toEqual([]);
+    expect(workerDb.prepare("SELECT count(*) AS n FROM worker_shadow_layouts WHERE shadow_id=?").get(scope.shadowId)).toEqual({ n: 0 });
+    for (const container of containers.filter(Boolean)) expect(() => execFileSync("docker", ["container", "inspect", container!.Id], { stdio: "ignore" })).toThrow();
+    if (dockerEnabled) for (const id of removedIds)
+      expect(execFileSync("docker", ["volume", "ls", "-q", "--filter", `name=${id}`], { encoding: "utf8" }).trim()).toBe("");
+    // Other Shadows on the same Worker keep their environments.
+    expect(manager.store.list().map(environment => environment.id).sort()).toEqual(others.map(environment => environment.id).sort());
+    if (dockerEnabled) {
+      expect(scheduler.placements.find(scope)).toBeUndefined();
+      expect(runtime.placedShadows().map(placed => placed.shadowId).sort()).toEqual(["default", "second"]);
+      await runtime.purgeShadow(scope);
+    }
+    await manager.purgeShadow(scope);
     gateway.action(bound.workerId, "drain"); expect(gateway.list()[0]!.draining).toBe(true);
     gateway.action(bound.workerId, "resume"); expect(gateway.list()[0]!.draining).toBe(false);
     gateway.action(bound.workerId, "revoke"); await until(() => !gateway.list()[0]!.connected);

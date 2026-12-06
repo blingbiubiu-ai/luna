@@ -39,12 +39,12 @@ import type { AuthorizationSubjectOption } from "../src/components/subject-picke
 import { AgentStore } from "../../../src/agents/agent-store";
 import { BotBindingStore } from "../../../src/agents/bot-binding-store";
 import { SessionStore } from "../../../src/sessions/session-store";
-import { AgentDocumentStore } from "../../../src/agents/agent-document-store";
+import { AgentMemoryStore } from "../../../src/agents/agent-memory-store";
 import { DataConnection } from "../../../src/data";
 import * as schema from "../../../src/data/schema";
 import { HonoServer } from "../../../src/server/server";
 import { config, setLunaHome } from "../../../src/shared/config";
-import { fixturePlatformAdmin, fixtureScope, fixtureSessionOwnership } from "../../../tests/helpers/platform-fixtures";
+import { fixtureOwnerUserId, fixturePlatformAdmin, fixtureScope, fixtureSessionOwnership } from "../../../tests/helpers/platform-fixtures";
 
 const now = Date.parse("2026-05-30T10:00:00.000Z");
 const senderColumn = ["sender", "user", "id"].join("_");
@@ -112,12 +112,7 @@ beforeAll(async () => {
   mkdirSync(join(testHome, "data"), { recursive: true });
   writeFileSync(
     join(testHome, "config.yaml"),
-    [
-      "messaging:",
-      "  default_channel_id: fake",
-      "  channels: []",
-      "",
-    ].join("\n"),
+    "{}\n",
   );
 
   previousLunaHome = config.paths.home;
@@ -126,7 +121,7 @@ beforeAll(async () => {
   fixturePlatformAdmin(connection.db, fixtureOwnerId);
   fixtureAgentId = fixtureScope(connection.db, fixtureOwnerId).agentId;
   connection.db.insert(schema.users).values({
-    id: "luna-system", kind: "system", displayName: "Luna System", status: "active",
+    id: "luna-system", agentId: fixtureAgentId, kind: "system", displayName: "Luna System", status: "active",
     createdAt: String(now), updatedAt: String(now),
   }).onConflictDoNothing().run();
   app = new HonoServer({ db: connection.db }).app;
@@ -224,7 +219,7 @@ describe("luna dashboard api", () => {
     expect(anonymousSession.status).toBe(200);
     expect(await anonymousSession.json()).toEqual({
       authenticated: false,
-      user: null,
+      account: null,
     });
 
     const invalidLogin = await app.fetch(
@@ -249,7 +244,7 @@ describe("luna dashboard api", () => {
     expect(cookie).toContain("luna_dashboard_session=");
     expect(await validLogin.json()).toEqual({
       authenticated: true,
-      user: {
+      account: {
         id: "local-dashboard-user",
         name: "Local dashboard user",
         provider: "local-token",
@@ -264,7 +259,7 @@ describe("luna dashboard api", () => {
     expect(authenticatedSession.status).toBe(200);
     expect(await authenticatedSession.json()).toEqual({
       authenticated: true,
-      user: {
+      account: {
         id: "local-dashboard-user",
         name: "Local dashboard user",
         provider: "local-token",
@@ -353,10 +348,15 @@ describe("luna dashboard api", () => {
     });
   });
 
-  test("/api/sessions exposes launch context packs and seed records", async () => {
-    const sessions = await getJson<DashboardSession[]>("/api/sessions");
-    const primary = sessions.find((session) => session.id === "conv-primary");
-    const secondary = sessions.find((session) => session.id === "conv-secondary");
+  test("/api/sessions/:id exposes launch context packs and seed records while /api/sessions stays summary-only", async () => {
+    const listSessions = await getJson<DashboardSession[]>("/api/sessions");
+    expect(listSessions.find((s) => s.id === "conv-primary")?.contextPacks).toEqual([]);
+    expect(listSessions.find((s) => s.id === "conv-secondary")?.launchContextPacks).toEqual([]);
+
+    const [primary, secondary] = await Promise.all([
+      getJson<DashboardSession>("/api/sessions/conv-primary"),
+      getJson<DashboardSession>("/api/sessions/conv-secondary"),
+    ]);
 
     expect(primary).toMatchObject({
       id: "conv-primary",
@@ -474,8 +474,7 @@ describe("luna dashboard api", () => {
     );
 
     try {
-      const sessions = await getJson<DashboardSession[]>("/api/sessions");
-      const primary = sessions.find((session) => session.id === "conv-primary");
+      const primary = await getJson<DashboardSession>("/api/sessions/conv-primary");
       const pack = primary?.contextPacks.find(
         (item) => item.id === "session-group-activation-pack",
       );
@@ -511,7 +510,7 @@ describe("luna dashboard api", () => {
     const { users } = await getJson<{ users: DashboardUser[] }>(`/api/users?agentId=${fixtureAgentId}`);
     const ids = users.map(user => user.id);
     expect(ids).toContain(live.replyUserId);
-    expect(ids).toContain(fixtureOwnerId);
+    expect(ids).toContain(fixtureOwnerUserId(fixtureOwnerId));
     expect(ids).not.toContain(removed.replyUserId);
     expect(ids).not.toContain(agents.shadow(other.defaultShadowId).replyUserId);
     const historical = await getJson<DashboardUser>(`/api/users/${removed.replyUserId}?agentId=${fixtureAgentId}`);
@@ -1352,24 +1351,24 @@ describe("luna dashboard api", () => {
     expect(botHtml).toContain("2 identities");
   });
 
-  test("sidebar footer opens account menu from the user row", () => {
+  test("platform rail opens account menu from the user avatar", () => {
     const source = readFileSync(
-      join(import.meta.dir, "../src/components/app-sidebar.tsx"),
+      join(import.meta.dir, "../src/components/platform-rail.tsx"),
       "utf-8",
     );
 
-    expect(source).toContain("function SidebarUserMenu");
+    expect(source).toContain("function RailUserMenu");
     expect(source).toContain('data-testid="sidebar-user-menu-trigger"');
     expect(source).toContain('data-testid="sidebar-user-menu-profile"');
-    expect(source).toContain('data-testid="sidebar-settings-menu-item"');
+    // Platform settings live in the administration console, not the account menu.
+    expect(source).not.toContain('data-testid="sidebar-settings-menu-item"');
     expect(source).toContain('data-testid="sidebar-logout-button"');
     expect(source).toContain("<DropdownMenuTrigger asChild>");
     expect(source).toContain("<DropdownMenuContent");
-    expect(source).toContain('side="top"');
+    expect(source).toContain('side="right"');
     expect(source).toContain("<DropdownMenuSeparator");
-    expect(source).toContain("Settings");
     expect(source).toContain("Log out");
-    expect(source).toContain("<SidebarUserMenu />");
+    expect(source).toContain("<RailUserMenu isAdmin={isAdmin} isSuperAdmin={isSuperAdmin} />");
     expect(source).not.toContain("<SidebarLogoutButton />");
   });
 
@@ -1381,7 +1380,7 @@ describe("luna dashboard api", () => {
       init?: RequestInit,
     ) => {
       fetchCalls.push({ url: String(input), init });
-      return new Response(JSON.stringify({ authenticated: false, user: null }), {
+      return new Response(JSON.stringify({ authenticated: false, account: null }), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -1444,10 +1443,12 @@ describe("luna dashboard api", () => {
     expect(hooks).toContain("/workspaces/${encodeURIComponent(workspaceId)}/${operation}");
     expect(hooks).toContain('workspaceId, "glob"');
     expect(hooks).toContain("useOperations");
-    expect(hooks).toContain('"/operations"');
+    expect(hooks).toContain('`/operations?${params}`');
     expect(hooks).toContain('"/groups"');
-    expect(hooks).toContain('"/authorization-rules"');
-    expect(hooks).toContain('"/authorization-rules/batch"');
+    // Users and Groups pages grant on the Agent, never on the platform.
+    expect(hooks).not.toContain('"/authorization-rules"');
+    expect(hooks).not.toContain('"/authorization-rules/batch"');
+    expect(hooks).toContain("/authorization-rules/batch?agentId=");
     expect(hooks).toContain('method: "DELETE"');
     expect(hooks).not.toContain('"/principals"');
     expect(hooks).toContain('apiFetch<{ users: DashboardUser[] }>(`/users?agentId=');
@@ -1474,7 +1475,8 @@ describe("luna dashboard api", () => {
     expect(groupsDashboard).toContain("directGrants");
     expect(sidebar).toContain("Knowledge");
     expect(sidebar).not.toContain("Operations");
-    expect(sidebar).toContain('title: "Plugins"');
+    // Plugins, models and Workers are account resources on the platform rail, not Agent pages.
+    expect(sidebar).not.toContain('title: "Plugins"');
     expect(sidebar).not.toContain('title: "Marketplace"');
     expect(sidebar).toContain("Groups");
     expect(sidebar).toContain("Tokens");
@@ -1483,7 +1485,8 @@ describe("luna dashboard api", () => {
     expect(routeTree).toContain("'/$agentId/knowledge/'");
     expect(routeTree).not.toContain("'/operations/'");
     expect(routeTree).toContain("'/$agentId/plugins/'");
-    expect(routeTree).toContain("'/$agentId/plugins/$pluginId'");
+    // Plugin installation lives on the platform shell, not inside an Agent.
+    expect(routeTree).not.toContain("'/$agentId/plugins/$pluginId'");
     expect(routeTree).toContain("'/$agentId/groups/'");
     expect(routeTree).toContain("'/$agentId/groups/$groupId'");
     expect(routeTree).toContain("'/$agentId/settings/tokens/'");
@@ -1681,7 +1684,7 @@ describe("luna dashboard api", () => {
     );
 
     expect(html).toContain("Details");
-    expect(html).toContain("/agent/plugins/echo");
+    expect(html).toContain("/platform/plugins/echo");
   });
 
   test("Marketplace dashboard renders the latest version action for each plugin", async () => {
@@ -3103,14 +3106,15 @@ describe("luna dashboard api", () => {
     );
   });
 
-  test("Agent memory returns its document path without the host directory", async () => {
-    new AgentDocumentStore(connection.db, fixtureHome).writeMemory(fixtureOwnerId, fixtureAgentId, {
-      expectedRevision: null, path: "MEMORY.md", content: "Fixture memory",
-    });
-    const memory = await getJson<{ files: Record<string, string> }>(
-      `/api/agents/${fixtureAgentId}/memory`,
+  test("Agent memory lists entries with their origin for the owner", async () => {
+    new AgentMemoryStore(connection.db).add(
+      { agentId: fixtureAgentId, kind: "owner", trusted: true, userId: fixtureOwnerUserId(fixtureOwnerId), shadowId: null },
+      { type: "feedback", title: "Fixture memory", description: "Fixture description", body: "Fixture body" },
     );
-    expect(memory.files).toEqual({ "MEMORY.md": "Fixture memory" });
+    const memory = await getJson<{ memories: Array<Record<string, unknown>> }>(
+      `/api/agents/${fixtureAgentId}/memories`,
+    );
+    expect(memory.memories).toMatchObject([{ title: "Fixture memory", body: "Fixture body", originKind: "owner", status: "active", revision: 1 }]);
     expect(JSON.stringify(memory)).not.toContain(fixtureHome);
   });
 
@@ -6167,6 +6171,40 @@ describe("luna dashboard api", () => {
           reason: "initial",
           runnerType: "mock",
           finalReportArtifactId: "artifact-report",
+          inputSnapshot: null,
+        }),
+      ],
+      timeline: [],
+      artifacts: [
+        {
+          id: "artifact-report",
+          type: "report",
+          name: "final-report.md",
+          mimeType: "text/markdown",
+          status: "active",
+          content: null,
+        },
+        {
+          id: "artifact-runner-log",
+          type: "raw_runner_log",
+          name: "raw-runner.log",
+          mimeType: "text/plain",
+          status: "active",
+          content: null,
+        },
+      ],
+      last_activity_at: now + 4_000,
+    });
+    expect(firstTask.linked_session_count).toBe(
+      firstTask.linked_sessions.length,
+    );
+
+    const detailTask = await getJson<typeof firstTask>("/api/tasks/task_1");
+    expect(detailTask).toMatchObject({
+      id: "task_1",
+      runs: [
+        expect.objectContaining({
+          id: "task-run-1",
           inputSnapshot: expect.objectContaining({
             evidencePath: join(
               fixtureHome,
@@ -6205,29 +6243,17 @@ describe("luna dashboard api", () => {
         },
       ],
       artifacts: [
-        {
+        expect.objectContaining({
           id: "artifact-report",
-          type: "report",
-          name: "final-report.md",
-          mimeType: "text/markdown",
-          status: "active",
           content: expect.stringContaining(longReportLine),
-        },
-        {
+        }),
+        expect.objectContaining({
           id: "artifact-runner-log",
-          type: "raw_runner_log",
-          name: "raw-runner.log",
-          mimeType: "text/plain",
-          status: "active",
           content: "RAW_RUNNER_LOG_LINE",
-        },
+        }),
       ],
-      last_activity_at: now + 4_000,
     });
-    expect(firstTask.linked_session_count).toBe(
-      firstTask.linked_sessions.length,
-    );
-    expect(JSON.stringify(tasks)).toContain(fixtureHome);
+    expect(JSON.stringify(detailTask)).toContain(fixtureHome);
   });
 
   test("/api/tasks/:id exposes task context packs, seed records, and run context summaries", async () => {
@@ -7423,7 +7449,8 @@ describe("luna dashboard build coverage", () => {
     expect(artifactJs).toContain("Artifact link expired");
     expect(artifactJs).toContain("Preview unavailable");
     for (const path of ["/sessions/", "/sessions/$sessionId", "/users/", "/tasks/", "/tasks/$taskId"]) {
-      expect(js).toContain(`createFileRoute("/$agentId${path}")`);
+      // Production minification can rename createFileRoute; the registered path is stable.
+      expect(js).toContain(JSON.stringify(`/$agentId${path}`));
     }
   });
 
@@ -7847,11 +7874,10 @@ async function renderInteractiveSessionDetail(sessionId: string): Promise<{
   click: (selector: string) => Promise<void>;
   cleanup: () => void;
 }> {
-  const [sessions, timeline] = await Promise.all([
-    getJson<DashboardSession[]>("/api/sessions"),
+  const [session, timeline] = await Promise.all([
+    getJson<DashboardSession>(`/api/sessions/${sessionId}`),
     getJson<DashboardSessionTimelineItem[]>(`/api/sessions/${sessionId}/timeline`),
   ]);
-  const session = sessions.find((item) => item.id === sessionId);
   const { document, window } = parseHTML(
     "<!doctype html><html><body></body></html>",
   ) as unknown as { document: TestDocumentNode; window: TestWindowObject };
@@ -8098,9 +8124,10 @@ function installDashboardFixtureWriteShim(db: Database): void {
     AFTER INSERT ON fixture_messages
     BEGIN
       INSERT OR IGNORE INTO users
-        (id, kind, display_name, avatar_url, status, merged_into_user_id, profile_source, created_at, updated_at)
+        (id, agent_id, kind, display_name, avatar_url, status, merged_into_user_id, profile_source, created_at, updated_at)
       SELECT
         id,
+        (SELECT agent_id FROM sessions WHERE id = NEW.session_id),
         CASE WHEN identity_kind = 'bot' THEN 'bot' ELSE 'human' END,
         COALESCE(display_name, external_id),
         avatar_url,
@@ -8300,10 +8327,11 @@ function insertCanonicalUserFixture(
 ): void {
   db.run(
     `INSERT OR IGNORE INTO users
-      (id, kind, display_name, avatar_url, status, merged_into_user_id, profile_source, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      (id, agent_id, kind, display_name, avatar_url, status, merged_into_user_id, profile_source, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.userId,
+      fixtureAgentId,
       input.kind,
       input.displayName,
       input.avatarUrl ?? null,
@@ -8317,10 +8345,11 @@ function insertCanonicalUserFixture(
   const claimId = `link-${input.userId}-${input.identityKind ?? "open_id"}`;
   db.run(
     `INSERT OR IGNORE INTO user_identity_links
-      (id, user_id, identity_namespace, identity_kind, identity_value, identity_scope, confidence, is_primary, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      (id, agent_id, user_id, identity_namespace, identity_kind, identity_value, identity_scope, confidence, is_primary, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       claimId,
+      fixtureAgentId,
       input.userId,
       "lark",
       input.identityKind ?? "open_id",

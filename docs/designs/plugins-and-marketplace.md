@@ -2,6 +2,16 @@
 
 ## Purpose
 
+Plugins may also contribute model providers through `workerModelProviders`. These use a lightweight
+Service entrypoint and a checksummed adapter entrypoint run by the model gateway rather than operation
+invocation. See [Model Gateway](model-gateway.md) for release delivery, isolated processes, login and
+execution keys. Operation runtimes retain their existing location.
+
+Model providers can contribute an optional OAuth login label and adapter login methods. Dashboard
+links installed providers to the model configuration page, where browser authorization stores
+the account's login in the model gateway. Provider Profiles reuse that login and model catalog
+instead of requiring manual API settings.
+
 Plugins keep Luna Core generic while allowing trusted extensions to contribute domain-specific operations, CLI commands, runner tools, and skills. Luna Core owns installation, authorization, runtime dispatch, artifact attribution, and Dashboard management. Plugin source code and release packages live outside the core repository.
 
 The first supported distribution channel is a trusted Git marketplace. This is intentionally simpler than a public marketplace: Luna is configured with a Git URL, an operator refreshes it manually, and installed or enabled plugin changes take effect after the Luna Service restarts.
@@ -29,16 +39,9 @@ Luna Core must not import marketplace plugin source files. Core code only reads 
 
 ## Configuration
 
-Marketplace configuration belongs to Luna Service:
+Marketplace source configuration (`marketplace.gitUrl` and `marketplace.branch`, defaulting to `"main"`) is stored in SQLite (`platform_settings`) and managed by platform administrators on Dashboard `/platform/settings` (`PUT /api/platform-settings`), taking effect immediately without restarting Service. Per-plugin operational configuration and secrets are scoped per Agent in `agent_plugin_configs`.
 
-```yaml
-plugins:
-  marketplace:
-    gitUrl: "https://git.example.com/luna-plugins.git"
-    branch: "main"
-```
-
-The service keeps a cloned marketplace cache under `LUNA_HOME` and records marketplace releases, installations, enabled state, and pending operations in the runtime database. Marketplace refresh is manual from Dashboard or API. There is no background sync in the current architecture.
+The service keeps a cloned marketplace cache under `LUNA_HOME` and records marketplace releases, installations, enabled state, and pending operations in the runtime database. Marketplace refresh is manual from Dashboard or API (plus an optional non-blocking refresh on Service startup when `marketplace.gitUrl` is configured). There is no background sync loop in the current architecture.
 
 ## Release Validation
 
@@ -182,17 +185,20 @@ provider-specific skill bundles in the external plugin repository.
 
 ## Platformization: Agent configuration and scoped execution
 
-The installation registry remains platform-owned, but an installed plugin is not automatically enabled for any Agent. AgentPluginStore owns `(agent_id, plugin_id)` activation, configuration and a compare-and-swap revision. The owner API is `/api/agents/:agentId/plugins/:pluginId`; public responses contain configured secret key names only. AES-GCM associated data binds each secret to Agent/plugin/key and its encryption revision. Unchanged credentials retain their encrypted envelope, allowing disable/configuration edits without a decryption key. There is no fallback to registry installation configuration or Service environment secrets during dispatch.
+The installation registry remains platform-owned, but an installed plugin is not automatically enabled for any account. AccountPluginStore owns `(account_id, plugin_id)` activation, configuration and a compare-and-swap revision in `account_plugin_configs`; the setting applies to every Agent the account owns, with no per-Agent override. The API is `/api/account/plugins/:pluginId` for the signed-in account; public responses contain configured secret key names only. AES-GCM associated data binds each secret to account/plugin/key and its encryption revision. Execution still names an Agent and Shadow; dispatch and resource publication use the Agent owner's configuration while the Agent is active. Unchanged credentials retain their encrypted envelope, allowing disable/configuration edits without a decryption key. There is no fallback to registry installation configuration or Service environment secrets during dispatch.
 
 A plugin must explicitly declare `agentScopeVersion: 2` after its code is audited for scoped configuration, credentials and host access. Legacy manifests remain installed/catalogued but cannot be enabled or dispatched for an Agent. Plugins that do not declare this contract cannot be enabled for an Agent.
 
-The Dashboard Plugins page lists loaded plugins for a selected Agent owned by the
-signed-in user. `GET /api/agents/:agentId/plugins` returns the loaded version,
-compatibility and Agent enablement. The editor saves ordinary configuration and
-write-only secret changes against the revision it loaded. Agent and plugin
-selection determine the cache and draft lifetime. A stale revision requires an
-explicit reload. The platform marketplace retains its platform administrator
-checks for installation and version changes. Personal CLI tokens select scope
+The account-level 插件 page (`/account/plugins`) shows the signed-in account's
+plugin configuration and states that it applies to all of the account's Agents.
+`GET /api/account/plugins` returns the loaded version, compatibility and account
+enablement. The editor saves ordinary configuration and
+write-only secret changes against the revision it loaded. Plugin
+selection determines the cache and draft lifetime. Disabling a plugin also
+disables its Worker model accounts for each of the account's Agents. A stale revision requires an
+explicit reload. It lists installed plugins only. Installation and version changes
+live on the platform 插件管理 page outside any Agent, shown to and enforced for
+platform administrators. Personal CLI tokens select scope
 with `LUNA_AGENT_ID` and `LUNA_SHADOW_ID`. Runner tokens derive scope from
 their active invocation.
 

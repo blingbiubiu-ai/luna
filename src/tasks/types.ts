@@ -31,6 +31,7 @@ export type TaskPriority = "low" | "medium" | "high" | "urgent";
 export type TaskStatus =
   | "new"
   | "running"
+  | "waiting"
   | "completed"
   | "failed"
   | "cancelled";
@@ -41,7 +42,10 @@ export type TaskBlockReason =
   | null
   | "waiting_user"
   | "waiting_dev"
-  | "waiting_approval";
+  | "waiting_approval"
+  | "waiting_external";
+/** Set when a Task pauses awaiting external response or condition; cleared when the next run starts. */
+export const WAITING_FOR_INPUT: TaskBlockReason = "waiting_user";
 /**
  * Defines canonical Task thread statuses that can still receive follow-up input.
  *
@@ -50,6 +54,7 @@ export type TaskBlockReason =
 export const REUSABLE_TASK_STATUSES: readonly TaskStatus[] = [
   "new",
   "running",
+  "waiting",
   "completed",
   "failed",
   "cancelled",
@@ -57,7 +62,7 @@ export const REUSABLE_TASK_STATUSES: readonly TaskStatus[] = [
 /**
  * Represents Task Notification Level values used by task workflow.
  */
-export type TaskNotificationLevel = "major_updates" | "all" | "none";
+export type TaskNotificationLevel = "major_updates" | "result_only" | "all" | "none";
 /**
  * Represents Task Visibility values used by task workflow.
  */

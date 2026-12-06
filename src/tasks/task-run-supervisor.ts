@@ -1,12 +1,18 @@
+import type { NativeProgressEntry } from "@/channels/outbound";
+
+import type { TaskStatusCardStepEvent } from "@/messaging/notifications/task-status-card-updater";
 import { InvocationService } from "@/runners/invocation-service";
 import { RuntimeDetachedError } from "@/runners/runtime-detach";
 import { InvocationStore } from "@/runners/invocation-store";
 import { taskReportForRun } from "./task-report-store";
-import { asc, eq } from "drizzle-orm";
+import { setTimeout as delay } from "node:timers/promises";
+import { ExecutionError } from "@luna/execution-store";
+import { and, asc, eq, lte } from "drizzle-orm";
 
 import type { DrizzleDB } from "@/data";
 import { messages, sessionTimelineEntries, tasks } from "@/data/schema";
 import { ContextPackStore } from "@/context";
+import { requestedIdentityFromTaskContext } from "@/identity/requested-identity";
 import type { TaskResultForMainRunner } from "@/main-runner/types";
 import {
   RunnerContextStore,
@@ -21,11 +27,16 @@ import {
 } from "@/kernel/task-run-handler";
 import { createLogger } from "@/shared";
 
+import { TaskInboxStore } from "./task-inbox-store";
+import {
+  registerTaskResumeHandler,
+  type ResumeWaitingTaskInput,
+} from "./task-resume-registry";
 import {
   TaskRunStore,
   type TaskRun,
 } from "./task-run-store";
-import type { TaskStatus } from "./types";
+import { WAITING_FOR_INPUT, type TaskStatus } from "./types";
 
 /**
  * Configuration options for Task Run Supervisor behavior.
@@ -59,8 +70,14 @@ export interface TaskRunNotificationLifecycle {
     readonly taskRunId: string;
     readonly result: TaskResultForMainRunner;
   }) => Promise<void> | void;
+  readonly onRunWaiting?: (input: {
+    readonly taskRunId: string;
+    readonly reason: string;
+  }) => Promise<void> | void;
   readonly onRunProgress?: (input: {
     readonly taskRunId: string;
+    readonly events?: readonly TaskStatusCardStepEvent[];
+    readonly nativeProgress?: readonly NativeProgressEntry[];
   }) => Promise<void> | void;
   readonly onRunFailed?: (input: {
     readonly taskRunId: string;
@@ -75,6 +92,8 @@ export interface StartInitialTaskRunInput {
   readonly taskId: string;
   readonly inputSnapshot: unknown;
   readonly sourceMessageId?: string;
+  /** The Main command that started this run; a replay of it returns the same run. */
+  readonly operationId?: string;
 }
 
 /**
@@ -89,6 +108,8 @@ export interface RestartTaskRunInput {
   readonly inputSnapshot: unknown;
   readonly assumptions?: readonly string[];
   readonly sourceMessageId?: string;
+  /** The Main command behind this run; one message may carry several commands. */
+  readonly operationId?: string;
   readonly cancelReason?: string;
 }
 
@@ -104,61 +125,105 @@ export class TaskRunSupervisor {
   private readonly _timeline: TimelineStore;
   private readonly _trackedRuns = new Set<Promise<void>>();
   private readonly _controllers = new Map<string, AbortController>();
+  private _wakeTimer?: ReturnType<typeof setInterval> | undefined;
 
   constructor(private readonly _options: TaskRunSupervisorOptions) {
     this._taskRuns = new TaskRunStore(_options.db);
     this._contexts = new RunnerContextStore(_options.db);
     this._contextPacks = new ContextPackStore(_options.db);
     this._timeline = new TimelineStore(_options.db);
+    registerTaskResumeHandler(_options.db, resume => this._resumeFromWaiting(resume));
+    this._wakeTimer = setInterval(() => {
+      try {
+        this.sweepDueWakeups();
+      } catch {
+        // Ignore sweep error when a test database is already closed.
+      }
+    }, 2000);
+    this._wakeTimer.unref?.();
+  }
+
+  private _resumeFromWaiting(input: ResumeWaitingTaskInput): void {
+    const taskRow = this._options.db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.id, input.taskId))
+      .get();
+    if (!taskRow || taskRow.status === "cancelled") return;
+    if (this._taskRuns.getActiveRunForTask(input.taskId)) return;
+    const identity =
+      requestedIdentityFromTaskContext(taskRow.context_json) ?? {
+        provider: "local",
+        externalUserId: taskRow.creator_user_id ?? "system",
+        canonicalUserId: taskRow.creator_user_id ?? "system",
+      };
+    this.restartTaskRun({
+      taskId: input.taskId,
+      preserveTaskContext: true,
+      updatedTaskSummary: taskRow.summary ?? "",
+      updateSummary: input.summary,
+      operationId: input.operationId,
+      inputSnapshot: {
+        operation: "task.resume",
+        operationId: input.operationId,
+        sessionId: taskRow.primary_session_id ?? undefined,
+        ...(input.quiet ? { quiet: true } : {}),
+        requestedByIdentity: identity,
+      },
+    });
+  }
+
+  /** Resumes any `waiting` Tasks whose `wake_at` timer has elapsed. */
+  sweepDueWakeups(now = Date.now()): number {
+    const due = this._options.db
+      .select()
+      .from(tasks)
+      .where(and(eq(tasks.status, "waiting"), lte(tasks.wake_at, now)))
+      .all();
+    let resumed = 0;
+    for (const row of due) {
+      if (row.wake_at === null) continue;
+      if (this._taskRuns.getActiveRunForTask(row.id)) continue;
+      const wakeAt = row.wake_at;
+      const reason = row.wake_reason ?? "Scheduled wake-up check";
+      this._options.db
+        .update(tasks)
+        .set({ wake_at: null, updated_at: now })
+        .where(and(eq(tasks.id, row.id), eq(tasks.wake_at, wakeAt)))
+        .run();
+      new TaskInboxStore(this._options.db).append({
+        id: `tie_wake_${row.id}_${wakeAt}`,
+        taskId: row.id,
+        kind: "wake_timer",
+        source: "system",
+        content: `Scheduled wake-up reached (${reason}). Inspect external status and continue.`,
+        payload: { wakeAt, reason },
+        now,
+      });
+      this._resumeFromWaiting({
+        taskId: row.id,
+        operationId: `wake:${row.id}:${wakeAt}`,
+        summary: `Scheduled wake-up reached: ${reason}`,
+        quiet: true,
+      });
+      resumed++;
+    }
+    return resumed;
   }
 
   startInitialRun(input: StartInitialTaskRunInput): TaskRun {
-    const duplicateRun = this._existingRunForSource({
-      taskId: input.taskId,
-      reason: "initial",
-      ...(input.sourceMessageId !== undefined
-        ? { sourceMessageId: input.sourceMessageId }
-        : {}),
-    });
+    const duplicateRun = this._existingRunForSource(input.taskId, "initial", input);
     if (duplicateRun !== undefined) {
       return duplicateRun;
     }
 
     const runnerType = this._runnerType(input.taskId);
-    const runnerContext = this._contexts.resolveForTask(
-      input.taskId,
-      runnerType,
-    );
-    const contextPackIds = this._contextPackIdsForRun(input.taskId, "initial");
-    const run = this._taskRuns.createRun({
-      taskId: input.taskId,
-      reason: "initial",
-      inputSnapshot: input.inputSnapshot,
-      ...(contextPackIds.length > 0 ? { contextPackIds } : {}),
-      runnerType,
-      runnerContextId: runnerContext.id,
-      ...(input.sourceMessageId !== undefined
-        ? { sourceMessageId: input.sourceMessageId }
-        : {}),
-    });
-    const controller = new AbortController();
-    this._controllers.set(run.id, controller);
-
-    _updateTaskStatus(this._options.db, input.taskId, "running");
-    this._track(this._notifyRunCreated(run));
-    this._track(
-      this._executeRun({
-        run,
-        runnerContext,
-        inputSnapshot: run.inputSnapshot,
-        signal: controller.signal,
-      }),
-    );
-    return run;
+    const runnerContext = this._contexts.resolveForTask(input.taskId, runnerType);
+    return this._launchRun({...input, reason: "initial", runnerType, runnerContext});
   }
 
   restartTaskRun(input: RestartTaskRunInput): TaskRun {
-    const duplicateRun = this._existingRestartRun(input);
+    const duplicateRun = this._existingRunForSource(input.taskId, "restart", input);
     if (duplicateRun !== undefined) {
       return duplicateRun;
     }
@@ -171,24 +236,9 @@ export class TaskRunSupervisor {
     });
 
     const activeRun = this._taskRuns.getActiveRunForTask(input.taskId);
-    let cancelledRun: TaskRun | undefined;
-    let cancelReason: string | undefined;
-    if (activeRun !== undefined) {
-      cancelReason = input.cancelReason ?? "Task Run superseded by restart.";
-      this._controllers.get(activeRun.id)?.abort(cancelReason);
-      cancelledRun = this._taskRuns.markCancelled(activeRun.id, {
-        cancelReason,
-      });
-      this._timeline.append({
-        taskId: input.taskId,
-        type: "runner.cancelled",
-        summary: `Cancelled obsolete Task Run ${cancelledRun.runIndex}.`,
-        data: {
-          ..._runMetadata(cancelledRun),
-          cancelReason,
-        },
-      });
-    }
+    const cancelReason = input.cancelReason ?? "Task Run superseded by restart.";
+    const cancelledRun = activeRun === undefined ? undefined
+      : this._cancelRun(activeRun, cancelReason, run => `Cancelled obsolete Task Run ${run.runIndex}.`);
 
     if (!input.preserveTaskContext) this._updateTaskContext({
       taskId: input.taskId,
@@ -202,40 +252,45 @@ export class TaskRunSupervisor {
         : {}),
     });
 
-    const contextPackIds = this._contextPackIdsForRun(input.taskId, "restart");
+    return this._launchRun({...input, reason: "restart", runnerType, runnerContext,
+      beforeCreatedNotification: run => {
+        if (cancelledRun !== undefined) this._track(this._notifyRunCancelled(cancelledRun, run, cancelReason));
+      }});
+  }
+
+  /** Shared tail of initial and restart runs: persist, mark the Task running, notify, execute. */
+  private _launchRun(input: {
+    readonly taskId: string;
+    readonly reason: "initial" | "restart";
+    readonly inputSnapshot: unknown;
+    readonly sourceMessageId?: string;
+    readonly runnerType: string;
+    readonly runnerContext: ResolvedRunnerContext;
+    readonly beforeCreatedNotification?: (run: TaskRun) => void;
+  }): TaskRun {
+    const contextPackIds = this._contextPackIdsForRun(input.taskId, input.reason);
     const run = this._taskRuns.createRun({
       taskId: input.taskId,
-      reason: "restart",
+      reason: input.reason,
       inputSnapshot: input.inputSnapshot,
       ...(contextPackIds.length > 0 ? { contextPackIds } : {}),
-      runnerType,
-      runnerContextId: runnerContext.id,
-      ...(input.sourceMessageId !== undefined
-        ? { sourceMessageId: input.sourceMessageId }
-        : {}),
+      runnerType: input.runnerType,
+      runnerContextId: input.runnerContext.id,
+      // A command's run is identified by the command (input snapshot); one message may carry several.
+      ...(input.sourceMessageId !== undefined && !_hasOperationId(input.inputSnapshot) ? { sourceMessageId: input.sourceMessageId } : {}),
     });
     const controller = new AbortController();
     this._controllers.set(run.id, controller);
 
     _updateTaskStatus(this._options.db, input.taskId, "running");
-    if (cancelledRun !== undefined) {
-      this._track(
-        this._notifyRunCancelled(
-          cancelledRun,
-          run,
-          cancelReason ?? "Task Run superseded by restart.",
-        ),
-      );
-    }
+    input.beforeCreatedNotification?.(run);
     this._track(this._notifyRunCreated(run));
-    this._track(
-      this._executeRun({
-        run,
-        runnerContext,
-        inputSnapshot: run.inputSnapshot,
-        signal: controller.signal,
-      }),
-    );
+    this._track(this._executeRun({
+      run,
+      runnerContext: input.runnerContext,
+      inputSnapshot: run.inputSnapshot,
+      signal: controller.signal,
+    }));
     return run;
   }
 
@@ -243,20 +298,49 @@ export class TaskRunSupervisor {
   cancelTaskRun(input: { taskId: string; runId: string; reason: string }): TaskRun | undefined {
     let run = this._taskRuns.listRunsForTask(input.taskId).find(run => run.id === input.runId);
     if (!run || !["running", "cancelled"].includes(run.status)) return run;
-    if (run.status === "running") {
-      this._options.db.transaction(() => {
-        run = this._taskRuns.markCancelled(input.runId, {cancelReason: input.reason});
-        _updateTaskStatus(this._options.db, input.taskId, "cancelled");
-        const authority = new InvocationService(this._options.db);
-        for (const invocation of authority.store.pending().filter(item => item.taskRunId === input.runId))
-          authority.revoke(invocation.id, input.reason);
-        this._timeline.append({taskId: input.taskId, type: "runner.cancelled", summary: input.reason,
-          data: {..._runMetadata(run!), cancelReason: input.reason}});
-      });
-    }
-    this._controllers.get(input.runId)?.abort(input.reason);
-    this._track(this._notifyRunCancelled(run!, undefined, run!.cancelReason ?? input.reason));
+    if (run.status === "running") run = this._cancelRun(run, input.reason, () => input.reason, "cancelled");
+    this._track(this._notifyRunCancelled(run, undefined, run.cancelReason ?? input.reason));
     return run;
+  }
+
+  /** Cancel a Task currently suspended in `waiting` state (no active running run). */
+  cancelWaitingTask(input: { taskId: string; reason: string }): boolean {
+    const taskRow = this._options.db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.id, input.taskId))
+      .get();
+    if (!taskRow || taskRow.status !== "waiting") return false;
+    this._options.db.transaction(() => {
+      _updateTaskStatus(this._options.db, input.taskId, "cancelled");
+      this._timeline.append({
+        taskId: input.taskId,
+        type: "runner.cancelled",
+        summary: input.reason,
+        data: { cancelReason: input.reason, fromStatus: "waiting" },
+      });
+    });
+    return true;
+  }
+
+  /**
+   * The single cancellation rule shared by explicit cancel and restart
+   * supersession: run state, optional task status, invocation/token authority
+   * and timeline commit together, and only then is the local process aborted.
+   */
+  private _cancelRun(run: TaskRun, reason: string, summary: (run: TaskRun) => string, taskStatus?: TaskStatus): TaskRun {
+    const cancelled = this._options.db.transaction(() => {
+      const cancelled = this._taskRuns.markCancelled(run.id, {cancelReason: reason});
+      if (taskStatus) _updateTaskStatus(this._options.db, run.taskId, taskStatus);
+      const authority = new InvocationService(this._options.db);
+      for (const invocation of authority.store.pending().filter(item => item.taskRunId === run.id))
+        authority.revoke(invocation.id, reason);
+      this._timeline.append({taskId: run.taskId, type: "runner.cancelled", summary: summary(cancelled),
+        data: {..._runMetadata(cancelled), cancelReason: reason}});
+      return cancelled;
+    });
+    this._controllers.get(run.id)?.abort(reason);
+    return cancelled;
   }
 
   async waitForIdle(): Promise<void> {
@@ -266,6 +350,10 @@ export class TaskRunSupervisor {
   }
 
   async abortAndWait(reason = "Runtime is stopping."): Promise<void> {
+    if (this._wakeTimer) {
+      clearInterval(this._wakeTimer);
+      this._wakeTimer = undefined;
+    }
     for (const controller of this._controllers.values()) {
       controller.abort(reason);
     }
@@ -282,7 +370,17 @@ export class TaskRunSupervisor {
       const run = this._taskRuns.getActiveRunForTask(invocation.taskId);
       if (run?.id !== invocation.taskRunId) continue;
       resumeIds.add(run.id);
-      if (invocation.state !== "active") continue;
+      if (invocation.state !== "active") {
+        // Revoked after its report was submitted: complete it with the report once the Job is drained.
+        const report = taskReportForRun(this._options.db, run.id);
+        if (report && !this._controllers.has(run.id)) {
+          const controller = new AbortController();
+          this._controllers.set(run.id, controller);
+          this._track(this._completeAfterReport(run, report.reportArtifactId, controller.signal)
+            .finally(() => this._controllers.delete(run.id)));
+        }
+        continue;
+      }
       const runnerContext = this._contexts.getById(invocation.runnerContextId);
       if (!runnerContext) throw new Error(`Runtime Task context ${invocation.runnerContextId} is missing`);
       if (this._controllers.has(run.id)) continue;
@@ -363,10 +461,15 @@ export class TaskRunSupervisor {
           ? { sourceMessageId: input.run.sourceMessageId }
           : {}),
         signal: input.signal,
-        onProgress: () => this._notifyRunProgress(input.run),
+        onProgress: (events, nativeProgress) => this._notifyRunProgress(input.run, events, nativeProgress),
       });
 
       if (input.signal.aborted || !this._isActiveRun(input.run)) {
+        await this._notifyExternalCancellation(input.run, input.signal);
+        return;
+      }
+      if (result.kind === "waiting") {
+        await this._pauseRun(input.run, result.pauseReason);
         return;
       }
       if (result.finalReportArtifactId === undefined) {
@@ -379,13 +482,14 @@ export class TaskRunSupervisor {
     } catch (err) {
       if (err instanceof RuntimeDetachedError) return;
       if (input.signal.aborted || !this._isActiveRun(input.run)) {
+        await this._notifyExternalCancellation(input.run, input.signal);
         return;
       }
       const acceptedReport = taskReportForRun(this._options.db, input.run.id);
       if (acceptedReport) {
         logger.warn({err, task_run_id: input.run.id}, "Task execution ended after report acceptance; preserving submitted result");
         this._timeline.append({taskId: input.run.taskId, type: "runner.completion_warning", summary: "Runner exit did not follow the completion protocol; submitted report retained", data: {..._runMetadata(input.run), error: String(err)}});
-        await this._completeRun(input.run, acceptedReport.reportArtifactId);
+        await this._completeAfterReport(input.run, acceptedReport.reportArtifactId, input.signal);
         return;
       }
       const message = err instanceof Error ? err.message : String(err);
@@ -454,6 +558,83 @@ export class TaskRunSupervisor {
       );
       await this._notifyRunCompleted(completedRun, completedResult);
       await this._notifyTaskResult(() => completedResult);
+  }
+
+  private async _pauseRun(run: TaskRun, pauseReason: string): Promise<void> {
+    let waitingRun!: TaskRun;
+    this._settleRun(run, () => {
+      waitingRun = this._taskRuns.markWaiting(run.id, { pauseReason });
+      const currentTask = this._options.db
+        .select({ blockReason: tasks.block_reason, wakeReason: tasks.wake_reason })
+        .from(tasks)
+        .where(eq(tasks.id, run.taskId))
+        .get();
+      const now = Date.now();
+      this._options.db
+        .update(tasks)
+        .set({
+          status: "waiting",
+          block_reason: currentTask?.blockReason ?? WAITING_FOR_INPUT,
+          wake_reason: currentTask?.wakeReason ?? pauseReason,
+          updated_at: now,
+          last_activity_at: now,
+        })
+        .where(eq(tasks.id, run.taskId))
+        .run();
+    });
+    await this._notifyRunWaiting(waitingRun, pauseReason);
+
+    // If a request_update arrived during teardown while `status` was still `running`, resume immediately.
+    const arrivedUpdates = new TaskInboxStore(this._options.db)
+      .peekUndelivered(run.taskId)
+      .filter(ev => ev.kind === "request_update");
+    if (arrivedUpdates.length > 0) {
+      const latest = arrivedUpdates.at(-1)!;
+      this._resumeFromWaiting({
+        taskId: run.taskId,
+        operationId: `req-teardown-resume:${latest.id}`,
+        summary: `Received response while suspending (${latest.correlationId ?? latest.id})`,
+      });
+    }
+  }
+
+  /**
+   * Supervisor-owned cancellations (restart, explicit cancel, shutdown) always
+   * abort the signal and publish their own card update. A run cancelled while
+   * the signal is still live was settled by another authority, such as the
+   * JobReconciler revoking an invocation whose actor or session became
+   * unavailable; close its status card instead of leaving it "running".
+   */
+  private async _notifyExternalCancellation(run: TaskRun, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return;
+    const current = this._taskRuns.listRunsForTask(run.taskId).find(item => item.id === run.id);
+    if (current?.status !== "cancelled") return;
+    await this._notifyRunCancelled(current, undefined, current.cancelReason ?? "Task Run cancelled.");
+  }
+
+  /**
+   * A submitted report finishes the run even when Service lost track of its Job: the Job is
+   * cancelled and drained to terminal by the invocation recovery pump, then the run completes.
+   * Until then the run stays running, so it is never settled while its Job may still execute.
+   */
+  private async _completeAfterReport(run: TaskRun, reportArtifactId: string, signal: AbortSignal): Promise<void> {
+    for (let revoked = false; ; ) {
+      try {
+        await this._completeRun(run, reportArtifactId);
+        return;
+      } catch (err) {
+        if (!(err instanceof ExecutionError) || err.code !== "invocation_jobs_active") throw err;
+      }
+      if (!revoked) {
+        const authority = new InvocationService(this._options.db);
+        for (const invocation of authority.store.pending().filter(item => item.taskRunId === run.id && item.state === "active"))
+          authority.revoke(invocation.id, "task_report_submitted");
+        logger.warn({task_run_id: run.id}, "Task report submitted while its Job is unfinished; cancelling the Job before completing");
+        revoked = true;
+      }
+      if (signal.aborted) return;
+      await delay(1000, undefined, {signal}).catch(() => {});
+    }
   }
 
   private _settleRun(run: TaskRun, complete: () => void): void {
@@ -525,10 +706,26 @@ export class TaskRunSupervisor {
     }
   }
 
-  private async _notifyRunProgress(run: TaskRun): Promise<void> {
+  private async _notifyRunWaiting(run: TaskRun, reason: string): Promise<void> {
+    try {
+      await this._options.runNotifications?.onRunWaiting?.({
+        taskRunId: run.id,
+        reason,
+      });
+    } catch (err) {
+      logger.warn(
+        { err, task_id: run.taskId, task_run_id: run.id },
+        "failed to update Task Run status card to waiting",
+      );
+    }
+  }
+
+  private async _notifyRunProgress(run: TaskRun, events?: readonly TaskStatusCardStepEvent[], nativeProgress?: readonly NativeProgressEntry[]): Promise<void> {
     try {
       await this._options.runNotifications?.onRunProgress?.({
         taskRunId: run.id,
+        ...(events ? { events } : {}),
+        ...(nativeProgress ? { nativeProgress } : {}),
       });
     } catch (err) {
       logger.warn(
@@ -559,41 +756,17 @@ export class TaskRunSupervisor {
     return this._taskRuns.getActiveRunForTask(run.taskId)?.id === run.id;
   }
 
-  private _existingRestartRun(
-    input: RestartTaskRunInput,
-  ): TaskRun | undefined {
-    return this._existingRunForSource({
-      taskId: input.taskId,
-      reason: "restart",
-      ...(input.sourceMessageId !== undefined
-        ? { sourceMessageId: input.sourceMessageId }
-        : {}),
-    });
-  }
-
-  private _existingRunForSource(input: {
-    readonly taskId: string;
-    readonly sourceMessageId?: string;
-    readonly reason: "initial" | "restart";
-  }): TaskRun | undefined {
-    if (input.sourceMessageId === undefined) {
-      return undefined;
-    }
-
-    const existingRun = this._taskRuns.getRunForTaskSourceMessage({
-      taskId: input.taskId,
-      sourceMessageId: input.sourceMessageId,
-      reason: input.reason,
-    });
-    if (existingRun !== undefined) {
-      return existingRun;
-    }
-
-    return undefined;
+  /** A replayed command, or else a replayed source message, returns its existing run instead of starting another. */
+  private _existingRunForSource(taskId: string, reason: "initial" | "restart",
+    input: { readonly sourceMessageId?: string; readonly operationId?: string }): TaskRun | undefined {
+    if (input.operationId !== undefined) return this._taskRuns.getRunForOperation({taskId, operationId: input.operationId, reason});
+    return input.sourceMessageId === undefined ? undefined
+      : this._taskRuns.getRunForTaskSourceMessage({taskId, sourceMessageId: input.sourceMessageId, reason});
   }
 
   private _appendContextUpdatedEvent(input: RestartTaskRunInput): void {
     if (
+      input.operationId === undefined &&
       input.sourceMessageId !== undefined &&
       this._timeline.hasMessageEvent({
         taskId: input.taskId,
@@ -606,7 +779,8 @@ export class TaskRunSupervisor {
 
     this._timeline.append({
       taskId: input.taskId,
-      ...(input.sourceMessageId !== undefined
+      // A command's event is keyed by the command; one message may carry several.
+      ...(input.sourceMessageId !== undefined && input.operationId === undefined
         ? { messageId: input.sourceMessageId }
         : {}),
       type: "context.updated",
@@ -623,6 +797,7 @@ export class TaskRunSupervisor {
         ...(input.sourceMessageId !== undefined
           ? { sourceMessageId: input.sourceMessageId }
           : {}),
+        ...(input.operationId !== undefined ? { operationId: input.operationId } : {}),
       },
     });
   }
@@ -633,6 +808,9 @@ export class TaskRunSupervisor {
       .find((pack) => {
         if (pack.kind !== "task_update") {
           return false;
+        }
+        if (input.operationId !== undefined) {
+          return _isRecord(pack.metadataJson) && pack.metadataJson.operationId === input.operationId;
         }
         if (input.sourceMessageId !== undefined) {
           return pack.triggerMessageId === input.sourceMessageId;
@@ -655,6 +833,7 @@ export class TaskRunSupervisor {
         triggerMessageId: input.sourceMessageId ?? null,
         metadataJson: {
           updateSummary: input.updateSummary,
+          ...(input.operationId !== undefined ? { operationId: input.operationId } : {}),
           ...(input.updatedTaskTitle !== undefined
             ? { updatedTaskTitle: input.updatedTaskTitle }
             : {}),
@@ -789,11 +968,8 @@ export class TaskRunSupervisor {
       .filter((pack) => pack.kind === "task_launch")
       .map((pack) => pack.id);
     if (reason === "restart") {
-      const latestUpdatePack = packs
-        .filter((pack) => pack.kind === "task_update")
-        .at(-1);
-      if (latestUpdatePack !== undefined) {
-        ids.push(latestUpdatePack.id);
+      for (const updatePack of packs.filter((pack) => pack.kind === "task_update")) {
+        ids.push(updatePack.id);
       }
     }
     return [...new Set(ids)];
@@ -830,8 +1006,17 @@ function _updateTaskStatus(
   status: TaskStatus,
 ): void {
   const now = Date.now();
+  const clearSuspendFields =
+    status === "running" || status === "completed" || status === "cancelled";
   db.update(tasks)
-    .set({ status, updated_at: now, last_activity_at: now })
+    .set({
+      status,
+      ...(clearSuspendFields
+        ? { block_reason: null, wake_at: null, wake_reason: null }
+        : {}),
+      updated_at: now,
+      last_activity_at: now,
+    })
     .where(eq(tasks.id, taskId))
     .run();
 }
@@ -869,4 +1054,8 @@ function _stableHash(value: unknown): string {
     hash = Math.imul(hash, 0x01000193);
   }
   return `fnv1a:${(hash >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+function _hasOperationId(snapshot: unknown): boolean {
+  return _isRecord(snapshot) && typeof snapshot.operationId === "string";
 }

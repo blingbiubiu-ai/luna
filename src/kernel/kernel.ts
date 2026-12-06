@@ -1,12 +1,15 @@
+import { AgentMemoryStore } from "@/agents/agent-memory-store";
 import {InvocationResources} from "@/runners/invocation-resources";
-import {AgentWorkerAccessStore} from "@/agents/agent-worker-access-store";
-import {ShadowWorkerRoutingStore} from "@/agents/shadow-worker-routing-store";
+import {ModelJobGrants} from "@/model-providers/job-grants";
+import {PlacementStore, ServicePlacementResolver} from "@/workers";
 import {AgentResourceBuilder} from "@/runners/agent-resource-builder";
 import {InvocationStore} from "@/runners/invocation-store";
-import {AgentError, type AgentScope} from "@/agents/agent-store";
-import {ExecutionError} from "@luna/execution-store";
+import {type AgentScope} from "@/agents/agent-store";
 import {AgentLifecycleStore} from "@/agents/agent-lifecycle-store";
 import {TaskScopeResolver} from "@/agents/task-scope";
+import {sessionConfigForAgent} from "@/agents/agent-settings-store";
+import {eq} from "drizzle-orm";
+import type {DrizzleDB} from "@/data";
 import { Runtime, runtimeConfigFile } from "@/runtime/runtime";
 import { join } from "node:path";
 import { RuntimeAgentTransport } from "@/runners/runtime-agent-transport";
@@ -18,8 +21,9 @@ import { SessionReplyDispatcher } from "@/messaging/session-reply-dispatcher";
 import { DashboardChannel, DASHBOARD_CHANNEL_ID } from "@/channels/dashboard/dashboard-channel";
 import { SessionCommandService, registerSessionCommands } from "@/messaging/session-command-service";
 import { createSessionTriggerExecutor } from "@/sessions/trigger-executor";
+import { createScheduledTaskRunExecutor } from "@/tasks/scheduled-task-executor";
 
-import { DataConnection } from "@/data";
+import { DataConnection, ProcessDataRetentionScheduler } from "@/data";
 import * as lunaSchema from "@/data/schema";
 import { TaskRunSupervisor } from "@/tasks/task-run-supervisor";
 import {
@@ -47,7 +51,8 @@ import {
   RunnerContextStore,
 } from "@/runners/runner-context-store";
 import { SessionRunnerAttemptStore } from "@/sessions/session-runner-attempt-store";
-import { config, createLogger, type AgentRunner } from "@/shared";
+import { PlatformSettingsStore } from "@/platform/platform-settings-store";
+import { config, createLogger, DEFAULT_SESSION_CONFIG, type AgentRunner } from "@/shared";
 import {
   ActiveAgentConfigService,
   AgentSecretCipher,
@@ -56,8 +61,8 @@ import {
 import {
   createAgentRunnerForConfig,
 } from "@/kernel/agents";
-import type { WorkReplyChannel } from "@/work/types";
-import { SessionInboundRouter } from "@/work/session-inbound-router";
+import type { ReplyChannel } from "@/channels/outbound";
+import { SessionInboundRouter } from "@/sessions/inbound/session-inbound-router";
 import {
   registerPluginOperations,
 } from "@/operations/operation-registry";
@@ -95,6 +100,9 @@ class Kernel {
   private _agentRunnerKey: string | undefined;
   private _operationAuditRetention:
     | OperationAuditRetentionScheduler
+    | undefined;
+  private _processDataRetention:
+    | ProcessDataRetentionScheduler
     | undefined;
   private _pluginRegistry = new PluginRegistry();
   private readonly _channelAdapterRegistry = new ChannelAdapterRegistry();
@@ -135,7 +143,7 @@ class Kernel {
     return channel;
   }
 
-  replyChannel(id: string): WorkReplyChannel | undefined {
+  replyChannel(id: string): ReplyChannel | undefined {
     return new SessionReplyDispatcher(this._database.db, key => this._lunaChannels.get(key)).channel(id);
   }
 
@@ -143,6 +151,10 @@ class Kernel {
   private _channelReloadsClosed = false;
   private _lifecycleTimer?: ReturnType<typeof setInterval>;
   private _lifecycleWork: Promise<void> | undefined;
+  /** Enabled channels skipped because their saved App Secret cannot be decrypted. */
+  private readonly _unreadableChannels = new Map<string, string>();
+  private _lastShadowPurgeSweep = 0;
+  private _orphanWork: Promise<void> | undefined;
 
   reloadChannel(id: string): Promise<void> {
     if (this._channelReloadsClosed) return Promise.reject(new Error("Kernel is stopping"));
@@ -154,7 +166,10 @@ class Kernel {
   }
 
   private async _reloadChannel(id: string): Promise<void> {
-    const configured = new ChannelConfigStore(this._database.db).runtimeConfigs().find(row => row.id === id);
+    const runtime = new ChannelConfigStore(this._database.db).runtimeChannels();
+    const configured = runtime.configs.find(row => row.id === id);
+    const unreadable = runtime.unreadable.find(row => row.id === id);
+    if (unreadable) this._unreadableChannels.set(id, unreadable.type); else this._unreadableChannels.delete(id);
     const adapter = configured ? this._channelAdapterRegistry.create({type:configured.type,id,options:configured.params},{db:this._database.db,logger:this._logger}) : undefined;
     const previous = this._lunaChannels.get(id);
     if(adapter)this._lunaChannels.set(id,adapter);else this._lunaChannels.delete(id);
@@ -165,7 +180,9 @@ class Kernel {
   }
 
   channelStatuses(): RegisteredChannelRuntimeStatus[] {
-    return this._lunaMessageIngress.channelStatuses();
+    return [...this._lunaMessageIngress.channelStatuses(), ...[...this._unreadableChannels].map(([id, type]) => ({
+      id, type, inbound: { state: "credentials_invalid", lastError: "已保存的 App Secret 无法解密" },
+    }))];
   }
 
   prepareForRuntimeStart(): void {
@@ -195,7 +212,7 @@ class Kernel {
     return new RunnerOperationService(this._database.db, this._taskRunSupervisor, this._createTaskRunNotificationService());
   }
 
-  createSessionInboundRouter(channel: WorkReplyChannel): SessionInboundRouter {
+  createSessionInboundRouter(channel: ReplyChannel): SessionInboundRouter {
     return new SessionInboundRouter({
       db: this._database.db,
       channel,
@@ -205,7 +222,7 @@ class Kernel {
     });
   }
 
-  resolveAgentExecutionSnapshot(scope: AgentScope, invocationId?:string): AgentExecutionSnapshot {
+  resolveAgentExecutionSnapshot(scope: AgentScope, invocationId?:string, options?: { readonly taskId?: string }): AgentExecutionSnapshot {
     new TaskScopeResolver(this._database.db).active(scope);
     if(invocationId) {
       const invocation=new InvocationStore(this._database.db).find(invocationId);
@@ -215,6 +232,9 @@ class Kernel {
         if(!invocation.agentConfig) throw new Error("Invocation model configuration is missing");
         return this._activeAgentConfig.resolvePinnedSnapshot(scope.agentId,invocation.agentConfig);
       }
+    }
+    if (options?.taskId) {
+      return this._activeAgentConfig.resolveTaskExecutionSnapshot(scope, options.taskId);
     }
     return this._activeAgentConfig.resolveShadowExecutionSnapshot(scope);
   }
@@ -253,7 +273,11 @@ class Kernel {
     this._agentRunnerKey = undefined;
     this._database = new DataConnection(lunaSchema);
     this._sessionCommands = new SessionCommandService({ db: this._database.db, channelFor: id => this.replyChannel(id),
-      executeTrigger: createSessionTriggerExecutor(this._database.db, () => this._createMainRunner(), (sessionId) => this._runnerTypeForSession(sessionId)) });
+      executeTrigger: createSessionTriggerExecutor(this._database.db, () => this._createMainRunner(), (sessionId) => this._runnerTypeForSession(sessionId)),
+      executeTaskRun: createScheduledTaskRunExecutor(this._database.db, () => this._taskRunSupervisor),
+      memory: () => new PlatformSettingsStore(this._database.db).get().memory });
+    // Entries imported by a migration have no search terms until they are indexed here.
+    new AgentMemoryStore(this._database.db).reindex();
     registerSessionCommands(this._database.db, this._sessionCommands);
     this._activeAgentConfig = new ActiveAgentConfigService(
       this._database.db,
@@ -275,6 +299,9 @@ class Kernel {
     this._operationAuditRetention = new OperationAuditRetentionScheduler({
       store: new OperationInvocationAuditStore(this._database.db),
     });
+    this._processDataRetention = new ProcessDataRetentionScheduler({
+      db: this._database.db,
+    });
   }
 
   private _initChannelAdapterRegistry(): void {
@@ -287,7 +314,7 @@ class Kernel {
       runnerType: "unconfigured",
       resolveRunnerType: (taskId, taskRunId) => {
         const prior=taskRunId ? new InvocationStore(this._database.db).findActive({runnerKind:"task",taskRunId}) : undefined;
-        return this.resolveAgentExecutionSnapshot(new TaskScopeResolver(this._database.db).task(taskId),prior?.id).agentType;
+        return this.resolveAgentExecutionSnapshot(new TaskScopeResolver(this._database.db).task(taskId),prior?.id,{ taskId }).agentType;
       },
       runNotifications: this._createTaskRunNotificationService(),
       onTaskResult: (result) =>
@@ -348,10 +375,15 @@ class Kernel {
       await this._lunaMessageIngress.start();
       lunaIngressStarted = true;
       this._sessionCommands.start();
+      this._processDataRetention?.start();
       this._lifecycleTimer = setInterval(() => {
         this._lifecycleWork ??= this._reconcileAgentLifecycle()
           .catch(error => this._logger.warn({error}, "Agent lifecycle reconciliation remains pending"))
           .finally(() => {this._lifecycleWork = undefined;});
+        // Apart from lifecycle work: a Worker may take minutes to remove orphaned data.
+        this._orphanWork ??= this._reconcileWorkerOrphans()
+          .catch(error => this._logger.warn({error}, "Worker orphan reconciliation failed"))
+          .finally(() => {this._orphanWork = undefined;});
       }, 1000);
       this._started = true;
     } catch (err) {
@@ -385,6 +417,7 @@ class Kernel {
           cleanupErrors.push(cleanupErr);
         }
       }
+      this._processDataRetention?.stop();
       this._operationAuditRetention?.stop();
       try { await this._executionRuntime?.close(); } catch (cleanupErr) { cleanupErrors.push(cleanupErr); }
       this._executionRuntime = undefined;
@@ -411,8 +444,12 @@ class Kernel {
   private async _registerConfiguredLunaChannels(): Promise<void> {
     await this.registerLunaInboundChannel(new DashboardChannel(this._database.db));
 
-    const channelStore = new ChannelConfigStore(this._database.db);
-    for (const channelConfig of channelStore.runtimeConfigs()) {
+    const runtime = new ChannelConfigStore(this._database.db).runtimeChannels();
+    for (const row of runtime.unreadable) {
+      this._unreadableChannels.set(row.id, row.type);
+      this._logger.error({ channel_id: row.id }, "channel App Secret cannot be decrypted; this channel stays offline");
+    }
+    for (const channelConfig of runtime.configs) {
       const adapter = this._channelAdapterRegistry.create(
         {
           type: channelConfig.type,
@@ -433,7 +470,6 @@ class Kernel {
   private async _loadInstalledPluginsForBoot(): Promise<void> {
     this._pluginRegistry = await loadPluginsForBoot({
       db: this._database.db,
-      configByPluginId: config.plugins.config,
     });
     materializeRunnerSkills({
       pluginRegistry: this._pluginRegistry,
@@ -453,7 +489,7 @@ class Kernel {
   }
 
   private _refreshMarketplaceAfterServerStart(): void {
-    if (config.plugins.marketplace.gitUrl === undefined) {
+    if (!new PlatformSettingsStore(this._database.db).get().marketplace.gitUrl) {
       return;
     }
     void new PluginMarketplaceService({ db: this._database.db })
@@ -485,26 +521,21 @@ class Kernel {
 
   private async _prepareContainerRuntimeForStartup(): Promise<void> {
     const file = runtimeConfigFile(config.paths.home, config.sandbox);
-    this._executionRuntime = await Runtime.start(file, (scope, options)=>{
-      new TaskScopeResolver(this._database.db).active(scope);
-      return new AgentWorkerAccessStore(this._database.db).allowed(scope.agentId, options);
-    },(scope,digest)=>new InvocationResources(this._database.db,config.paths.home).download(scope,digest),
-    id=>new InvocationStore(this._database.db).canReleasePreparation(id),
-    ({ownerUserId,agentId},workerId)=>{
-      try {
-        new AgentWorkerAccessStore(this._database.db).setOwned(ownerUserId,agentId,workerId,"active");
-      } catch (error) {
-        if (error instanceof AgentError) throw new ExecutionError(error.status,error.code);
-        throw error;
-      }
-    },scope=>{
-      const routing=new ShadowWorkerRoutingStore(this._database.db).get(scope);
-      return routing.mode==="bound" ? routing.workerId : undefined;
-    });
+    const resolver = new ServicePlacementResolver(this._database.db);
+    this._executionRuntime = await Runtime.start(
+      file,
+      resolver,
+      (scope, digest) => new InvocationResources(this._database.db, config.paths.home).download(scope, digest),
+      id => new InvocationStore(this._database.db).canReleasePreparation(id),
+    );
     const transport = this.runtimeAgentTransport;
     await transport.client.verify();
     await verifyRuntimeContexts(this._database.db, transport.client);
     transport.recoverCancellations();
+    // Keys of model Jobs that ended while Service was down; a stopped gateway is checked at its next use.
+    void new ModelJobGrants(this._database.db).reconcile()
+      .then(result => { if (result.revoked) this._logger.info({ revoked: result.revoked }, "revoked model keys of ended jobs"); })
+      .catch(error => this._logger.warn({ err: error }, "model gateway key reconciliation skipped"));
   }
 
   private async _recoverExplicitTaskRuns(): Promise<void> {
@@ -581,7 +612,7 @@ class Kernel {
 
   private _channelForTaskRunNotification(
     notification: TaskRunNotification,
-  ): WorkReplyChannel | undefined {
+  ): ReplyChannel | undefined {
     return this.replyChannel(notification.channelId);
   }
 
@@ -622,7 +653,44 @@ class Kernel {
     const lifecycle = new AgentLifecycleStore(this._database.db);
     await Promise.all(lifecycle.pending().map(job => lifecycle.reconcile(job, async id => {
       if (this._lunaChannels.has(id)) await this.reloadChannel(id);
-    }, scope => runtime.drainShadow(scope))));
+    }, scope => runtime.drainShadow(scope), scope => runtime.purgeShadow(scope))));
+    // Shadows deleted before their data was purged (or while a Worker was away); once a minute.
+    if (Date.now() - this._lastShadowPurgeSweep < 60_000) return;
+    this._lastShadowPurgeSweep = Date.now();
+    for (const scope of lifecycle.purgeable(runtime.placedShadows())) {
+      try { await runtime.purgeShadow(scope); }
+      catch (error) { this._logger.warn({error, ...scope}, "Deleted Shadow data purge remains pending"); }
+    }
+    // Released placements with purge requested: purge the Shadow's data from the Worker, then return reserved capacity.
+    const placements = new PlacementStore(this._database.db);
+    for (const placement of placements.releasing()) {
+      if (!placement.workerId) {
+        placements.finishRelease(placement.id);
+        continue;
+      }
+      try {
+        await runtime.purgeShadowFromWorker({ agentId: placement.agentId, shadowId: placement.shadowId }, placement.workerId);
+        placements.finishRelease(placement.id);
+      } catch (error) { this._logger.warn({ error, placementId: placement.id }, "Placement release remains pending"); }
+    }
+  }
+
+  /**
+   * Workers drop the data of Shadows this Service no longer knows, e.g. after its database
+   * was replaced, as the platform's orphan cleanup setting says. Off means nothing is asked.
+   */
+  private async _reconcileWorkerOrphans(): Promise<void> {
+    const runtime = this._executionRuntime;
+    if (!runtime) return;
+    const settings = runtime.orphanCleanup().get();
+    if (!settings.enabled) return;
+    const lifecycle = new AgentLifecycleStore(this._database.db);
+    for (const report of await runtime.reconcileWorkerScopes(scopes => lifecycle.live(scopes),
+      settings.intervalMinutes * 60_000, settings.retentionDays * 86_400_000)) {
+      if (report.error) this._logger.warn(report, "Worker orphan reconciliation failed");
+      else if (report.result && (report.result.stopped.length || report.result.purged.length || report.result.busy.length))
+        this._logger.info(report, "Worker removed data of Shadows this Service does not know");
+    }
   }
 
   /**
@@ -635,6 +703,7 @@ class Kernel {
     this._channelReloadsClosed = true;
     clearInterval(this._lifecycleTimer);
     await this._lifecycleWork;
+    await this._orphanWork;
     await Promise.allSettled([...this._channelReloads.values()]);
     await this._runtimeAgentTransport?.detach();
     await this._runtimeRecovery;
@@ -669,10 +738,15 @@ function registerFeishuChannelAdapterFactory(
         );
       }
 
-      const developers = config.messaging.feishu_developers;
-      const developerId = developers && Object.hasOwn(developers, appId) ? developers[appId] : undefined;
       return new FeishuMessageChannel(channelConfig.id, {
-        ...(developerId === undefined ? {} : {developerId}),
+        ...(deps.db === undefined
+          ? {}
+          : {
+              developerId: () => {
+                const developers = new PlatformSettingsStore(deps.db!).get().messaging.feishuDevelopers;
+                return Object.hasOwn(developers, appId) ? developers[appId] : undefined;
+              },
+            }),
         chatId: chatId ?? "",
         appId,
         appSecret,
@@ -680,10 +754,18 @@ function registerFeishuChannelAdapterFactory(
         ...optionalStringOption(params, "bot_open_id", "botOpenId"),
         ...optionalStringOption(params, "bot_user_id", "botUserId"),
         ...optionalStringOption(params, "bot_union_id", "botUnionId"),
-        groupBotAliases: config.session.group_bot_aliases,
+        // The bot's Agent may name its own aliases; without a database only the default ones apply.
+        groupBotAliases: deps.db === undefined ? DEFAULT_SESSION_CONFIG.group_bot_aliases
+          : () => sessionConfigForAgent(deps.db!, agentOfChannel(deps.db!, channelConfig.id), DEFAULT_SESSION_CONFIG).group_bot_aliases,
       });
     },
   });
+}
+
+/** The Agent a bot channel belongs to. */
+function agentOfChannel(db: DrizzleDB, channelId: string): string | undefined {
+  return db.select({agentId: lunaSchema.channelConfigs.agentId}).from(lunaSchema.channelConfigs)
+    .where(eq(lunaSchema.channelConfigs.id, channelId)).get()?.agentId;
 }
 
 function stringOption(

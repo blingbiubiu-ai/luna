@@ -10,28 +10,44 @@ import {
   type AgentSecretCipher,
 } from "@/agent-config";
 import type { DrizzleDB } from "@/data";
+import type {ModelProviderService} from "@/model-providers/service";
+import {ExecutionError} from "@luna/execution-store";
 import { isGuardResponse, requireDashboardOnly } from "../auth/guards";
 
 export interface AgentConfigRouteOptions {
   readonly db: DrizzleDB;
   readonly cipher: AgentSecretCipher | undefined;
   readonly connectionExecutor?: AgentConnectionTestExecutor;
+  readonly modelProviders?: ModelProviderService;
 }
 
 export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
-  const profiles = (c: Context) => new AgentProfileStore(options.db, options.cipher, (c as any).get("agentConfigAgentId") as string);
+  const actor = (c: Context) => (c as any).get("agentConfigActorId") as string;
+  const profiles = (c: Context) => new AgentProfileStore(options.db, options.cipher, actor(c));
+  /** Activation and status act on one owned Agent; the profile library itself is account-level. */
+  const agentOf = (c: Context) => {
+    const agentId = (c as any).get("agentConfigAgentId") as string | undefined;
+    if (!agentId) throw new AgentError("agent_scope_required", 400);
+    return agentId;
+  };
   const active = new ActiveAgentConfigService(options.db, options.cipher);
   const tester = new AgentProfileConnectionTester(options.connectionExecutor);
+  const validate = async(c:Context, source:unknown, model:string) => {
+    if(source == null)return;
+    if(!options.modelProviders)throw new AgentError("model_provider_unsupported",409);
+    await options.modelProviders.validateReference(actor(c),source,model);
+  };
 
   return new Hono()
     .use("*", async (c, next) => {
       const admin = requireDashboardOnly(c);
       if (isGuardResponse(admin)) return admin;
       const agentId = c.req.query("agentId");
-      if (!agentId) return c.json({status:"error",code:"agent_scope_required"},400);
-      new AgentStore(options.db).requireOwner(admin.user.id,agentId);
-      (c as any).set("agentConfigAgentId",agentId);
-      (c as any).set("agentConfigActorId", admin.user.id);
+      if (agentId) {
+        new AgentStore(options.db).requireOwner(admin.account.id,agentId);
+        (c as any).set("agentConfigAgentId",agentId);
+      }
+      (c as any).set("agentConfigActorId", admin.account.id);
       await next();
     })
     .onError((error,c) => {
@@ -39,7 +55,7 @@ export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
       throw error;
     })
     .get("/status", (c) => {
-      const status = profiles(c).status();
+      const status = profiles(c).status(agentOf(c));
       if (status.status === "setup_required") return c.json(status);
       return c.json({
         status: "ready",
@@ -49,6 +65,7 @@ export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
           name: status.active.name,
           agentType: status.active.agentType,
           model: status.revision.model,
+          executionDriver: status.revision.executionDriver,
           resumeOnModelChange: status.revision.resumeOnModelChange,
         },
       });
@@ -58,9 +75,10 @@ export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
     .post("/profiles", async (c) => {
       try {
         const body = await c.req.json<Record<string, unknown>>();
+        await validate(c,body.modelProvider,body.model as string);
         const profile = profiles(c).createProfile({
           ...body,
-          actorId: (c as any).get("agentConfigActorId") as string,
+          actorId: actor(c),
         } as never);
         return c.json({ profile }, 201);
       } catch (error) {
@@ -76,9 +94,10 @@ export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
     .post("/profiles/:id/revisions", async (c) => {
       try {
         const body = await c.req.json<Record<string, unknown>>();
+        await validate(c,body.modelProvider === undefined ? profiles(c).getProfile(c.req.param("id"))?.latestRevision.modelProvider : body.modelProvider,body.model as string);
         const revision = profiles(c).createRevision(c.req.param("id"), {
           ...body,
-          actorId: (c as any).get("agentConfigActorId") as string,
+          actorId: actor(c),
         } as never);
         return c.json({ revision }, 201);
       } catch (error) {
@@ -89,23 +108,25 @@ export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
       try {
         const revisionId = c.req.param("id");
         if (!profiles(c).getRevision(revisionId)) return c.json({status:"error",code:"not_found"},404);
-        const snapshot = active.resolveRevisionSnapshot(profiles(c).agentId, revisionId);
-        const result = await tester.testSnapshot(snapshot);
-        new AgentStore(options.db).requireOwner((c as any).get("agentConfigActorId"),(c as any).get("agentConfigAgentId"));
+        const snapshot = active.resolveAccountRevision(actor(c), revisionId);
+        // A plugin model is tested like any gateway model, with a short-lived gateway key.
+        const result = snapshot.modelProvider
+          ? await options.modelProviders!.test(actor(c),snapshot.modelProvider,snapshot.model,
+            env=>tester.testSnapshot({...snapshot,env:{...snapshot.env,...env}}))
+          : await tester.testSnapshot(snapshot);
+        await validate(c,snapshot.modelProvider,snapshot.model);
         const revision = profiles(c).recordValidation(revisionId, result);
         return c.json({ result, revision }, result.success ? 200 : 422);
       } catch (error) {
         return domainError(c, error);
       }
     })
-    .post("/revisions/:id/activate", (c) => {
+    .post("/revisions/:id/activate", async (c) => {
       try {
         if (!profiles(c).getRevision(c.req.param("id"))) return c.json({status:"error",code:"not_found"},404);
-        const snapshot = active.activate(
-          profiles(c).agentId,
-          c.req.param("id"),
-          (c as any).get("agentConfigActorId") as string,
-        );
+        const revision=profiles(c).getRevision(c.req.param("id"))!;
+        await validate(c,revision.modelProvider,revision.model);
+        const snapshot = active.activate(agentOf(c), c.req.param("id"), actor(c));
         return c.json({ status: "ok", active: publicSnapshot(snapshot) });
       } catch (error) {
         return domainError(c, error);
@@ -113,10 +134,7 @@ export function createAgentConfigRoutes(options: AgentConfigRouteOptions) {
     })
     .delete("/profiles/:id", (c) => {
       try {
-        profiles(c).deleteProfile(
-          c.req.param("id"),
-          (c as any).get("agentConfigActorId") as string,
-        );
+        profiles(c).deleteProfile(c.req.param("id"), actor(c));
         return c.json({ status: "ok" });
       } catch (error) {
         return domainError(c, error);
@@ -131,6 +149,7 @@ function publicSnapshot(snapshot: ReturnType<ActiveAgentConfigService["resolveEx
     revisionId: snapshot.revisionId,
     agentType: snapshot.agentType,
     model: snapshot.model,
+    executionDriver: snapshot.executionDriver,
     resumeOnModelChange: snapshot.resumeOnModelChange,
     activationSequence: snapshot.activationSequence,
   };
@@ -138,7 +157,9 @@ function publicSnapshot(snapshot: ReturnType<ActiveAgentConfigService["resolveEx
 
 function domainError(c: Parameters<Parameters<Hono["onError"]>[0]>[1], error: unknown) {
   if(error instanceof AgentError && error.code==="agent_profile_in_use")return c.json({status:"error",code:error.code,message:"该模型配置正在被分身使用，请先在分身设置中改为跟随激活配置或选择其他模型。"},409);
+  if(error instanceof AgentError && error.code==="agent_profile_name_taken")return c.json({status:"error",code:error.code,message:"同类型下已存在同名模型配置，请更换配置名称。"},409);
   if (error instanceof AgentError) return c.json({status:"error",code:error.code},error.status);
+  if (error instanceof ExecutionError) return c.json({status:"error",code:error.code},error.status as 400);
   const message = error instanceof Error ? error.message : String(error);
   const conflict = /validated before activation|active Agent profile/i.test(message);
   return c.json({

@@ -1,10 +1,17 @@
 import { InvocationService } from "./invocation-service";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { DrizzleDB } from "@/data";
-import { runnerOperations, sessions, users } from "@/data/schema";
-import type { LunaAccessTokenClaims } from "@/server/auth/access-token-service";
+import {
+  messages,
+  runnerOperations,
+  sessionTimelineEntries,
+  sessions,
+  users,
+} from "@/data/schema";
+import { isHeartbeatSession } from "@/messaging/correlated-request-service";
+import { runnerActorUserId, type LunaAccessTokenClaims } from "@/server/auth/access-token-service";
 import { GatewayError } from "@/server/gateway-error";
 import { SessionDispatcher } from "@/sessions/session-dispatcher";
 import { ThreadCommandService } from "@/sessions/thread-command-service";
@@ -24,6 +31,18 @@ export class OperationExecutionError extends Error {
 type Operation = typeof runnerOperations.$inferSelect;
 const lanes = new WeakMap<DrizzleDB, SessionDispatcher>();
 
+function extractPlainText(contentJson: unknown): string | undefined {
+  if (!Array.isArray(contentJson)) return undefined;
+  const parts: string[] = [];
+  for (const item of contentJson) {
+    if (item && typeof item === "object" && "text" in item && typeof item.text === "string") {
+      parts.push(item.text);
+    }
+  }
+  const joined = parts.join("\n").trim();
+  return joined || undefined;
+}
+
 /** Authenticated transport and durable operation lifecycle, separate from task domain logic. */
 export class RunnerOperationService {
   constructor(private readonly db: DrizzleDB, private readonly supervisor: TaskCommandSupervisor, private readonly cards?: TaskRunNotificationService) {}
@@ -39,6 +58,13 @@ export class RunnerOperationService {
     const active = this.active(claims);
     const input = active.input;
     if (input.type === "task_result") throw new GatewayError("unsupported_source", "Task result invocations only report through messages", 409);
+    if (isHeartbeatSession(this.db, input.context.sessionId)) {
+      throw new GatewayError(
+        "heartbeat_operation_forbidden",
+        "Heartbeat self session cannot create or mutate Tasks or threads directly; delegate to the target session via luna say --via-main or luna ask",
+        403,
+      );
+    }
     if (kind === "session.create_thread" && input.type === "user_messages" && value && typeof value === "object" &&
         !Array.isArray(value) && !("anchorMessageId" in value)) {
       const anchorMessageId = input.messages.at(-1)?.messageId;
@@ -59,16 +85,87 @@ export class RunnerOperationService {
       }
       const session = this.db.select().from(sessions).where(eq(sessions.id, sessionId)).get();
       if (!session || session.status !== "active") throw new GatewayError("session_unavailable", "Session unavailable", 409);
+
       const availableIds = input.type === "user_messages" ? input.messages.map(row => row.messageId) : [];
       const selectedIds = "sourceMessageIds" in payload && payload.sourceMessageIds ? payload.sourceMessageIds : availableIds;
-      if (selectedIds.some(id => !availableIds.includes(id))) throw new GatewayError("invalid_source", "Source messages must belong to the current invocation", 403);
-      const context: OperationContext = {sessionId, originId, actorUserId: claims!.actorUserId, sourceMessageIds: [...new Set(selectedIds)],
-        inbound: input.type === "user_messages" ? (input.messages.find(row => row.messageId === selectedIds.at(-1))?.rawMessage ?? input.latestMessage) : {
-          id: session.root_message_key ?? `trigger:${input.triggerId}`,
-          channel: {type: session.channel_type, id: session.channel_id}, surface: {externalId: session.group_id ?? session.channel_id, kind: "unknown"},
-          sender: {kind: "user", externalId: claims!.actorUserId, requesterIdentity: {provider: "local", externalUserId: claims!.actorUserId, canonicalUserId: claims!.actorUserId}},
-          text: input.instruction, mentions: [], addressing: {addressedToBot: true, reason: "p2p"},
-          ...(session.thread_key ? {thread: {externalId: session.thread_key, ...(session.root_message_key ? {rootMessageExternalId: session.root_message_key} : {})}} : {})}};
+      if (input.type === "user_messages") {
+        if (selectedIds.some(id => !availableIds.includes(id))) {
+          throw new GatewayError("invalid_source", "Source messages must belong to the current invocation", 403);
+        }
+      } else if (selectedIds.length > 0) {
+        // In a trigger turn (e.g. `request_result` after Owner approves a group member's request),
+        // allow linking earlier non-deleted messages visible in THIS session's timeline.
+        const uniqueSelected = [...new Set(selectedIds)];
+        const visibleRows = this.db
+          .select({ messageId: sessionTimelineEntries.messageId })
+          .from(sessionTimelineEntries)
+          .innerJoin(messages, eq(messages.id, sessionTimelineEntries.messageId))
+          .where(
+            and(
+              eq(sessionTimelineEntries.sessionId, sessionId),
+              inArray(sessionTimelineEntries.messageId, uniqueSelected),
+              isNull(messages.deletedAt),
+            ),
+          )
+          .all();
+        const visibleSet = new Set(visibleRows.map(r => r.messageId).filter((v): v is string => Boolean(v)));
+        if (uniqueSelected.some(id => !visibleSet.has(id))) {
+          throw new GatewayError("invalid_source", "Source messages must belong to this session", 403);
+        }
+      }
+
+      const triggerAnchorMsg =
+        input.type !== "user_messages" && selectedIds.length > 0
+          ? (() => {
+              const rowsById = new Map(
+                this.db
+                  .select()
+                  .from(messages)
+                  .where(inArray(messages.id, [...new Set(selectedIds)]))
+                  .all()
+                  .map(m => [m.id, m] as const),
+              );
+              const ordered = selectedIds
+                .map(id => rowsById.get(id))
+                .filter((m): m is NonNullable<typeof m> => Boolean(m));
+              return [...ordered].reverse().find(m => m.role === "user") ?? ordered.at(-1);
+            })()
+          : undefined;
+
+      const context: OperationContext = {
+        sessionId,
+        originId,
+        actorUserId: runnerActorUserId(claims!),
+        sourceMessageIds: [...new Set(selectedIds)],
+        inbound:
+          input.type === "user_messages"
+            ? (input.messages.find(row => row.messageId === selectedIds.at(-1))?.rawMessage ?? input.latestMessage)
+            : {
+                id: triggerAnchorMsg?.externalMessageId ?? session.root_message_key ?? `trigger:${input.triggerId}`,
+                channel: { type: session.channel_type, id: session.channel_id },
+                surface: { externalId: session.group_id ?? session.channel_id, kind: session.group_id ? "group" : "unknown" },
+                sender: {
+                  kind: "user",
+                  externalId: triggerAnchorMsg?.senderUserId ?? runnerActorUserId(claims!),
+                  requesterIdentity: {
+                    provider: "local",
+                    externalUserId: triggerAnchorMsg?.senderUserId ?? runnerActorUserId(claims!),
+                    canonicalUserId: triggerAnchorMsg?.senderUserId ?? runnerActorUserId(claims!),
+                  },
+                },
+                text: (triggerAnchorMsg ? extractPlainText(triggerAnchorMsg.contentJson) : undefined) ?? input.instruction,
+                mentions: [],
+                addressing: { addressedToBot: true, reason: session.group_id ? "mention" : "p2p" },
+                ...(session.thread_key
+                  ? {
+                      thread: {
+                        externalId: session.thread_key,
+                        ...(session.root_message_key ? { rootMessageExternalId: session.root_message_key } : {}),
+                      },
+                    }
+                  : {}),
+              },
+      };
       const now = Date.now();
       const row: Operation = {id: randomUUID(), sessionId, originId, requestId, request, context, status: "accepted", result: null, error: null, createdAt: now, updatedAt: now};
       this.db.insert(runnerOperations).values(row).run();
@@ -79,7 +176,7 @@ export class RunnerOperationService {
   get(claims: LunaAccessTokenClaims | undefined, id: string) {
     const active = this.active(claims);
     const row = this.db.select().from(runnerOperations).where(eq(runnerOperations.id, id)).get();
-    if (!row || row.sessionId !== active.input.context.sessionId || row.context.actorUserId !== claims!.actorUserId)
+    if (!row || row.sessionId !== active.input.context.sessionId || row.context.actorUserId !== runnerActorUserId(claims!))
       throw new GatewayError("operation_not_found", "Operation not found", 404);
     return this.receipt(row);
   }
@@ -116,10 +213,17 @@ export class RunnerOperationService {
           return tx.update(runnerOperations).set({result, status: "prepared", error: null, updatedAt: Date.now()}).where(eq(runnerOperations.id, row.id)).returning().get()!;
         });
       }
-      const result = row.request.kind === "task.status_card"
-        ? await (this.cards ?? new TaskRunNotificationService({db: this.db, channelForNotification: () => undefined})).applyStatusCardCommand(row.id, row.result!, row.request.payload.resend, row.request.payload.style)
-        : row.request.kind === "session.create_thread" || row.request.kind === "session.clarify" || row.request.kind === "session.release" ? row.result! :
-        new TaskCommandService(this.db, this.supervisor).dispatch(row.request, row.context, row.result!);
+      const req = row.request;
+      const result = req.kind === "task.status_card"
+        ? await (this.cards ?? new TaskRunNotificationService({db: this.db, channelForNotification: () => undefined})).applyStatusCardCommand(row.id, row.result!, req.payload.resend, req.payload.style)
+        : req.kind === "session.create_thread" || req.kind === "session.clarify" || req.kind === "session.release" ? row.result! :
+        await (async () => {
+          const dispatched = new TaskCommandService(this.db, this.supervisor).dispatch(row.id, req, row.context, row.result!);
+          if ((req.kind === "task.transfer" || req.kind === "task.watch") && dispatched.spawnStatusCard && dispatched.runId && dispatched.taskId && this.cards) {
+            await this.cards.onRunCreated({taskId: dispatched.taskId, taskRunId: dispatched.runId, reason: "restart"}).catch(() => {});
+          }
+          return dispatched;
+        })();
       row = this.db.update(runnerOperations).set({result, status: "applied", error: null, updatedAt: Date.now()}).where(eq(runnerOperations.id, row.id)).returning().get()!;
       return this.receipt(row);
     } catch (error) {
@@ -129,11 +233,14 @@ export class RunnerOperationService {
   }
 
   private receipt(row: Operation) {
-    return {commandId: row.id, sessionId: row.sessionId, operation: row.request.kind, status: row.status,
+    const cleanResult = row.result ? (({ cardDelivery: _cd, spawnStatusCard: _sc, ...rest }) => rest)(row.result) : null;
+    return {commandId: row.id, kind: row.request.kind, sessionId: row.sessionId, operation: row.request.kind, status: row.status, result: cleanResult,
       ...(row.result?.targetSessionId ? {targetSessionId: row.result.targetSessionId} : {}),
+      ...(row.result?.previousSessionId ? {previousSessionId: row.result.previousSessionId} : {}),
       ...(row.result?.statusMessageId ? {statusMessageId: row.result.statusMessageId} : {}),
       ...(row.result?.taskSessionId ? {taskSessionId: row.result.taskSessionId} : {}),
       ...(row.result?.cancelled !== undefined ? {cancelled: row.result.cancelled} : {}),
+      ...(row.result?.unwatched !== undefined ? {unwatched: row.result.unwatched} : {}),
       taskIds: row.result?.taskId ? [row.result.taskId] : [], ...(row.result?.runId ? {runId: row.result.runId} : {}), error: row.error};
   }
 }

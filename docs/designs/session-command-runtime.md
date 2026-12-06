@@ -57,24 +57,24 @@ Workers track execution separately from their periodic scan, so a long-running
 Main does not block progress-message delivery or another session's work.
 Cancellation stops new runner commands immediately; already accepted messages
 remain independently deliverable. Queue cancellation does not retract delivered
-messages. Task and Work status cards have their own operational notification
+messages. Task status cards have their own operational notification
 records, independent of Runner message commands.
 
 ## Authentication and targets
 
-Runner APIs require a verified Main token plus an active process-local invocation.
+Runner APIs require a verified Main or Task token plus an active process-local invocation.
 Completion, abort and restart invalidate that capability. Actor and source IDs
-come from the invocation, never request JSON. Cross-session messages, handoffs,
+come from the invocation, never request JSON. Cross-session messages, requests,
 schedules and group operations do not require an `authority-id`. Acceptance and
 execution check active actors, active target sessions and artifact availability.
 
-Targets can name the current session, a session ID, a known surface, or a canonical
-user with a uniquely known private conversation. The authenticated runner endpoint can
-resolve/create a local session for a known surface using SessionStore. Unknown
-session IDs fail. Explicit `feishu_user` targets carry channelId, idType
-(open_id/user_id/union_id) and id. The message endpoint resolves an address into
-a durable `direct_recipients` record and a provisional local session; it does not
-send a message. A message command sends to the user ID if no provider conversation
+Targets use unified Luna addresses (`current`, `self`, `owner`, `main`, `task:<id>`, `user:<id>`, `session:<id>`,
+and `group:<id>`) across `say`, `requests`, schedules and group invitations; see
+[Agent Proactivity](agent-proactivity.md) and [Runner Protocol v2](runner-protocol.md).
+The authenticated runner endpoint resolves or creates a local session for a known
+surface or verified user recipient using `SessionStore`. Unknown session IDs fail.
+Explicit recipient claims record a durable `direct_recipients` entry and a provisional
+local session; resolving an address does not send a message. A message command sends to the user ID if no provider conversation
 is bound yet. The Feishu receipt's chat_id binds the same session and records a
 p2p surface. Later sends use chat_id. Inbound private messages can complete this
 binding before the HTTP receipt arrives, using the sender's matching provider ID.
@@ -88,17 +88,25 @@ are reused where the directory can resolve them. Ambiguous users and unimported
 threads fail explicitly. Group creation is an explicit command (see
 below), never an implicit side effect of sending. External threads are not created. Thread delivery requires a valid root message.
 
-Handoff does not post its instruction to the channel. It creates session.invoke,
-with a correlation ID and decreasing hop budget. Self-handoff is rejected. Target
-Main decides what to do; completion is not automatically sent back to the source.
-For a newly provisioned topic, source Main hands off the full request without
-sending its opening or creating its Task. Topic Main sends the opening through
-CLI before creating the Task locally. This reuses session.invoke and message.send;
-there is no new protocol, automatic forwarding loop, or extra task creator.
-Commands issued by the receiving Main use its current session as sourceSessionId,
-including the opening answer. The incoming handoff retains the previous source;
-correlation ID and remaining hop budget propagate without attributing the
-receiving Main's commands to that previous session.
+One-way Main invocation (`luna say --to <address> --via-main`, or Task milestone
+`luna say --to main`) does not post its instruction directly to the channel: it
+creates `session.invoke` (`peer_message`) with decreasing hop budget and zero
+`correlated_requests` ticket. Tracked delegation (`luna ask --to <address> --text '...'`) records
+`correlated_requests` + `correlated_request_events` (`card` mode when `--options`
+are provided, `delegate` mode otherwise, defaulting to a 2-hour expiration window)
+and remains open across turns until settled via `luna ask reply <id> --done|--declined --text '...'`.
+For a newly provisioned Feishu topic, Group Main runs `luna sessions create-thread`,
+sends the opening into `session:<topicId>` via `luna say --to session:<topicId>`,
+and dispatches `luna tasks create` (`sessionId: <topicId>`) in the same turn;
+Service automatically suppresses duplicate terminal reply in the source group.
+When a Task was already started before the target group or topic existed, Main can
+move primary ownership live via `luna tasks transfer` (`task.transfer`) without
+restarting the active run, keeping the origin session as a silent (`none`) or
+result-synced (`result_only`) watcher via `task_subscriptions`, or attach/detach
+watcher sessions via `luna tasks watch|unwatch` (`task.watch`, `task.unwatch`).
+Commands issued by a receiving Main use its current session as `sourceSessionId`,
+propagating `correlationId` and remaining hop budget without attributing the
+receiving Main's commands to the previous session.
 
 ## Schedules
 
@@ -114,14 +122,18 @@ Each occurrence snapshots the schedule revision and action. Occurrence creation,
 command acceptance and advancing the schedule happen in one transaction. Stable
 occurrence identity prevents duplicate execution after scheduler restarts.
 
-Fixed reminders use message.send. Analysis uses session.invoke. The default
+Fixed reminders use `message.send`, session reasoning uses `session.invoke`, and
+scheduled background inspections use `task.run` (dispatching `TaskRunSupervisor.restartTaskRun`
+directly with `quiet: true` so routine runs do not wake Main first). Failed schedule
+occurrences notify the Agent owner via rate-limited private message (`schedule_failure_notifications`)
+and surface a failure banner on the Dashboard Schedules page. The default
 missed-time policy coalesces to the latest occurrence and records skipped ranges;
 skip policy discards missed work. Overlap can skip or queue; pending occurrences
 expire. One-shot schedules disable after acceptance. Edits affect future
 occurrences; disabling cancels pending occurrences but does not implicitly abort
 an already running turn.
 
-An active Main or Work may create current-session or cross-session schedules without an
+An active Main may create current-session or cross-session schedules without an
 extra grant. The worker rechecks actor and target availability at execution.
 Administrative endpoints manage schedules, occurrences and command retries.
 
@@ -132,9 +144,10 @@ Runner endpoints:
 - GET /api/runner/users — local recipient search (q, channelId, limit, offset).
 - GET /api/runner/users/:id — canonical user details in the visible directory.
 - GET /api/runner/users/lookup — exact Feishu lookup (channelId, idType, id).
-- POST /api/runner/messages — target, text blocks, purpose.
-- GET /api/runner/commands/:id — command status within the actor/source scope.
-- POST /api/runner/handoffs — target, instruction, artifact IDs.
+- POST /api/runner/messages — target (`current`, `user:`, `group:`, `session:`, `main`, `task:`), `viaMain`, text/reply, purpose.
+- POST /api/runner/requests — create card or delegate request (optional `waitMs`, `expiresInMs`).
+- GET /api/runner/requests, GET /api/runner/requests/:id, POST /api/runner/requests/:id/{wait,update,messages,cancel} — inspect and mutate correlated requests.
+- GET /api/runner/commands/:id — unified command status across session commands, operations, requests, task inbox events, and task reports.
 - POST /api/runner/schedules — target, optional nextAt, intervalMs or recurrence, timezone, action.
 
 Mutating runner endpoints require Idempotency-Key. Same-key different content or
@@ -147,7 +160,7 @@ Dashboard-admin endpoints under /api/session-commands:
 - GET /commands and /commands/:id; POST /commands/:id/cancel or /retry.
 - GET/POST /schedules; PUT/DELETE /schedules/:id; GET /occurrences.
 
-CLI: `luna messages send`, `luna messages status`, `luna messages handoff`, and
+CLI: `luna say`, `luna ask`, `luna commands status|wait`, and
 `luna schedules create`. No automatic message-to-trigger conversion is performed.
 
 ## Dashboard
@@ -223,7 +236,7 @@ existing cadence.
 ## Runner recipient directory and first contact
 
 The runner directory is separate from the Agent-scoped Dashboard directory at
-`/api/users?agentId=...`. Runner queries require an active Main or Work
+`/api/users?agentId=...`. Runner queries require an active Main
 invocation and active actor. They expose local identities in the current channel
 or enabled configured channels with a runtime adapter. They return canonical
 user IDs, display names and channel-scoped recipient IDs, never raw profiles,
@@ -377,7 +390,7 @@ packages/service-client/src/schedule-input.ts for the same recurrence schema, ti
 timing exclusivity, bounds and initial nextAt calculation. Both persist the same
 CalendarRule JSON and use SessionCommandService.materializeSchedules and
 calendarOccurrence for subsequent occurrences. No runner-mediated rescheduling
-or extra timer loop is used. The Runner still requires an active Main or Work invocation,
+or extra timer loop is used. The Runner still requires an active Main invocation,
 valid actor and target authorization; calendar options do not change those checks.
 
 Runner nextAt is optional for calendar rules (server computed) and fixed intervals
@@ -401,14 +414,23 @@ one-shot self-rescheduling as its implementation.
 
 The schedule detail panel exposes permanent deletion through `DELETE /api/session-commands/schedules/:id`. This is distinct from pause/resume. A running occurrence command blocks deletion with 409. In one synchronous transaction deletion removes the schedule, occurrence history and associated commands, cancels pending message delivery metadata, and removes unused pending invocation context packs. Already delivered messages, executed conversation history and independent tasks remain. The scheduler re-reads the schedule before materialization and command workers claim existing pending rows, so deleted work cannot execute from a stale scheduler snapshot. `schedule_deletions` records the ID and deletion time and rejects late occurrence inserts. The endpoint checks the selected Agent and source scope while the schedule exists. Subsequent requests for an absent ID return 404.
 
-## Runner-controlled replies
+## Runner-controlled replies and outbound governance
 
-Main and Work invoke `luna messages send --purpose answer --request-id <stable-id>
---stdin` (or `--text`) while they are running. `progress` and `notification` are
-also supported. The CLI waits up to 30 seconds for `sent`, returning the command
-ID, message ID, provider message ID, delivery state and error. A pending timeout
-or ambiguous outcome is not success: inspect `luna messages status <id>` and reuse
-the request ID instead of creating a duplicate command.
+Main invokes `luna say --purpose answer --stdin` (or `--text`) while it
+are running; `progress` and `notification` are also supported. Protocol v2 derives
+deterministic idempotency keys from `(LUNA_INVOCATION_ID, command, canonicalPayload)`
+without caller-supplied `--request-id` flags (`--repeat` opts into an intentional
+duplicate). The CLI submits and waits up to 30 seconds for settlement, returning the
+command ID, message ID, provider message ID, delivery state and error. Inspect or
+continue waiting with `luna commands status <id>` and `luna commands wait <id>`.
+Proactive outbound messages (`notification` or cross-session sends) pass through
+per-session hourly limits, per-recipient daily limits, 24-hour content deduplication
+and quiet-hours deferral (`status = "deferred"`), while passive `answer` and `progress`
+sends in the current session are exempt. Every `message.send` records
+`payload.authoredBy` (`"runner"` for in-session replies, `"cross_session"` when
+`targetSessionId !== sourceSessionId`, `"service"` for scheduled/routine/diagnostic
+sends) so `TurnDeltaSelector` can surface out-of-band assistant messages once in
+the target session's `<history>.deltaContext`.
 
 The command queue owns accepted deliveries independently of runner exit. Pending,
 running, sent and unknown answer commands retain that ownership; failed commands
@@ -421,10 +443,10 @@ Task Runner has no user-message capability and reports internally to Main.
 ## Task and session operations
 
 Task and session-state mutations are domain commands, separate from message delivery:
-`luna task create|update|restart|cancel`, `luna session create-thread|clarify|release`, and
-`luna task status COMMAND_ID` / `luna session status COMMAND_ID`. They use the
-runner task/session endpoints and `GET /api/runner/operations/:id`. There is no
-generic action API or batch response command.
+`luna tasks` (`create`, `update`, `restart`, `cancel`, `pause`, `report`, `status-card`),
+`luna sessions` (`create-thread`, `clarify`, `release`), `luna say [--via-main]`,
+`luna ask` (`reply`, `message`, `wait`, `cancel`, `get`, `list`), and unified `luna commands status|wait <id>` backed by
+`GET /api/runner/commands/:id`. There is no generic action API or batch response command.
 
 `runner_operations` stores trusted context and phases `accepted`, `prepared`,
 `applied`, or `failed`. Task mutations and preparation commit atomically, then the
@@ -441,7 +463,7 @@ not executable recovery instructions. Only command ledgers resume pending work.
 ## Structured replies
 
 Message commands may carry a normalized `reply` document next to their Markdown
-`content` projection. Both CLI `--json` and successful Main/Work final outputs
+`content` projection. Both CLI `--json` and successful Main final outputs
 use the same version-1 schema (text/message/card; ordered text/image/file-link
 blocks). Provider-specific payloads and paths are not accepted as media blocks.
 Artifacts pass the existing command authorization path; unavailable/non-image
@@ -468,8 +490,3 @@ share per-adapter in-flight deduplication and a bounded recent completion cache
 retry. Adapters must still tolerate repeated cleanup after a process restart or
 cache eviction. Marker failures never downgrade an already delivered reply.
 
-Work derives its actor first from the persisted canonical message sender when
-that user exists, then legacy channel identity links, then the session creator.
-Command authorization still rejects inactive users; an inactive sender is not
-replaced with an active owner. Final output is accepted as a durable answer and
-status cards report operational completion, rather than swallowing final text.

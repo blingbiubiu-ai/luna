@@ -2,7 +2,7 @@
 
 ## Responsibility Boundary
 
-A session is the user interaction work view. Main Runner is the session-level decision maker: it understands messages, context, attached tasks, and activation reasons, executes task/state commands while running, then returns its final reply for Service delivery. `luna messages send` remains available for progress, notifications and early answers.
+A session is the user interaction work view. Main Runner is the session-level decision maker: it reads `<capabilities>` and `<events>` on each turn, understands messages, context, attached tasks, correlated requests, and activation reasons, executes task/state commands while running, then returns its final reply for Service delivery. `luna say` handles progress, notifications, proactive outbound messages (`--via-main` when delegating one-way to another Main), soft Task notes (`--to task:<id>`), and early answers, while `luna ask` handles tracked card and multi-turn delegate requests. Self-routine turns (`reflection`, `consolidation`, `heartbeat`, `request_expiry`), `schedule_fired`, and `peer_message` turns set `terminalOutputMode: "ignored"` so terminal prose is ignored without requiring a sentinel (speaking explicitly via `luna say` / `luna ask`), whereas passive conversation turns keep terminal-output-as-reply (`LUNA_NOTHING_TO_SEND` only when `allowSilent: true`). When Main creates a topic thread anchored to the current turn's group message (`luna sessions create-thread`) and sends an opening (`luna say --to session:<topicId>`) or dispatches a Task (`sessionId: <topicId>`), Service suppresses any duplicate reply in the source group. See [Runner Protocol v2](runner-protocol.md).
 
 Main Runner does not directly:
 
@@ -20,7 +20,7 @@ Task status reads stay in Main; project/file operations, external research,
 diagnosis, tests and artifact production are dispatched through Task commands,
 even when a single command would be quick. Main can read its memory and Luna
 context and perform orchestration commands. Shared filesystem/tool availability
-does not change this role boundary; Work sessions still execute directly.
+does not change this role boundary.
 
 For private user-message turns (including Dashboard), Main must provide an answer,
 including for unclear or batched short input. Service accepts successful terminal
@@ -30,6 +30,29 @@ running, sent and unknown answers suppress a duplicate terminal reply. Progress
 and notifications do not suppress it. A bare sentinel without an answer fails a
 private turn; unrelated group activations may complete silently. Failed executions,
 empty terminal output and streamed tool commentary never become final replies.
+
+Main stays responsible for the work it dispatches, as a developer is for work
+handed to a coding agent. A Task treats Main as its user: it sends non-terminal
+milestone findings via `luna say --to main` (`peer_message`), brings mid-run
+questions and approvals via `luna ask --to main` (`request_opened`),
+and submits its final outcome via `luna tasks report` (`task_result`). Main
+answers a Task's `request_opened` immediately (`luna ask reply <id> --done`)
+when conversation, memory or supplied material settles it; forwards questions
+about what the request means to the requester; and takes irreversible changes to
+shared systems, unverifiable results and major technical trade-offs to the Agent
+owner (`luna ask --to owner --options '[...]'`). Settling a Task's
+request automatically resumes the Task when it is suspended in `waiting` state.
+Work a non-owner requests that would write to outside systems under the owner's
+identity, add standing duties, or match an owner-defined approval rule in
+`persona` / `chat` memory is dispatched only after the owner agrees via
+`luna ask --to owner` (`src/prompts/main/routing.md`). When
+the owner approves and `request_update` wakes the session, `RunnerOperationService`
+permits `task.create` to link the requester's original `sourceMessageIds` from
+that session's timeline so requester identity, attachments and thread anchors
+are preserved. A
+task-result turn requires an answer message except for a quiet run or when Main
+already sent the Task on in that turn; see
+[Tasks and Task Runner](tasks-task-runner.md#quiet-runs-and-results-without-a-reply).
 
 ## Session Lifecycle
 
@@ -53,6 +76,84 @@ markers. Marker cleanup failures leave the delivery marked `sent`; turn
 finalization still performs cleanup as a fallback. This visual acknowledgment
 does not finish the turn or release the session execution lane: pending input
 still waits for the current Runner to complete.
+
+## Message Turn Settings
+
+Whether an inbound message addresses the Agent, how inbox rows are batched into
+one turn and how much group context an activation carries follow the built-in
+`DEFAULT_SESSION_CONFIG` defaults. Each Agent may replace any of these in its
+own settings (`agent_settings.settings.messages`, Dashboard Agent 设置 → 消息处理);
+a field it leaves unset follows `DEFAULT_SESSION_CONFIG`, which the settings API
+returns as `messageDefaults`.
+
+| Agent setting | Session configuration key |
+| --- | --- |
+| `coalesceIdleMs`, `coalesceMaxWaitMs`, `maxBatchSize` | `coalesce_idle_ms`, `coalesce_max_wait_ms`, `max_batch_size` |
+| `groupBotAliases` | `group_bot_aliases` |
+| `followupWindowMs`, `followupMaxMessages`, `followupSenders`, `followupInterruptOnOtherUser`, `followupRecentMessages` | `group_activation_followup_*` |
+| `contextWindowMs`, `contextMaxMessages`, `contextMaxChars`, `contextRecentUnprocessedMessages` | `activation_context_*` |
+
+They are read where they are used, for the Agent of the session, so a change
+applies to the next message or turn without a restart: addressing and follow-up
+decisions per inbound message, batching when a turn's rows are selected,
+activation and thread-launch context when a turn is built, and group aliases by
+the Feishu channel for every message. A max wait shorter than the idle wait is
+refused (`invalid_message_coalesce`). `stale_claim_ms` stays Service-wide: it
+only governs recovery at startup.
+
+## Listening In Group Chats
+
+A Shadow can follow a group chat without being addressed. `chat_listening`
+holds the switch per Shadow and provider chat; a chat without its own value
+follows the Agent setting `listening.defaultEnabled` (off by default). The
+Agent owner, or a member with an allow rule for `chat.listen`, switches it in
+the chat by asking the Agent, which runs `luna chat listen on|off` (skill
+`luna-listening`); Service takes the chat from the invocation's session and
+refuses the switch in a listening turn, outside a group chat's Main
+conversation, or when the turn's actor is neither. The owner can also switch it on the
+Dashboard page of the chat's session; the thresholds and the default are under
+Agent 设置 → 旁听.
+
+In a listened chat, a person's message that does not address the Agent is
+*overheard*: it enters `session_inbox` with `lane='ambient'` instead of getting
+a skip turn, and gets no processing reaction. Messages from other bots
+and topic threads the Agent has not yet spoken in are not listened to.
+
+`SessionQueue` keeps the two lanes apart:
+
+| | `direct` lane | `ambient` lane |
+| --- | --- | --- |
+| Rows | Messages that address the Agent | Overheard messages |
+| Batch | Consecutive messages of one sender | Every pending row of the session, whoever sent it |
+| Starts | After the coalescing window | When the batch is due (below) |
+| Turn reason | `addressed` | `ambient` |
+
+An ambient batch is due when the chat has been quiet for `listening.quietMs`
+(30 s), holds `batchSize` (10) messages, or its first message has waited
+`maxWaitMs` (3 min). Each listening turn that ends without an answer doubles
+those three thresholds, the quiet time up to `backoffMaxMs` (10 min); an answer,
+or anyone addressing the Agent, resets them. A chat, counting its threads, gets
+at most `maxTurnsPerHour` (12) listening turns; held messages wait for the next
+hour or for someone to address the Agent. A message that says the bot's name or
+an alias (`due_now`) is due at once and ignores the backoff and the hourly
+limit. Rows that are not due are woken by a timer; they are durable, so a
+restart recomputes the wait from the rows. Rows of a chat whose switch was
+turned off are completed with skip turns.
+
+A listening turn gives the Runner the batch as `<messages>` with
+`"listening": true`. The routing rules make silence (`LUNA_NOTHING_TO_SEND`)
+the normal outcome and say when to speak. Its failure is not reported to the
+chat.
+
+When someone addresses the Agent:
+
+- overheard rows still pending are claimed by that turn and given to the
+  Runner as activation context (`deltaContext`), then completed with it;
+- a listening turn that is running is aborted so the message does not wait
+  behind it. If the provider CLI had reported its session during that turn, its
+  input is already part of the conversation the next turn resumes (verified for
+  Claude and Codex killed after that report), so the rows are completed and not
+  sent again; otherwise they return to pending and go along as context.
 
 ## Timeline And Context Pack
 
@@ -108,6 +209,15 @@ For explicit group activation, activation context selection is still determinist
 
 This preserves the old "recent local context" meaning while giving first activation after silent buildup or imported history a minimum usable window.
 
+### Out-of-Band Assistant Messages in `deltaContext`
+
+Assistant messages written into a session outside its own Main Runner turns—cross-session `luna ask --options` cards, cross-session `say`, scheduled `message.send` occurrences, self-routine notifications, and Service diagnostics—never enter `session_inbox` or the provider session's native transcript. `TurnDeltaSelector` (`src/context/turn-delta-selector.ts`) surfaces unseen delivered (`status = "sent"`) out-of-band assistant messages once into `<history>.deltaContext` across all Main turn flavors (`user_messages`, `session_trigger`, and `task_result`):
+
+- **Authorship tagging**: `SessionCommandService.accept()` records `payload.authoredBy: "runner" | "cross_session" | "service"` on every `message.send` command (falling back to session/invocation lineage for pre-existing rows). Runner-authored replies in the current session and Task status/result cards are excluded; deferred quiet-hours sends are withheld until released and delivered.
+- **Once-per-provider-context deduplication**: entries attached to completed `session_turns`, recorded in the context's `launchSeed`, or belonging to a `turn_delta` / `group_activation` pack whose invocation already delivered input to the provider session are skipped. Failed turns that never reached provider session init retry on the next turn.
+- **Chronological interleaving & budgets**: on addressed group turns, overheard user messages and out-of-band assistant messages share one `group_activation` delta pack in chronological order; other turns emit a `turn_delta` pack (up to `10` out-of-band messages / `6000` characters, `1500` per item, with `omittedOutOfBandCount` when truncated).
+- **Correlated request snapshot**: each out-of-band item carries `reason` (`out_of_band:cross_session|schedule|routine|service`), `via` (`request|message|schedule|routine|service`), `originSessionId`, and `correlationId`. When `correlationId` references a `correlated_requests` row that is not already surfaced as `open_request` in `<events>`, `<history>.deltaContext` attaches a live `request` snapshot (`mode`, `status`, `contextSummary`, `options`, `selectedOption`, `summary`, `resolvedBy`, `resolvedAt`).
+
 ## Main Runner Output
 
 Main Runner calls task and session-state commands, then returns plain text or a
@@ -130,9 +240,8 @@ Known Worker admission, availability and model configuration failures have
 actionable messages; other failures use a generic diagnostic without exposing
 raw exception details. This does not retry execution or change Worker admission.
 An already accepted answer (including pending or ambiguous delivery) suppresses
-the diagnostic. Cancellation, Runtime detachment and Work Runner's separate
-failure/status-card path do not create this reply. The turn ID and fixed command
-key deduplicate diagnostics across replay; raw errors remain in the failed turn.
+the diagnostic. Cancellation and Runtime detachment do not create this reply.
+The turn ID and fixed command key deduplicate diagnostics across replay; raw errors remain in the failed turn.
 
 Provider-call recovery is below this module's interface. Main Runner submits one
 logical invocation to `ContainerAgentRunner`; it does not parse Claude or Codex
@@ -140,12 +249,10 @@ error strings and does not resubmit prompts itself. The runner sandbox
 normalizes provider failures and owns bounded transient retry before returning
 either a completed execution stream or a terminal failure.
 
-Main Runner and Work Runner share `invokeSessionAgent` for the mechanics of a
+Main Runner uses `invokeSessionAgent` for the mechanics of a
 session-scoped provider call: message construction, stream collection,
-provider resume-id persistence, and invalidation. They intentionally differ
-above that seam. Both accept successful final replies through the same message
-command service. Work also updates its operational status card; reply validation
-failures mark its attempt failed and the status card blocked.
+provider resume-id persistence, and invalidation, and accepts successful final
+replies through the message command service.
 
 ```mermaid
 sequenceDiagram
@@ -184,7 +291,7 @@ container; the host runner home does not create skills links.
 
 Runtime passes the runner context ID in `AgentRunOptions.runnerContextId`. Each session context has its own working directory in the Shadow container.
 
-Main registers the invocation and pins its resources before asking the Worker to prepare that directory. The prepared instruction fingerprint determines whether Main can resume a provider session. Recovery attaches to an existing Job using its saved request and skips file preparation.
+Main registers the invocation and pins its resources before asking the Worker to prepare that directory. The prepared session fingerprint (Shadow scope with its placement generation, and Worker) determines whether Main can resume a provider session. Recovery attaches to an existing Job using its saved request and skips file preparation.
 
 It also carries provider and model fingerprints from the active Dashboard
 Profile. Runtime compares them immediately before execution. Provider identity
@@ -192,7 +299,7 @@ changes always clear the provider resume id; model-only changes follow the
 active revision's resume policy. Agent type changes resolve a separate runner
 context. Activation itself does not mutate existing contexts.
 
-If the stored fingerprint does not match:
+If the stored session fingerprint does not match, because the context moved to another Worker or placement:
 
 - Runtime clears the persisted `runner_session_id`.
 - the current turn is treated as a fresh runner session.
@@ -209,7 +316,7 @@ Main Runner attempts are persisted in `session_runner_attempts`. Each attempt re
 
 ## Container Execution Notes
 
-Main Runner Jobs use `session:<runner-context-id>` as their execution scope. Work Jobs use the same execution path with the `work` runner kind. Provider credentials and the Service token are supplied per Job.
+Main Runner Jobs use `session:<runner-context-id>` as their execution scope. Provider credentials and the Service token are supplied per Job.
 
 Service submits a Job to Runtime. Worker prepares the Docker environment, and Runtime calls the container Executor directly. Executor uses stdio for the Runner subprocess and posts events to Runtime. Service consumes the embedded Runtime's async event iterator. The shared HOME and session working directory persist on the host across container reaping. See [Execution Runtime](execution-runtime-foundation.md).
 
@@ -217,7 +324,7 @@ Service submits a Job to Runtime. Worker prepares the Docker environment, and Ru
 
 Root sessions and thread sessions are different conversation views. True messages are not moved. A thread session references the root anchor, parent message, and selected context through reference entries.
 
-When Runtime creates a thread work session:
+When Runtime creates a thread session:
 
 - the root session keeps the original user message.
 - the thread session receives a `thread_launch` context pack.
@@ -225,6 +332,8 @@ When Runtime creates a thread work session:
 - tasks, status cards, clarification replies, and later task results belong to the thread session.
 
 Thread sessions are not limited to Luna-created threads. Any incoming or imported thread message can resolve or create a thread session for that thread id.
+
+Each `kind='main'` topic session (`thread_key` non-null inside a group surface) records `sessions.parent_session_id` pointing to the root Main session (`thread_key IS NULL`) of the same `binding_id`, `channel_id`, and `group_id`. If the root Main session does not exist yet when a topic arrives first, `SessionStore` provisions an empty root Main session and links the topic to it, and session canonicalization reparents any child topic rows when merging duplicate sessions. Runner directories remain flat (`runners/<session-id>`) so concurrent group and topic turns never collide on disk.
 
 `thread_launch` remains a selection record, not a copied thread cache:
 
@@ -283,10 +392,9 @@ Status card updates should not require the model to run again. Task Run state tr
 - `src/main-runner/activation-context.ts`
 - `src/main-runner/context-builder.ts`
 - `src/main-runner/thread-handoff.ts`
-- `src/main-runner/workspace-instructions.ts`
 - `src/sessions/session-runner-attempt-store.ts`
 - `src/sessions/session-timeline-event-store.ts`
-- `src/work/group-join-backfill.ts`
+- `src/sessions/inbound/group-join-backfill.ts`
 - `src/runners/container-agent-runner.ts`
 - `src/runners/session-agent-invocation.ts`
 - `src/prompts/main-runner/instructions.md`
@@ -345,10 +453,10 @@ removed through the same explicit endpoint; startup does not purge them in bulk.
 
 ## Command reply lifecycle
 
-Main and Work receive invocation-scoped message capabilities. The Service checks
+Main receives invocation-scoped message capabilities. The Service checks
 runner kind, session, runner context and a live invocation registry on every
 request; cancelled or completed invocations cannot send. Task tokens cannot use
-this API. Main/Work also share the session directory, scheduling and handoff
+this API. Main also has the session directory, scheduling and handoff
 capabilities guarded by that actor check.
 
 Main executes task and clarification commands before sending acknowledgments or
@@ -356,10 +464,6 @@ questions. Command execution persists clarification and dispatches tasks, withou
 sending user messages. Unrelated group follow-ups may end with the sentinel without sending
 a message; private user-message turns require an accepted answer or a successful final reply. Main terminal JSON is reply content or a luna.reply presentation document; it never executes business actions. User answers enter Main, which selects
 whether to forward supplemental context to a Task.
-
-Work may send an early answer during execution, or return a final reply. It
-registers generated files explicitly before including artifact references in either
-path. Runtime status cards remain operational progress, not a second final answer.
 
 Command-mode root decisions keep clarification state and new task ownership in
 the conversation that received the command reply. They do not silently create a
@@ -414,7 +518,7 @@ prepared operations, including asynchronous card delivery.
 
 ## Final reply and CLI presentation protocol
 
-Main (user input, task result and session trigger) and Work share
+Main (user input, task result and session trigger) finishes through
 `finalizeRunnerReply`. On successful execution, a final reply is accepted with
 the stable key `service-final-answer` before business settlement. Existing
 answer commands in pending/running/sent/unknown retain delivery ownership;

@@ -1,8 +1,10 @@
 import { agentTypeDescriptor, isAgentType } from "./type-registry";
-import type {
-  AgentProfileInput,
-  SecretUpdate,
-  ValidatedAgentProfileInput,
+import { ModelProviderReference } from "@luna/runner-protocol";
+import {
+  isExecutionDriver,
+  type AgentProfileInput,
+  type SecretUpdate,
+  type ValidatedAgentProfileInput,
 } from "./types";
 
 const KEY_PATTERN = /^[A-Z][A-Z0-9_]*$/;
@@ -24,10 +26,18 @@ export function validateAgentProfileInput(
   if (model.length === 0) {
     throw new Error("Agent model is required");
   }
+  const rawDriver = input.executionDriver ?? "stdio";
+  if (!isExecutionDriver(rawDriver)) {
+    throw new Error(`Unsupported execution driver: ${String(rawDriver)}`);
+  }
 
   const descriptor = agentTypeDescriptor(input.agentType);
   const env = { ...(input.env ?? {}) };
   const secrets = { ...(input.secrets ?? {}) };
+  const modelProvider = input.modelProvider == null ? undefined : ModelProviderReference.parse(input.modelProvider);
+  if (modelProvider && (input.agentType !== "codex" || ["OPENAI_BASE_URL", "OPENAI_API_KEY", "CODEX_PROVIDER_MODE"].some(key => key in env || (key in secrets && !(key === "OPENAI_API_KEY" && "clear" in secrets[key]!))))) {
+    throw new Error("Worker plugin models require Codex and cannot override gateway URL or credentials");
+  }
   const customSensitive = new Set(input.customSensitiveKeys ?? []);
   const customNonSensitive = new Set(input.customNonSensitiveKeys ?? []);
   const knownFields = new Map(
@@ -75,15 +85,58 @@ export function validateAgentProfileInput(
     env.OPENAI_BASE_URL = baseUrl.href;
   }
 
+  const configFiles = validateConfigFiles(input.configFiles);
+
   return {
+    ...(modelProvider ? { modelProvider } : {}),
     agentType: input.agentType,
     model,
+    executionDriver: rawDriver,
     resumeOnModelChange:
       input.resumeOnModelChange ?? descriptor.defaultResumeOnModelChange,
     env,
+    configFiles,
     secrets,
     customSensitiveKeys: [...customSensitive].toSorted(),
   };
+}
+
+const MAX_CONFIG_FILES = 10;
+const MAX_CONFIG_FILE_BYTES = 64 * 1024;
+const CONFIG_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/;
+
+function validateConfigFiles(raw: Readonly<Record<string, string>> | undefined): Record<string, string> {
+  if (!raw) return {};
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_CONFIG_FILES) {
+    throw new Error(`At most ${MAX_CONFIG_FILES} config files are allowed`);
+  }
+  const normalized: Record<string, string> = {};
+  for (const [rawPath, content] of entries) {
+    const filePath = rawPath.trim();
+    if (!filePath || filePath.length > 256 || filePath.startsWith("/") || filePath.includes("\\") || filePath.includes("\0")) {
+      throw new Error(`Invalid config file path: ${rawPath}`);
+    }
+    const segments = filePath.split("/");
+    if (segments.some(seg => !seg || seg === "." || seg === ".." || !CONFIG_SEGMENT_PATTERN.test(seg))) {
+      throw new Error(`Invalid config file path: ${rawPath}`);
+    }
+    if (typeof content !== "string") {
+      throw new Error(`Config file content must be a string: ${filePath}`);
+    }
+    if (Buffer.byteLength(content, "utf8") > MAX_CONFIG_FILE_BYTES) {
+      throw new Error(`Config file exceeds 64 KiB limit: ${filePath}`);
+    }
+    if (filePath.endsWith(".json")) {
+      try {
+        JSON.parse(content);
+      } catch {
+        throw new Error(`Config file is not valid JSON: ${filePath}`);
+      }
+    }
+    normalized[filePath] = content;
+  }
+  return normalized;
 }
 
 function assertKeyAllowed(

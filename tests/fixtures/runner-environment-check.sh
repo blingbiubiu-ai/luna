@@ -21,6 +21,6 @@ printf '%s\n' '{"type":"turn.completed"}'
 CLI
 chmod +x "$HOME/.luna-bin/codex"
 cd "$LUNA_RUNNER_HOME"
-printf '%s\n' '{"runnerType":"codex","prompt":"verify"}' | bun /app/agent-runner/dist/job-main.js
+printf '%s\n' '{"runnerType":"codex","prompt":"verify"}' | bun "${LUNA_JOB_MAIN:-/opt/luna-runtime/current/job-main.js}"
 
 

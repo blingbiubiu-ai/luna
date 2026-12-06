@@ -1,13 +1,16 @@
 import { resolveSharedWorkspacePath } from "@luna/host-runtime/shared-workspace";
 import { createInterface } from "node:readline/promises";
 import { existsSync } from "node:fs";
+import { availableParallelism, totalmem } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { defaultLunaHome, loadLunaEnvAt } from "@luna/host-runtime/env";
-import { defaultWorkerHome, WorkerConfig, WorkerLocalConfig, WorkerBindingConfig } from "./config";
+import { defaultWorkerHome, readWorkerLocalConfig, WorkerConfig, WorkerLocalConfig, WorkerBindingConfig } from "./config";
+import { recommendedWorkerCapacity } from "./docker-driver";
 import { readPrivateJson, writePrivateJson } from "@luna/execution-store";
 import { ExecutionClient } from "@luna/execution-transport";
+import type { PrunePlan } from "./environment-manager";
 
 type Env = Record<string, string | undefined>;
 interface CliResult { status: "ok" | "error"; code?: string; message?: string; output?: string; }
@@ -21,7 +24,7 @@ function readOption(argv: readonly string[], name: string): string | undefined {
 
 export async function runWorkerCli(argv: string[], env: Env = process.env): Promise<CliResult> {
   const command = argv[0];
-  if (!command || command === "help" || argv.includes("--help") || argv.includes("-h")) return { status: "ok", output: "luna worker init [--image IMAGE] [--port PORT] [--home DIR] [--config FILE]; luna worker bind --service URL [--local] [--runtime-config FILE] [--home DIR] [--config FILE]; luna worker start|status [--home DIR] [--config FILE]" };
+  if (!command || command === "help" || argv.includes("--help") || argv.includes("-h")) return { status: "ok", output: "luna worker init [--image IMAGE] [--port PORT] [--home DIR] [--config FILE]; luna worker bind --service URL [--local] [--runtime-config FILE] [--home DIR] [--config FILE]; luna worker start|status [--home DIR] [--config FILE]; luna worker prune [--keep AGENT_ID]... [--yes] [--home DIR] [--config FILE]" };
   const home = resolve(readOption(argv, "--home") ?? env.LUNA_WORKER_HOME ?? (readOption(argv, "--config") ? dirname(resolve(readOption(argv, "--config")!)) : defaultWorkerHome(env)));
   env = loadLunaEnvAt(home, { ...env, LUNA_WORKER_HOME: home });
   const file = resolve(readOption(argv, "--config") ?? join(home, "worker.json"));
@@ -30,16 +33,16 @@ export async function runWorkerCli(argv: string[], env: Env = process.env): Prom
     if (command === "bind") {
       if (argv.includes("--image") || argv.includes("--image-digest")) return { status: "error", code: "worker_local_option", message: "Select the image with luna worker init --image IMAGE" };
       if (!existsSync(file)) return { status: "error", code: "worker_not_initialized", message: "Run luna worker init before binding" };
-      const localConfig = WorkerLocalConfig.parse(readPrivateJson(file));
+      const localConfig = readWorkerLocalConfig(file);
       const serviceUrl = readOption(argv, "--service");
       if (!serviceUrl) throw new Error("Service URL required");
       const origin = new URL(serviceUrl);
-      if (origin.username || origin.password || origin.search || origin.hash || origin.pathname !== "/" || (origin.protocol !== "https:" && !(origin.protocol === "http:" && ["127.0.0.1", "localhost"].includes(origin.hostname)))) throw new Error("HTTPS Service origin required");
+      if (origin.username || origin.password || origin.search || origin.hash || origin.pathname !== "/" || (origin.protocol !== "https:" && origin.protocol !== "http:")) throw new Error("HTTP(S) Service origin required");
       const local = argv.includes("--local");
       if (local && !["127.0.0.1", "localhost"].includes(origin.hostname)) throw new Error("Local binding requires a loopback Service");
       const existing = existsSync(bindingFile) ? WorkerBindingConfig.parse(readPrivateJson(bindingFile)) : undefined;
       if (existing && (local || existing.serviceUrl !== origin.origin)) {
-        return { status: "error", code: "worker_service_mismatch", message: "For an existing Worker, use its original Service address and an Agent binding code without --local" };
+        return { status: "error", code: "worker_service_mismatch", message: "For an existing Worker, use its original Service address and an account binding code without --local" };
       }
       let code = env.LUNA_WORKER_BIND_CODE;
       if (!local && !code) { const input = createInterface({ input: process.stdin, output: process.stdout }); try { code = await input.question("One-time binding code: "); } finally { input.close(); } }
@@ -53,11 +56,11 @@ export async function runWorkerCli(argv: string[], env: Env = process.env): Prom
         });
         if (!response.ok) {
           const body = await response.json().catch(() => null) as { code?: string } | null;
-          return { status: "error", code: body?.code ?? "worker_binding_failed", message: "Could not assign this Worker. Check the Agent binding code and Worker ownership." };
+          return { status: "error", code: body?.code ?? "worker_binding_failed", message: "Could not assign this Worker. Check the account binding code and Worker ownership." };
         }
-        const { workerId, agentId } = await response.json() as { workerId?: string; agentId?: string };
-        if (workerId !== existing.workerId || !agentId) throw new Error("Unexpected Worker assignment");
-        return { status: "ok", output: JSON.stringify({ workerId, agentId }) };
+        const { workerId } = await response.json() as { workerId?: string };
+        if (workerId !== existing.workerId) throw new Error("Unexpected Worker assignment");
+        return { status: "ok", output: JSON.stringify({ workerId }) };
       }
       let bound: { workerId: string; token: string; runtimeId: string; projectId: string };
       if (local) {
@@ -86,15 +89,23 @@ export async function runWorkerCli(argv: string[], env: Env = process.env): Prom
       }
       if (existsSync(file)) return { status: "error", code: "configuration_exists", message: "Worker configuration already exists" };
       if (["--runtime-id", "--runtime-endpoint", "--service", "--id"].some(flag => argv.includes(flag))) return { status: "error", code: "worker_binding_option", message: "Use luna worker bind --service URL for connection identity" };
-      const imageDigest = execFileSync("docker", ["image", "inspect", readOption(argv, "--image") ?? "luna-runner:latest", "--format", "{{.Id}}"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } }).trim();
-      const config = WorkerLocalConfig.parse({ dataRoot: dirname(file), imageDigest,
+      const imageRef = readOption(argv, "--image") ?? "luna-runner:latest";
+      const imageVariant = readOption(argv, "--variant");
+      const imageDigest = execFileSync("docker", ["image", "inspect", imageRef, "--format", "{{.Id}}"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } }).trim();
+      const explicitCapacity = readOption(argv, "--capacity");
+      const capacity = explicitCapacity !== undefined
+        ? Number(explicitCapacity)
+        : recommendedWorkerCapacity(availableParallelism(), totalmem());
+      const config = WorkerLocalConfig.parse({ dataRoot: dirname(file), imageDigest, imageRef,
+        ...(imageVariant ? { imageVariant } : {}),
+        capacity,
         projects: [{ projectId: "shared", hostPath: resolveSharedWorkspacePath({ home, configured: env.LUNA_WORKER_PROJECTS_DIR ?? join(home, "projects") }) }],
         port: Number(readOption(argv, "--port") ?? 8092) });
       writePrivateJson(file, config);
       return { status: "ok", output: JSON.stringify({ configFile: file }) };
     }
     if (!existsSync(file)) return { status: "error", code: "worker_not_initialized", message: "Run luna worker init first" };
-    const localConfig = WorkerLocalConfig.parse(readPrivateJson(file));
+    const localConfig = readWorkerLocalConfig(file);
     if (!existsSync(bindingFile)) return { status: "error", code: "worker_not_bound", message: "Run luna worker bind --service URL before starting" };
     const binding = WorkerBindingConfig.parse(readPrivateJson(bindingFile));
     const config = WorkerConfig.parse({ ...localConfig, ...binding, runtimeEndpoint: `http://host.docker.internal:${localConfig.port}` });
@@ -103,6 +114,29 @@ export async function runWorkerCli(argv: string[], env: Env = process.env): Prom
       const host = config.listenHost;
       return { status: "ok", output: JSON.stringify(await new ExecutionClient(`http://${host}:${config.port}`, config.controlToken).call("GET", "/v1/health")) };
     }
+    if (command === "prune") {
+      const keepAgents = argv.flatMap((arg, index) => arg === "--keep" ? [readOption(argv.slice(index), "--keep")!] : []);
+      const plan = await new ExecutionClient(`http://${config.listenHost}:${config.port}`, config.controlToken).call<PrunePlan>("POST", "/v1/prune",
+        { apply: argv.includes("--yes"), ...(keepAgents.length ? { keepAgents } : {}) });
+      return { status: "ok", output: pruneReport(plan) };
+    }
     return { status: "error", code: "unknown_worker_command", message: "Unknown Worker command" };
   } catch { return { status: "error", code: "worker_command_failed", message: "Check private configuration, Docker, image and Worker connectivity" }; }
+}
+
+/** What prune deleted, or would delete without --yes. */
+export function pruneReport(plan: PrunePlan): string {
+  const lines: string[] = [];
+  for (const shadow of plan.shadows) {
+    const reason = shadow.orphanSince === null ? "not kept" : `orphaned since ${new Date(shadow.orphanSince).toISOString()}`;
+    lines.push(`Shadow ${shadow.agentId}/${shadow.shadowId} (${reason})`,
+      ...shadow.containers.map(name => `  container ${name}`), ...shadow.volumes.map(name => `  volume ${name}`),
+      ...shadow.directories.map(path => `  directory ${path}`));
+  }
+  lines.push(...plan.strays.containers.map(name => `Unowned container ${name}`), ...plan.strays.volumes.map(name => `Unowned volume ${name}`));
+  if (!lines.length) return "Nothing to prune.";
+  const busy = new Set(plan.busy.map(scope => `${scope.agentId}/${scope.shadowId}`));
+  if (busy.size) lines.push(`Skipped while work runs: ${[...busy].join(", ")}`);
+  lines.push(plan.applied ? busy.size ? "Deleted the rest." : "Deleted." : "Dry run: nothing was deleted. Run again with --yes to delete.");
+  return lines.join("\n");
 }

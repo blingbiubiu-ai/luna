@@ -1,5 +1,10 @@
 # Luna Execution Runtime
 
+Plugin models are served by the separate model gateway, not by Workers. A plugin-model Job is placed
+like any other; Service adds a per-Job gateway key and base URL to its credentials, which Workers pass
+through unchanged. A Worker not on the Service host sets `modelGatewayUrl` (reported at preparation as
+`LUNA_MODEL_GATEWAY_URL`) so its containers can reach the gateway. See [Model Gateway](model-gateway.md).
+
 Shared execution modules are Bun workspace packages. Consumers declare
 `workspace:*` dependencies and import `@luna/runner-protocol`,
 `@luna/execution-store`, or `@luna/execution-transport` through their package
@@ -26,10 +31,17 @@ Stream framing and provider failure types live in `@luna/runner-protocol`.
 Each application declares its workspace dependencies and has independent
 `build` and `typecheck` scripts. `apps/cli/dist/luna-client.js` is copied to root
 `dist/` by the root build for existing deployment and npm packaging. Executor
-builds `executor.js`, `job-main.js` and `job-process.js` under its own `dist/`;
-the Docker builder installs only Executor and its shared packages, then copies
-these bundles to `/app/agent-runner/dist`. `container/` holds image definitions,
-wrapper scripts and environment setup, not application source.
+builds `executor.js`, `job-main.js`, `job-process.js` and `pty-main.js` under its own `dist/`.
+The Worker build embeds these bundles and the CLI client in `luna-worker.js`. At
+start Worker installs them under `<Worker home>/runner-runtime/<version>`, moves
+the `current` link there, and every container mounts that root read-only at
+`/opt/luna-runtime` and runs `current/executor.js`. Bun resolves the link at
+start, so an Executor and the Jobs it spawns stay on one version. After a Worker
+update, an idle container with an older Executor is stopped and started again at
+its next admission, keeping its system layer; a busy one keeps its Executor until
+then. The runner image does not bake `/app/agent-runner/dist` or `/app/luna-cli`;
+`container/` holds only OS/toolchain image definitions, thin wrapper scripts and
+environment setup, so Luna code changes never require a new image.
 Worker lives in `apps/worker` as `@luna/worker`, with its own CLI,
 manifest, typecheck and build. Service remains in `src/` and does not import
 Worker implementation code; Runtime communicates with it through the execution
@@ -64,7 +76,7 @@ flowchart LR
  W[Worker process] -->|Outbound authenticated WebSocket / bidirectional RPC| R
  W -->|Docker lifecycle and local Job API| E[Executor in Docker]
  E -->|Local event callback HTTP| W
- E <-->|Subprocess stdio| P[Main / Work / Task Runner]
+ E <-->|Subprocess stdio or warm PTY host| P[Main / Task Runner]
 ```
 
 Service also owns the configured Runtime callback/admin listener (default 8091).
@@ -103,11 +115,11 @@ Worker mounts public commands, Memory, Skills and projects below HOME. User-leve
 
 Worker `projects: [{ projectId, hostPath }]` retains host-side project configuration and project IDs for routing and context affinity. The Executor mounts the Shadow HOME and selected resources. Runner working files live under the context’s `workspace/`. Existing host project files stay in place.
 
-Executor's control credentials and SQLite ledger are root-only. Each Job's Service token is scoped and checked against its durable invocation. Executor injects the token and Service URL into that Runner's environment, which the existing CLI reads directly. A running process keeps its launch-time token. New attempts use the latest supplied credentials.
+Executor's control credentials and SQLite ledger are root-only. Each Job's Service token is scoped and checked against its durable invocation. In `stdio` mode, Executor spawns a one-shot non-interactive Runner subprocess per attempt (`--output-format stream-json --print` for Claude, `codex exec --json` for Codex) and injects the token and Service URL into that Runner's environment; a running process keeps its launch-time token and new attempts use the latest supplied credentials. In `pty` mode (`JobRequest.input.executionDriver: "pty"`), Executor's `PtyContextPool` maintains a context-scoped warm unprivileged `pty-main.js` host running the interactive CLI inside a Bun pseudo-terminal (`Bun.spawn(..., { terminal })`). Dynamic per-turn `LUNA_*` credentials (`LUNA_ACCESS_TOKEN`, `LUNA_INVOCATION_ID`, `LUNA_SERVICE_URL`, and scope headers) are atomically written to a private `0600` file on container `/tmp` (`LUNA_TURN_ENV_FILE`) before submitting each turn, updated in place on credential renewal, and unlinked immediately when the turn settles or cancels; `@luna/cli-support` and `@luna/service-client` overlay `LUNA_TURN_ENV_FILE` on each `luna` CLI call. Both drivers emit the identical `ProviderOutput` event stream (`init`, `stream`, `tool_start`, `tool_result`, `checkpoint`, `stderr`, `error`, `success`), with `pty` deriving structured events and confirmed `finalText` from the provider's on-disk JSONL transcript/rollout gated by `PtyIdleDetector` and `TranscriptTerminalSettle`.
 
 ## Transport and recovery
 
-Control endpoints use HTTP and role-specific bearer credentials. Worker and its published Executor control ports listen on loopback. The Service listener accepts Worker binding, resource downloads and authenticated WebSocket connections at `/api/worker/*`; remote bindings require HTTPS (normally terminated by a reverse proxy supporting WebSocket upgrades). Worker registration credentials are independent of Dashboard sessions and Job credentials. Service and the Runtime callback port must be reachable from the local Docker environment. Executor reports events to Worker using local HTTP POST; Worker relays them over its authenticated Service connection. Runtime provides a cursor-based async event iterator to Service. A Service restart also restarts its embedded scheduler and reattaches to the same durable Job. A container restart records unfinished Jobs as interrupted. Executor snapshots replace provisional streamed text with the provider-confirmed final answer on success, persisting it in `finalText` and `result`. Codex requires `turn.completed`; Claude uses its successful `result` event. Service reads the confirmed `finalText` after completion or reattachment, including an explicitly empty result. A succeeded snapshot without this field is a protocol failure; aggregated logs and streamed commentary are never fallback replies. Main and Work accept valid final replies into the existing message command queue before settling their invocation.
+Control endpoints use HTTP and role-specific bearer credentials. Worker and its published Executor control ports listen on loopback. The Service listener accepts Worker binding, resource downloads and authenticated WebSocket connections at `/api/worker/*`; remote bindings require HTTPS (normally terminated by a reverse proxy supporting WebSocket upgrades). Worker registration credentials are independent of Dashboard sessions and Job credentials. Service and the Runtime callback port must be reachable from the local Docker environment. Executor reports events to Worker using local HTTP POST; Worker relays them over its authenticated Service connection. Runtime provides a cursor-based async event iterator to Service. A Service restart also restarts its embedded scheduler and reattaches to the same durable Job. A container restart records unfinished Jobs as interrupted. Executor snapshots replace provisional streamed text with the provider-confirmed final answer on success, persisting it in `finalText` and `result`. Codex requires `turn.completed`; Claude uses its successful `result` event. Service reads the confirmed `finalText` after completion or reattachment, including an explicitly empty result. A succeeded snapshot without this field is a protocol failure; aggregated logs and streamed commentary are never fallback replies. Main accepts valid final replies into the existing message command queue before settling its invocation.
 
 Job cancellation signals the Job's subreaper. It terminates only that process tree, including detached descendants, so concurrent Jobs can share the Worker UID. Rate-limit retry uses the same Job and an Executor-managed retry budget.
 
@@ -127,7 +139,16 @@ Deleting a session or task removes its Service invocation/job payloads, resource
 
 ## Local and remote Worker registration
 
-Local pairing is explicit: `luna worker bind --local --service http://127.0.0.1:8090` reads the Service Runtime admin configuration once, registers over its authenticated local API, and persists the binding in Worker home. Service startup never scans Worker files; Worker startup never reads Service files. Deployments may run Service without a local Worker. When deployed, the configured home Worker is protected from unbinding; Dashboard pause or resume changes admission for that Agent only. Jobs already assigned to a Worker can finish. Runtime maintenance can drain the entire Worker. A local Worker still needs an explicit Agent assignment using that Agent’s binding code. Remote `luna worker bind --service https://…` consumes a ten-minute, single-use code issued from the target Agent’s Workers page and persists a distinct Worker credential in `$LUNA_WORKER_HOME/binding.json`. Worker starts its outbound connection and sends health every ten seconds. Dashboard shows connection state, readiness, desired/applied resources, capacity, projects and pause/resume controls. Disconnected or unready Workers do not receive new placements. Existing contexts normally retain affinity; idle contexts and unreserved jobs can rebuild after the bounded failure checks below.
+Local pairing is explicit: `luna worker bind --local --service http://127.0.0.1:8090` reads the Service Runtime admin configuration once, registers over its authenticated local API, and persists the binding in Worker home. Service startup never scans Worker files; Worker startup never reads Service files. Deployments may run Service without a local Worker. When deployed, the configured home Worker is protected from unbinding; Dashboard pause or resume changes admission for all Agents of the binding account. Jobs already assigned to a Worker can finish. Runtime maintenance can drain the entire Worker. A local Worker still needs an explicit account binding using that account’s binding code. Remote `luna worker bind --service https://…` consumes a ten-minute, single-use code issued from the Workers binding dialog (`manager: "account"` or `"platform"`, stored in `worker_bind_accounts.mode`) and persists a distinct Worker credential in `$LUNA_WORKER_HOME/binding.json`; `worker_owners.owner_user_id` records the account ID or `'platform'` for platform-managed Workers. Worker starts its outbound connection and sends health every ten seconds, including `health.isolation` (`dataDiskQuota`, `systemDiskLimit`, `networkIsolation`, `reasons`). Unknown heartbeat fields are ignored so older Workers remain connected during remote upgrades (`POST /api/workers/:id/upgrade` → `POST /v1/upgrade`). Dashboard shows connection state, readiness, isolation badges, desired/applied resources, capacity, projects and pause/resume controls. Disconnected or unready Workers do not receive new placements. Existing contexts normally retain affinity; idle contexts and unreserved jobs can rebuild after the bounded failure checks below.
+
+Service supplies Runtime with a single `PlacementResolver` (`src/runtime/placement-resolver.ts`, implemented by `ServicePlacementResolver` in `src/workers/placement-resolver.ts`) covering `allowedWorkers`, `boundWorker`, `resources`, and `onBound`, replacing separate routing/limit/binding callbacks. See [Workers and Placements](workers-and-placements.md).
+
+The deployment-owned `homeWorkerId` is available only to accounts that
+currently hold platform administrator authority. Service's shared Worker
+access store filters lists and Runtime admission and rejects local assignment
+mutations by non-administrators. Role revocation takes effect without removing
+old assignments or context data. Remote Worker ownership and assignment rules
+remain independent of platform administrator status.
 
 Service publishes immutable scoped resource snapshots. Worker downloads only the snapshot authorized for its Shadow placement; the former global resource download and in-place synchronization are removed. Invocation preparation references remain until trusted Service settlement and reservation release, without a timeout-based expiry. Job selection must match the prepared snapshot and mounted environment. Executor images must still be provisioned on each host with the configured digest; resource downloads do not distribute images.
 
@@ -176,12 +197,29 @@ The existing `runtime_prepared_contexts` table also stores the preparation input
 It supports rebuilding a job still in the Service queue, before it has a Worker
 reservation. Preparing a context with an outstanding reserved job never changes
 its owner. The replacement contributes its paths, environment and resource
-revision. A Worker-qualified instruction fingerprint invalidates the previous
-provider session through the existing Service context rebuild path. For queued
+revision. The session fingerprint covers the Shadow placement and Worker, so a move
+invalidates the previous provider session through the existing Service context
+rebuild path. For queued
 jobs, Runtime removes the old provider session ID and prefixes the supplied
 prompt with an environment-reset notice; it does not invent missing history or
 assume old filesystem changes exist. Original submission hashes are retained for
 caller idempotency while effective dispatch hashes describe the rebuilt input.
+
+Placement before an Executor assignment is also bounded. When an unassigned
+job keeps failing (for example `docker_operation_failed`, `prepare_conflict`,
+`no_worker_available`) for `preparationFailureTimeoutMs` (default three
+minutes) since its first failure, Runtime records `failureReason`, requests
+cancellation through the normal preparation-cancel path, and settles the job as
+`failed` with that reason once the Worker confirms. Expected waits
+(`capacity_exhausted`, `context_busy`, pending cancellation) do not count.
+Nothing has executed at this point, so no external effect is abandoned. Service
+raises the reason as the error code, and the session reports it to the user as
+a normal error reply instead of leaving the turn running.
+
+Worker records whether a reservation was sent to an Executor (`executorBound`,
+persisted before the first Executor call). A reservation never sent can be
+cancelled without starting a container; one that was sent, or an older record
+without the flag, still requires Executor-fenced cancellation.
 
 Executor delivery reuses the same job/assignment IDs and durably counts at most
 two submission attempts, including across Service restart. A failed response is
@@ -261,11 +299,19 @@ reservation blocks preparation release.
 
 ### Container resource changes
 
-Worker checks the image and resource selection before reusing an environment.
-A new version waits for old preparation references and reservations to drain,
-then replaces the container while preserving writable Shadow HOME. Other
+Worker checks the image, resource selection and container limits
+(Runtime `resources`: memory, CPUs, pids) before reusing an environment.
+A new snapshot or limit waits for old preparation references and reservations to
+drain, then switches the snapshot link or runs `docker container update` in place.
+Only a new image replaces the container (resetting its writable system layer)
+while preserving writable Shadow HOME. Other
 Shadows retain their environments. Snapshot cleanup and physical process
 shutdown are separate from invocation settlement.
+
+Runtime `resources` are Service-wide defaults; a Shadow with an active placement carrying snapshotted limits uses those limits instead (CPU, memory, data and system disk), resolved per Shadow through `PlacementResolver.resources` (`RuntimeScheduler.resources`) and pinned to its placement's `worker_id` when set. See [Workers and Placements](workers-and-placements.md). Each Worker caps the CPU quota
+at the CPU count its Docker daemon reports, so a default larger than a small
+host still starts; memory and pids limits are passed through unchanged. Docker
+failures keep the daemon's stderr in the Worker log and error details.
 
 ## Worker-owned images
 

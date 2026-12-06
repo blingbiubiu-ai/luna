@@ -1,9 +1,8 @@
 import {AgentError, AgentStore} from "@/agents/agent-store";
-import { deleteDashboardUser } from "@/dashboard-api/deletion";
-import { dashboardRequesterUserIdFromContext } from "../auth";
+import { requesterAccountIdFromContext } from "../auth";
 import { loadDashboardUserRows, type DisplayUserRow } from "@/dashboard-api/user-display";
 import { grantInputFromBody } from "./authorization-rule-input";
-import { and, asc, desc, eq, inArray, isNull, ne, notExists, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, notExists, or } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 
@@ -17,12 +16,8 @@ import {
   agentShadows,
   channelConfigs,
   channelIdentities,
-  channelUserBindings,
   channelSurfaces,
-  groupMemberships,
-  groups,
-  messages,
-  sessionTimelineEntries,
+  directRecipients,
   sessions,
   userIdentityLinks,
   identityObservations,
@@ -35,23 +30,30 @@ import {
   type AuthorizationRuleRecord,
 } from "../policy/authorization-rule-store";
 import type { AuthorizationSubjectType } from "../policy/authorization-subject";
-import { resolveSessionDisplayTitle } from "@/dashboard-api/session-display-title";
-import { isGuardResponse, requireAdmin, requireDashboardOnly } from "../auth/guards";
-import { isPlatformAdministrator } from "../policy/platform-administrator";
+import {
+  type DirectRecipientRow,
+  resolveSessionDisplayTitle,
+  type SessionDisplayTitleMessage,
+  type UserIdentityLinkRow as RawUserIdentityLinkRow,
+} from "@/dashboard-api/session-display-title";
+import { isGuardResponse, requireDashboardOnly } from "../auth/guards";
+import {
+  selectSessionDisplayTitleMessages,
+  selectUserActivitySummaries,
+} from "./dashboard-message-summaries";
 import { getKernel } from "./kernel";
+import { AgentUserStore, type ManagedUserStatus } from "@/identity/agent-user-store";
+
+function parseManagedStatus(value: unknown): ManagedUserStatus {
+  if (value === "active" || value === "blocked") return value;
+  throw new HTTPException(400, { message: "status must be active or blocked" });
+}
 
 type ChannelSurfaceRow = typeof channelSurfaces.$inferSelect;
 type ChannelIdentityRow = typeof channelIdentities.$inferSelect;
 type UserRow = typeof users.$inferSelect;
 type UserIdentityLinkRow = typeof userIdentityLinks.$inferSelect & {channelIdentityId: string | null};
 type SessionRow = typeof sessions.$inferSelect;
-type MessageRow = typeof messages.$inferSelect;
-type SessionTimelineEntryRow = typeof sessionTimelineEntries.$inferSelect;
-
-type TimelineMessageRow = {
-  readonly entry: SessionTimelineEntryRow;
-  readonly message: MessageRow;
-};
 
 export interface DashboardUserIdentityLink {
   readonly id: string;
@@ -108,20 +110,23 @@ export interface DashboardIndirectOperationGrant extends AuthorizationRuleRecord
 }
 
 type UserActivitySummary = {
-  messageCount: number;
-  readonly sessionIds: Set<string>;
-  latestSession: SessionRow | null;
-  latestActivityAt: number;
+  readonly messageCount: number;
+  readonly sessionCount: number;
+  readonly latestSession: SessionRow | null;
 };
 
 type DashboardUserContext = {
   readonly agentId: string;
+  readonly ownerAccountId: string;
+  readonly summaryOnly: boolean;
   readonly groupStore: GroupStore;
   readonly grantStore: AuthorizationRuleStore;
   readonly userRows: readonly DisplayUserRow[];
   readonly surfaceRows: readonly ChannelSurfaceRow[];
   readonly channelIdentityRows: readonly ChannelIdentityRow[];
-  readonly timelineRows: readonly TimelineMessageRow[];
+  readonly directRecipientRows: readonly DirectRecipientRow[];
+  readonly rawIdentityLinkRows: readonly RawUserIdentityLinkRow[];
+  readonly displayTitleMessages: readonly SessionDisplayTitleMessage[];
   readonly linksByUserId: ReadonlyMap<string, readonly UserIdentityLinkRow[]>;
   readonly channelIdentityById: ReadonlyMap<string, ChannelIdentityRow>;
   readonly activityByUserId: ReadonlyMap<string, UserActivitySummary>;
@@ -141,27 +146,26 @@ export function createUsersRoutes(options: UsersRouteOptions = {}) {
       throw error;
     })
     .use("*", async (c, next) => {
-      const auth = c.req.method === "GET"
-        ? requireDashboardOnly(c)
-        : requireAdmin(c);
+      // Users belong to one Agent: its owner lists, renames, blocks and removes them and manages their groups and grants.
+      const auth = requireDashboardOnly(c);
       if (isGuardResponse(auth)) return auth;
       await next();
     })
     .get("/", (c) => {
       const db = getDb();
-      const {id: agentId, ownerUserId} = requireUserDirectoryAgent(c, db);
+      const {id: agentId} = requireUserDirectoryAgent(c, db);
       const hiddenShadows = db.select({ id: agentShadows.id }).from(agentShadows).where(and(
         eq(agentShadows.replyUserId, users.id),
         eq(agentShadows.status, "deleted"),
       ));
+      // Removed users come back to the list when they write again; merged users live on in another row.
       const userRows = db
         .select()
         .from(users)
-        .where(and(eq(users.status, "active"), isNull(users.mergedIntoUserId), notExists(hiddenShadows),
-          agentUserVisibility(db, agentId, ownerUserId)))
+        .where(and(eq(users.agentId, agentId), inArray(users.status, ["active", "blocked"]), notExists(hiddenShadows)))
         .orderBy(desc(users.updatedAt), asc(users.displayName), asc(users.id))
         .all();
-      const context = loadDashboardUserContext(db, agentId, ownerUserId);
+      const context = loadDashboardUserContext(db, agentId, true);
 
       return c.json({
         users: userRows.map((row) =>
@@ -169,20 +173,34 @@ export function createUsersRoutes(options: UsersRouteOptions = {}) {
         ),
       });
     })
+    .patch("/:id", async (c) => {
+      const db = getDb();
+      const agent = requireUserDirectoryAgent(c, db);
+      const body = await readBody(c.req.raw);
+      const user = new AgentUserStore(db).update(agent.id, c.req.param("id"), {
+        ...(body.displayName === undefined ? {} : { displayName: requiredString(body.displayName, "displayName") }),
+        ...(body.status === undefined ? {} : { status: parseManagedStatus(body.status) }),
+      });
+      return c.json({ status: "ok", user });
+    })
     .delete("/:id", (c) => {
-      deleteDashboardUser(getDb(), c.req.param("id"), dashboardRequesterUserIdFromContext(c));
-      return c.json({ status: "ok" });
+      // Removing takes a user off this Agent's list; it never touches other Agents or the platform account.
+      const db = getDb();
+      const agent = requireUserDirectoryAgent(c, db);
+      return c.json({ status: "ok", user: new AgentUserStore(db).remove(agent.id, c.req.param("id")) });
     })
     .post("/:id/group-memberships", async (c) => {
       const db = getDb();
-      requireUserRow(db, c.req.param("id"));
+      const targetUserId = c.req.param("id");
+      requireUserRow(db, targetUserId);
       const body = await readBody(c.req.raw);
       const groupStore = new GroupStore(db);
       const group = groupStore.requireGroup(requiredString(body.groupId, "groupId"));
-      new AgentStore(db).requireOwner(dashboardRequesterUserIdFromContext(c)!, group.agentId);
+      const agent = new AgentStore(db).requireOwner(requesterAccountIdFromContext(c)!, group.agentId);
+      requireAgentUser(db, agent.id, targetUserId);
       const membership = groupStore.addMember({
         groupId: group.id,
-        userId: c.req.param("id"),
+        userId: targetUserId,
         role: parseGroupRole(body.role),
       });
       return c.json({ status: "ok", membership });
@@ -192,7 +210,7 @@ export function createUsersRoutes(options: UsersRouteOptions = {}) {
       requireUserRow(db, c.req.param("id"));
       const groupStore = new GroupStore(db);
       const group = groupStore.requireGroup(c.req.param("groupId"));
-      new AgentStore(db).requireOwner(dashboardRequesterUserIdFromContext(c)!, group.agentId);
+      new AgentStore(db).requireOwner(requesterAccountIdFromContext(c)!, group.agentId);
       const removed = groupStore.removeMember({
         groupId: group.id,
         userId: c.req.param("id"),
@@ -209,37 +227,63 @@ export function createUsersRoutes(options: UsersRouteOptions = {}) {
       }
       return c.json({ status: "ok", membership: removed });
     })
-    .post("/:id/authorization-rules", async (c) => {
+    // Grants on the Users page are scoped to the Agent in ?agentId, like group grants.
+    .post("/:id/authorization-rules/batch", async (c) => {
       const db = getDb();
-      const row = requireUserRow(db, c.req.param("id"));
+      const {id: agentId} = requireUserDirectoryAgent(c, db);
+      const row = requireAgentUser(db, agentId, c.req.param("id"));
       const body = await readBody(c.req.raw);
-      const input = grantInputFromBody({...body,subjectType:"user",subjectId:row.id});
-      const validation = validateOperationGrantTarget({
-        db,
-        subjectType: "user",
-        target: input.matchType === "prefix" ? `${input.target.replace(/\.\*$/, "")}.*` : input.target,
-      });
-      if (validation.status === "error") {
-        return c.json(validation, 400);
+      if (!Array.isArray(body.items) || body.items.length === 0) {
+        throw new HTTPException(400, {message: "Authorization rules are required"});
       }
-      const grant = new AuthorizationRuleStore(db, {kind: "platform"}).addGrant(input);
-      return c.json({ status: "ok", grant });
+      const rules = body.items.map((item, index) => {
+        if (item === null || typeof item !== "object" || Array.isArray(item)) {
+          throw new HTTPException(400, {message: `Invalid authorization rule at index ${index}`});
+        }
+        const input = grantInputFromBody({...item, subjectType: "user", subjectId: row.id});
+        const validation = validateOperationGrantTarget({
+          db,
+          subjectType: "user",
+          target: input.matchType === "prefix" ? `${input.target.replace(/\.\*$/, "")}.*` : input.target,
+        });
+        if (validation.status === "error") throw new HTTPException(400, {message: validation.message});
+        return input;
+      });
+      const grants = new AuthorizationRuleStore(db, {kind: "agent", agentId}).addGrants(rules);
+      return c.json({grants});
+    })
+    .delete("/:id/authorization-rules/:grantId", (c) => {
+      const db = getDb();
+      const {id: agentId} = requireUserDirectoryAgent(c, db);
+      const requestedId = c.req.param("id");
+      const row = requireUserRow(db, requestedId, true);
+      const canonicalRow = resolveCanonicalUserRow(requestedId, loadDashboardUserRows(db, agentId)) ?? row;
+      if (canonicalRow.agentId !== agentId) {
+        throw new HTTPException(404, {message: "User authorization rule not found"});
+      }
+      const store = new AuthorizationRuleStore(db, {kind: "agent", agentId});
+      const id = c.req.param("grantId");
+      const subjectIds = new Set([row.id, canonicalRow.id]);
+      const rule = store.listGrants().find(item => item.subjectType === "user" && subjectIds.has(item.subjectId) && item.id === id);
+      if (!rule) throw new HTTPException(404, {message: "User authorization rule not found"});
+      return c.json({grant: store.deleteGrant(id)});
     })
     .get("/:id", (c) => {
       const db = getDb();
-      const {id: agentId, ownerUserId} = requireUserDirectoryAgent(c, db);
-      const context = loadDashboardUserContext(db, agentId, ownerUserId);
+      const {id: agentId} = requireUserDirectoryAgent(c, db);
+      const context = loadDashboardUserContext(db, agentId);
       const requestedId = c.req.param("id");
       const row = requireUserRow(db, requestedId, true);
       const canonicalRow = resolveCanonicalUserRow(requestedId, context.userRows);
-      if (canonicalRow === undefined || !db.select({ id: users.id }).from(users)
-        .where(and(eq(users.id, canonicalRow.id), agentUserVisibility(db, agentId, ownerUserId))).get()) {
+      if (canonicalRow === undefined || canonicalRow.agentId !== agentId) {
         throw new HTTPException(404, {
           message: `Canonical user not found: ${requestedId}`,
         });
       }
       return c.json({
-        canManageUsers: isPlatformAdministrator(db, ownerUserId),
+        // The requester reached here as the Agent owner.
+        canManageUsers: true,
+        isOwner: canonicalRow.accountId !== null && canonicalRow.accountId === context.ownerAccountId,
         ...toDashboardUser(
           canonicalRow,
           context.activityByUserId.get(canonicalRow.id),
@@ -283,33 +327,33 @@ function validateOperationGrantTarget(input: {
   return { status: "ok", policy };
 }
 
+/** A user of this Agent: only those can receive the Agent's grants or group memberships. */
+export function requireAgentUser(db: DrizzleDB, agentId: string, id: string): UserRow {
+  const row = requireUserRow(db, id);
+  if (row.agentId !== agentId) {
+    throw new HTTPException(404, { message: `User not found: ${id}` });
+  }
+  return row;
+}
+
 function requireUserDirectoryAgent(c: Context, db: DrizzleDB) {
   const agentId = c.req.query("agentId")?.trim();
   if (!agentId) throw new AgentError("agent_scope_required", 400);
-  return new AgentStore(db).requireOwner(dashboardRequesterUserIdFromContext(c)!, agentId);
+  return new AgentStore(db).requireOwner(requesterAccountIdFromContext(c)!, agentId);
 }
 
-function agentUserVisibility(db: DrizzleDB, agentId: string, ownerId: string) {
-  const otherAgentShadows = db.select({id: agentShadows.id}).from(agentShadows)
-    .where(and(eq(agentShadows.replyUserId, users.id), ne(agentShadows.agentId, agentId)));
-  return and(notExists(otherAgentShadows), or(
-    eq(users.id, ownerId),
-    inArray(users.id, db.select({ id: agentShadows.replyUserId }).from(agentShadows).where(eq(agentShadows.agentId, agentId))),
-    inArray(users.id, db.select({ id: messages.senderUserId }).from(messages).where(eq(messages.agentId, agentId))),
-    inArray(users.id, db.select({ id: channelUserBindings.userId }).from(channelUserBindings)
-      .innerJoin(channelIdentities, eq(channelIdentities.id, channelUserBindings.channelIdentityId))
-      .innerJoin(channelConfigs, eq(channelConfigs.id, channelIdentities.channelId)).where(eq(channelConfigs.agentId, agentId))),
-    inArray(users.id, db.select({ id: groupMemberships.userId }).from(groupMemberships)
-      .innerJoin(groups, eq(groupMemberships.groupId, groups.id)).where(eq(groups.agentId, agentId))),
-  ));
-}
-
-function loadDashboardUserContext(db: DrizzleDB, agentId: string, ownerUserId: string): DashboardUserContext {
-  const userRows = loadDashboardUserRows(db);
+function loadDashboardUserContext(
+  db: DrizzleDB,
+  agentId: string,
+  summaryOnly = false,
+): DashboardUserContext {
+  const userRows = loadDashboardUserRows(db, agentId);
   const channelIds = db.select({id: channelConfigs.id}).from(channelConfigs).where(eq(channelConfigs.agentId, agentId));
+  // The shared Dashboard channel names each Agent's own users.
   const identityScope = or(
     inArray(channelIdentities.channelId, channelIds),
-    and(eq(channelIdentities.channelType, "dashboard"), eq(channelIdentities.externalId, ownerUserId)),
+    and(eq(channelIdentities.channelType, "dashboard"), inArray(channelIdentities.externalId,
+      db.select({ id: users.id }).from(users).where(eq(users.agentId, agentId)))),
   );
   const channelIdentityRows = db.select().from(channelIdentities).where(identityScope).all();
   const linkRows = db.select({link: userIdentityLinks, channelIdentityId: identityObservations.channelIdentityId})
@@ -324,24 +368,43 @@ function loadDashboardUserContext(db: DrizzleDB, agentId: string, ownerUserId: s
       channelIdentityId,
     }));
   const sessionRows = db.select().from(sessions).where(eq(sessions.agent_id, agentId)).all();
-  const timelineRows = selectTimelineMessageRows(db, agentId);
+  const sessionById = new Map(sessionRows.map((s) => [s.id, s]));
+  const sqlActivities = selectUserActivitySummaries(db, agentId);
+  const activityByUserId = new Map<string, UserActivitySummary>();
+  const latestSessionIds = new Set<string>();
+  for (const [userId, item] of sqlActivities) {
+    const latestSession = sessionById.get(item.latestSessionId) ?? null;
+    if (latestSession !== null) {
+      latestSessionIds.add(latestSession.id);
+    }
+    activityByUserId.set(userId, {
+      messageCount: item.messageCount,
+      sessionCount: item.sessionCount,
+      latestSession,
+    });
+  }
+  const displayTitleMessages = selectSessionDisplayTitleMessages(
+    db,
+    [...latestSessionIds],
+  );
 
   return {
     agentId,
+    ownerAccountId: new AgentStore(db).get(agentId).ownerAccountId,
+    summaryOnly,
     groupStore: new GroupStore(db),
     grantStore: new AuthorizationRuleStore(db, {kind: "agent", agentId}),
     userRows,
     surfaceRows: db.select().from(channelSurfaces).all(),
     channelIdentityRows,
-    timelineRows,
+    directRecipientRows: db.select().from(directRecipients).all(),
+    rawIdentityLinkRows: db.select().from(userIdentityLinks).where(eq(userIdentityLinks.agentId, agentId)).all(),
+    displayTitleMessages,
     linksByUserId: groupLinksByUserId(linkRows),
     channelIdentityById: new Map(
       channelIdentityRows.map((row) => [row.id, row]),
     ),
-    activityByUserId: buildActivityByUserId({
-      sessionRows,
-      timelineRows,
-    }),
+    activityByUserId,
   };
 }
 
@@ -353,21 +416,25 @@ function toDashboardUser(
   const display = context.userRows.find(user => user.id === row.id);
   const latestSession = activity?.latestSession ?? null;
   const messageCount = activity?.messageCount ?? 0;
-  const sessionCount = activity?.sessionIds.size ?? 0;
+  const sessionCount = activity?.sessionCount ?? 0;
   const latestSessionId = latestSession?.id ?? null;
   const latestSessionTitle = latestSession === null
     ? null
     : resolveSessionDisplayTitle({
         row: latestSession,
         surfaceRows: context.surfaceRows,
-        messageRows: context.timelineRows.map((timelineRow) =>
-          toDisplayTitleMessage(timelineRow, context.channelIdentityRows),
-        ),
+        messageRows: context.displayTitleMessages,
         identityRows: context.channelIdentityRows,
+        directRecipientRows: context.directRecipientRows,
+        userIdentityLinkRows: context.rawIdentityLinkRows,
+        userRows: context.userRows,
       });
-  const userGroups = context.groupStore.listUserGroups(row.id)
-    .filter(group => group.agentId === context.agentId)
-    .map(toDashboardUserGroup);
+  const userGroups = context.summaryOnly
+    ? []
+    : context.groupStore
+        .listUserGroups(row.id)
+        .filter(group => group.agentId === context.agentId)
+        .map(toDashboardUserGroup);
 
   return {
     id: row.id,
@@ -386,16 +453,20 @@ function toDashboardUser(
     latestSessionId,
     latestSessionTitle,
     groups: userGroups,
-    directGrants: context.grantStore.listGrants({
-      subjectType: "user",
-      subjectId: row.id,
-    }),
-    indirectGrants: context.grantStore.getIndirectGrantsForUser(row.id)
-      .map((grant) => ({
-        ...grant,
-        sourceGroup: userGroups.find((group) => group.id === grant.subjectId) ??
-          toDashboardUserGroup(context.groupStore.requireGroup(grant.subjectId)),
-      })),
+    directGrants: context.summaryOnly
+      ? []
+      : context.grantStore.listGrants({
+          subjectType: "user",
+          subjectId: row.id,
+        }),
+    indirectGrants: context.summaryOnly
+      ? []
+      : context.grantStore.getIndirectGrantsForUser(row.id)
+          .map((grant) => ({
+            ...grant,
+            sourceGroup: userGroups.find((group) => group.id === grant.subjectId) ??
+              toDashboardUserGroup(context.groupStore.requireGroup(grant.subjectId)),
+          })),
   };
 }
 
@@ -405,53 +476,12 @@ function requireUserRow(db: DrizzleDB, id: string, includeDeleted = false): User
     .from(users)
     .where(eq(users.id, id))
     .get();
-  if (row === undefined || (!includeDeleted && row.status === "deleted")) {
+  if (row === undefined || (!includeDeleted && row.status === "merged")) {
     throw new HTTPException(404, {
       message: `User not found: ${id}`,
     });
   }
   return row;
-}
-
-function buildActivityByUserId(input: {
-  readonly sessionRows: readonly SessionRow[];
-  readonly timelineRows: readonly TimelineMessageRow[];
-}): Map<string, UserActivitySummary> {
-  const sessionById = new Map(
-    input.sessionRows.map((session) => [session.id, session]),
-  );
-  const activityByUserId = new Map<string, UserActivitySummary>();
-  for (const timelineRow of input.timelineRows) {
-    const message = timelineRow.message;
-    if (timelineRow.entry.entryKind !== "message") {
-      continue;
-    }
-    if (isInternalMessage(message)) {
-      continue;
-    }
-    const session = sessionById.get(timelineRow.entry.sessionId);
-    if (session === undefined) {
-      continue;
-    }
-
-    let summary = activityByUserId.get(message.senderUserId);
-    if (summary === undefined) {
-      summary = {
-        messageCount: 0,
-        sessionIds: new Set<string>(),
-        latestSession: null,
-        latestActivityAt: Number.NEGATIVE_INFINITY,
-      };
-      activityByUserId.set(message.senderUserId, summary);
-    }
-    summary.messageCount += 1;
-    summary.sessionIds.add(session.id);
-    if (message.occurredAt > summary.latestActivityAt) {
-      summary.latestSession = session;
-      summary.latestActivityAt = message.occurredAt;
-    }
-  }
-  return activityByUserId;
 }
 
 function groupLinksByUserId(
@@ -507,58 +537,6 @@ function toDashboardUserIdentityLinks(
             },
     };
   });
-}
-
-function isInternalMessage(row: MessageRow): boolean {
-  if (row.externalMessageId.startsWith("main-runner-action:") === true) {
-    return true;
-  }
-  const rawPayload = row.rawPayloadJson;
-  return (
-    typeof rawPayload === "object" &&
-    rawPayload !== null &&
-    "origin" in rawPayload &&
-    (rawPayload.origin === "main_runner_action_marker" ||
-      rawPayload.origin === "main_runner_action_reply_marker" ||
-      rawPayload.origin === "task_result_event")
-  );
-}
-
-function selectTimelineMessageRows(db: DrizzleDB, agentId: string): TimelineMessageRow[] {
-  return db
-    .select({ entry: sessionTimelineEntries, message: messages })
-    .from(sessionTimelineEntries)
-    .innerJoin(messages, eq(messages.id, sessionTimelineEntries.messageId))
-    .where(eq(messages.agentId, agentId))
-    .orderBy(
-      asc(messages.occurredAt),
-      asc(sessionTimelineEntries.createdAt),
-      asc(sessionTimelineEntries.id),
-    )
-    .all();
-}
-
-function toDisplayTitleMessage(
-  row: TimelineMessageRow,
-  identityRows: readonly ChannelIdentityRow[],
-): {
-  readonly id: string;
-  readonly sessionId: string;
-  readonly role: string;
-  readonly senderExternalId: string | null;
-  readonly createdAt: number;
-} {
-  const sender = row.message.senderIdentityId === null
-    ? null
-    : identityRows.find((identity) => identity.id === row.message.senderIdentityId)
-      ?.externalId ?? null;
-  return {
-    id: row.message.id,
-    sessionId: row.entry.sessionId,
-    role: row.message.role,
-    senderExternalId: sender,
-    createdAt: row.message.occurredAt,
-  };
 }
 
 async function readBody(request: Request): Promise<Record<string, unknown>> {

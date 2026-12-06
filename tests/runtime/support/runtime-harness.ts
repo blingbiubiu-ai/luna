@@ -13,23 +13,18 @@ import { LunaMessageIngress } from "./main-command-harness";
 import { HonoServer } from "../../../src/server/server";
 import type { InboundChannelMessage } from "../../../src/sessions/types";
 import { config, setLunaHome, type SessionConfig } from "../../../src/shared";
-import { normalizedInboundFromDirectCallForTest } from "../../../src/work/direct-call-inbound-adapter";
+import { normalizedInboundFromDirectCallForTest } from "./direct-call-inbound-adapter";
 import { createDeterministicMainRunner } from "../test-main-runner";
 
 const sessionConfig = {
   coalesce_idle_ms: 1,
   coalesce_max_wait_ms: 25,
   max_batch_size: 8,
-  max_task_actions_per_batch: 3,
-  processing_notice_after_ms: 1500,
   stale_claim_ms: 120000,
-  turn_warn_after_ms: 120000,
-  max_queue_depth: 50,
   activation_context_window_ms: 300000,
   activation_context_max_messages: 12,
   activation_context_max_chars: 6000,
   activation_context_recent_unprocessed_messages: 10,
-  activation_context_max_cc_reporters: 1,
   group_bot_aliases: [],
   group_activation_followup_window_ms: 300000,
   group_activation_followup_senders: "requester_and_reporters",

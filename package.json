@@ -17,7 +17,7 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "bun build src/index.ts --outdir dist --target bun && bun run --cwd apps/cli build && cp apps/cli/dist/luna-client.js dist/luna-client.js && bun build src/cli/server-main.ts --outfile dist/luna-service.js --target bun && bun run --cwd apps/worker build && cp apps/worker/dist/luna-worker.js dist/luna-worker.js && bun run --cwd apps/dashboard build",
+    "build": "bun run --cwd apps/executor build && bun build src/index.ts --outdir dist --target bun && bun run --cwd apps/cli build && cp apps/cli/dist/luna-client.js dist/luna-client.js && bun build src/cli/server-main.ts --outfile dist/luna-service.js --target bun && bun run --cwd apps/worker build && cp apps/worker/dist/luna-worker.js dist/luna-worker.js && bun run --cwd apps/model-gateway build && cp apps/model-gateway/dist/luna-model-gateway.js dist/luna-model-gateway.js && bun run --cwd apps/dashboard build",
     "test": "bun test",
     "typecheck": "NODE_OPTIONS=--max-old-space-size=4096 ./node_modules/.bin/tsc --noEmit -p tsconfig.base.json && bun run --cwd apps/dashboard typecheck"
   },
@@ -26,6 +26,7 @@
     "@hono/zod-validator": "^0.7.6",
     "@larksuiteoapi/node-sdk": "^1.59.0",
     "@modelcontextprotocol/sdk": "^1.0.0",
+    "@novnc/novnc": "^1.7.0",
     "@radix-ui/react-use-controllable-state": "^1.2.2",
     "@rive-app/react-webgl2": "^4.28.6",
     "@streamdown/cjk": "^1.0.3",
@@ -34,6 +35,8 @@
     "@streamdown/mermaid": "^1.0.2",
     "@tanstack/react-query": "^5.100.14",
     "@tanstack/react-router": "^1.170.10",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "@xyflow/react": "^12.10.2",
     "ai": "^6.0.193",
     "ansi-to-react": "^6.2.6",

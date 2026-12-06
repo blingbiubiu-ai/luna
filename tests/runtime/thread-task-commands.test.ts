@@ -1,4 +1,4 @@
-import {fixtureSessionOwnership} from "../helpers/platform-fixtures";
+import {fixtureSessionOwnership, fixtureUser } from "../helpers/platform-fixtures";
 import {fixtureTaskOwnership} from "../helpers/platform-fixtures";
 import { registerTestRunnerJob } from "./support/runner-job";
 import { encodeInvocation } from "../../src/runners/invocation-codec";
@@ -23,8 +23,10 @@ import {SessionReplyDispatcher} from "../../src/messaging/session-reply-dispatch
 import {FakeFeishuChannel} from "../../extensions/channels/fake/fake-feishu-channel";
 import {Hono} from "hono";
 import {createRunnerOperationRoutes} from "../../src/server/routes/runner-operations";
-import {runRunnerOperationsCli} from "@luna/cli/commands/runner-operations";
+import {runSessionsCli} from "@luna/cli/commands/sessions";
+import {runTasksCli} from "@luna/cli/commands/tasks";
 import type {LunaAccessTokenClaims} from "../../src/server/auth/access-token-service";
+import {AgentSettingsStore} from "../../src/agents/agent-settings-store";
 import type {NormalizedInboundMessage} from "../../src/channels";
 
 let home:string;
@@ -33,8 +35,8 @@ afterEach(()=>{connection?.close();if(home)rmSync(home,{recursive:true,force:tru
 function fixture(hold?: Promise<void>) {
   home=mkdtempSync(join(tmpdir(),"luna-thread-command-"));setLunaHome(home);
   connection=new DataConnection(schema);const db=connection.db;
-  db.insert(schema.users).values({id:"user",kind:"human",displayName:"User",status:"active",createdAt:"now",updatedAt:"now"}).run();
   const ownership=fixtureSessionOwnership(db,"feishu","test");
+  fixtureUser(db,ownership.agent_id,"user");
   const sessions=new SessionStore(db);
   const session=sessions.resolveByChannelSurface({channelType:"feishu",channelId:"test",groupId:"chat"});
   const inbound:NormalizedInboundMessage={id:"om_anchor",channel:{id:"test",type:"feishu"},surface:{externalId:"chat",kind:"group"},sender:{externalId:"user",kind:"user",requesterIdentity:{provider:"local",externalUserId:"user",canonicalUserId:"user"}},text:"Investigate",mentions:[],addressing:{addressedToBot:true,reason:"p2p"}};
@@ -44,7 +46,7 @@ function fixture(hold?: Promise<void>) {
   const context=new RunnerContextStore(db).resolveForSession(session.id,"codex");
   const input: Parameters<typeof encodeInvocation>[1] = {invocationId:"invocation",turnId:"turn",runnerContext:context,input:{type:"user_messages",messages:[{...runnerMessageEnvelopeFromRow({row:anchor,rawMessage:inbound}),rawMessage:inbound}],latestMessage:inbound,context:{sessionId:session.id,candidateOpenTasks:[]}}};
   const claims:LunaAccessTokenClaims={agentId:session.agent_id,shadowId:session.shadow_id,tokenId:"token",actorUserId:"user",source:"runner",role:"runner",runnerKind:"main",sessionId:session.id,runnerJobId:context.id,issuedAt:1,expiresAt:Date.now()+60000};
-  db.insert(schema.accessTokens).values({id:"token",tokenHash:"hash",userId:"user",source:"runner",name:"main",role:"runner",issuedAt:1,expiresAt:Date.now()+60000,createdAt:1,metadataJson:{invocationId:"invocation"}}).run();
+  db.insert(schema.accessTokens).values({id:"token",agentId:claims.agentId,tokenHash:"hash",userId:"user",source:"runner",name:"main",role:"runner",issuedAt:1,expiresAt:Date.now()+60000,createdAt:1,metadataJson:{invocationId:"invocation"}}).run();
   registerTestRunnerJob(db, "invocation", claims, encodeInvocation("main", input), "turn");
   const channel=new FakeFeishuChannel("test");
   const dispatcher=new SessionReplyDispatcher(db,()=>channel);
@@ -81,6 +83,19 @@ test("explicit thread command references anchor/history once; task binds it and 
   expect(f.db.select().from(schema.taskSubscriptions).all()).toHaveLength(1);
   expect(f.reports).toHaveLength(2);
 });
+test("a task the Runner leaves unstyled follows the Agent's settings; the Runner's own choice wins",async()=>{
+  const f=fixture();
+  const owner=f.db.select().from(schema.lunaAgents).where(eq(schema.lunaAgents.id,f.session.agent_id)).get()!.ownerAccountId;
+  new AgentSettingsStore(f.db).save(owner,f.session.agent_id,{main:{taskProgressCard:{send:false,style:"card"}}});
+  await f.service.execute(f.claims,"task.create","by-agent",{title:"Agent default",summary:"Execute",facts:[]});
+  await f.service.execute(f.claims,"task.create","by-runner",{title:"Runner choice",summary:"Execute",facts:[],sendStatusCard:true,statusCardStyle:"native"});
+  await f.supervisor.waitForIdle();
+  const subscriptions=f.db.select().from(schema.taskSubscriptions).all();
+  const byTitle=(title:string)=>subscriptions.find(row=>f.db.select().from(schema.tasks).where(eq(schema.tasks.id,row.task_id)).get()?.title===title)!;
+  expect([byTitle("Agent default").status_card_style,byTitle("Agent default").notification_level]).toEqual(["card","none"]);
+  expect([byTitle("Runner choice").status_card_style,byTitle("Runner choice").notification_level]).toEqual(["native","major_updates"]);
+});
+
 test("task creation can explicitly disable cards while still reporting to Main",async()=>{
   const f=fixture();
   const result=await f.service.execute(f.claims,"task.create","silent",{title:"No cards",summary:"Execute",facts:[],sendStatusCard:false});
@@ -115,12 +130,12 @@ test("thread CLI returns a session receipt and task CLI accepts binding and card
   app.use("*",async(c,next)=>{c.set("lunaAccessTokenClaims",f.claims);await next();});
   app.route("/api/runner",createRunnerOperationRoutes(f.service));
   const server=Bun.serve({port:0,fetch:req=>app.fetch(req)});
-  const env={LUNA_SERVICE_URL:`http://127.0.0.1:${server.port}`,LUNA_ACCESS_TOKEN:"test"};
+  const env={LUNA_SERVICE_URL:`http://127.0.0.1:${server.port}`,LUNA_ACCESS_TOKEN:"test",LUNA_INVOCATION_ID:"invocation"};
   try{
-    const thread=await runRunnerOperationsCli("session",["create-thread","--json",JSON.stringify({contextMessageIds:[f.history.id]})],env);
+    const thread=await runSessionsCli(["create-thread","--json",JSON.stringify({contextMessageIds:[f.history.id]})],env);
     expect(thread.status).toBe("ok");
     const receipt=JSON.parse(thread.output!);
-    const task=await runRunnerOperationsCli("task",["create","--request-id","cli-task","--json",JSON.stringify({title:"CLI task",summary:"Execute",facts:[],sessionId:receipt.targetSessionId,sendStatusCard:false})],env);
+    const task=await runTasksCli(["create","--json",JSON.stringify({title:"CLI task",summary:"Execute",facts:[],sessionId:receipt.targetSessionId,sendStatusCard:false})],env);
     expect(task.status).toBe("ok");
     await f.supervisor.waitForIdle();
     expect(f.channel.outbound).toHaveLength(0);
@@ -213,7 +228,7 @@ test("status-card CLI supports task-id and resend flags",async()=>{
   app.route("/api/runner",createRunnerOperationRoutes(f.service));
   const server=Bun.serve({port:0,fetch:req=>app.fetch(req)});
   try {
-    const response=await runRunnerOperationsCli("task",["status-card","--task-id",task.taskIds[0]!,"--resend","--request-id","cli-resend","--style","native"],{LUNA_SERVICE_URL:`http://127.0.0.1:${server.port}`,LUNA_ACCESS_TOKEN:"test"});
+    const response=await runTasksCli(["status-card","--task-id",task.taskIds[0]!,"--resend","--style","native"],{LUNA_SERVICE_URL:`http://127.0.0.1:${server.port}`,LUNA_ACCESS_TOKEN:"test",LUNA_INVOCATION_ID:"invocation"});
     expect(response.status).toBe("ok");
     expect(JSON.parse(response.output!)).toMatchObject({status:"applied",statusMessageId:expect.any(String)});
     expect(f.channel.outbound.at(-1)?.statusCardStyle).toBe("native");
@@ -314,15 +329,17 @@ test("cancel CLI stops one run, closes its card, and replay cannot cancel a late
     const created = await f.service.execute(f.claims, "task.create", "create-cancel", {title: "Cancellable", summary: "Wait", facts: [], statusCardStyle: "card"});
     const taskId = created.taskIds[0]!;
     const body = {taskId, reason: "用户取消天气查询"};
-    const result = await runRunnerOperationsCli("task", ["cancel", "--request-id", "cancel-one", "--json", JSON.stringify(body)],
-      {LUNA_SERVICE_URL: `http://127.0.0.1:${server.port}`, LUNA_ACCESS_TOKEN: "test"});
+    const env = {LUNA_SERVICE_URL: `http://127.0.0.1:${server.port}`, LUNA_ACCESS_TOKEN: "test", LUNA_INVOCATION_ID: "invocation"};
+    const result = await runTasksCli(["cancel", "--json", JSON.stringify(body)], env);
     expect(result.status).toBe("ok");
-    expect(JSON.parse(result.output!)).toMatchObject({operation: "task.cancel", status: "applied", cancelled: true, runId: created.runId});
+    const cancelReceipt = JSON.parse(result.output!);
+    expect(cancelReceipt).toMatchObject({operation: "task.cancel", status: "applied", cancelled: true, runId: created.runId});
     expect(f.db.select().from(schema.tasks).get()?.status).toBe("cancelled");
     expect(f.db.select().from(schema.taskRuns).all()).toMatchObject([{status: "cancelled", run_index: 1}]);
     const next = await f.service.execute(f.claims, "task.restart", "explicit-restart", {taskId});
     expect(next.runId).not.toBe(created.runId);
-    expect(await f.service.execute(f.claims, "task.cancel", "cancel-one", body)).toMatchObject({cancelled: true, runId: created.runId});
+    // Replaying identical CLI cancel deduplicates to the first cancel run rather than cancelling `next`.
+    expect(JSON.parse((await runTasksCli(["cancel", "--json", JSON.stringify(body)], env)).output!)).toMatchObject({cancelled: true, runId: created.runId});
     expect(f.db.select().from(schema.taskRuns).where(eq(schema.taskRuns.id, next.runId!)).get()?.status).toBe("running");
     f.supervisor.cancelTaskRun({taskId, runId: next.runId!, reason: "test cleanup"});
     release(); await f.supervisor.waitForIdle();
@@ -343,7 +360,7 @@ test("cancel preparation snapshots the run and completed/foreign tasks are not c
     const domain = new TaskCommandService(f.db, f.supervisor);
     const prepared = domain.prepare("cancel-operation", request, context);
     release(); await f.supervisor.waitForIdle();
-    expect(domain.dispatch(request, context, prepared)).toMatchObject({cancelled: false});
+    expect(domain.dispatch("cancel-operation", request, context, prepared)).toMatchObject({cancelled: false});
     expect(f.db.select().from(schema.tasks).get()?.status).toBe("completed");
     fixtureSessionOwnership(f.db,"test","other");
     const foreign = f.sessions.resolveByChannelSurface({channelType: "test", channelId: "other", groupId: "other"});
@@ -378,7 +395,7 @@ test.each(["topic", "group"] as const)("%s handoff invokes target Main; its open
         expect(JSON.stringify(input.input.context)).toContain(f.history.id);
         expect(f.db.select().from(schema.tasks).all()).toHaveLength(0);
         const claims = {...f.claims, tokenId: "target-token", sessionId: targetId, runnerJobId: input.runnerContext.id};
-        f.db.insert(schema.accessTokens).values({id: claims.tokenId, tokenHash: "target-hash", userId: "user", source: "runner", name: "main", role: "runner", issuedAt: 1, expiresAt: Date.now()+60000, createdAt: 1, metadataJson: {invocationId: "target-invocation"}}).run();
+        f.db.insert(schema.accessTokens).values({id: claims.tokenId, agentId: claims.agentId, tokenHash: "target-hash", userId: "user", source: "runner", name: "main", role: "runner", issuedAt: 1, expiresAt: Date.now()+60000, createdAt: 1, metadataJson: {invocationId: "target-invocation"}}).run();
         const finishJob = registerTestRunnerJob(f.db, "target-invocation", claims, encodeInvocation("main", input), input.turnId!);
         const {RunnerMessageService} = await import("../../src/messaging/runner-message-service");
         const messaging = new RunnerMessageService(f.db, () => f.channel);
@@ -445,4 +462,69 @@ test("topic creation restores the automatic five-message window and explicit sup
   store.append({sessionId: f.session.id, channelMessageKey: "om_late", role: "user", senderUserId: "user", channel: f.inbound.channel, content: [{type: "text", text: "Later"}]});
   expect(await f.service.execute(f.claims, "session.create_thread", "window-topic", payload)).toEqual(receipt);
   expect(packs.listPacksForOwner("session", receipt.targetSessionId!)).toHaveLength(1);
+});
+
+test("a Task command writes no message of its own: the Task points at the people's messages",async()=>{
+  const f=fixture();
+  const before=f.db.select().from(schema.messages).all().length;
+  const created=await f.service.execute(f.claims,"task.create","no-record",{title:"Look",summary:"Look into playback",facts:[],sendStatusCard:false});
+  const taskId=created.taskIds[0]!;
+  expect(f.db.select().from(schema.messages).all()).toHaveLength(before);
+  const sources=new ContextPackStore(f.db).listTaskSourceItems().filter(item=>item.taskId===taskId).map(item=>item.sourceMessageId);
+  expect(sources).toEqual([f.anchor.id]);
+  const [run]=f.db.select().from(schema.taskRuns).where(eq(schema.taskRuns.task_id,taskId)).all();
+  expect(run?.source_message_id).toBeNull();
+  expect((run?.input_snapshot as {messageRowIds:string[]}).messageRowIds).toEqual([f.anchor.id]);
+  const events=f.db.select().from(schema.timelineEvents).where(eq(schema.timelineEvents.task_id,taskId)).all().filter(e=>e.type==="task.created");
+  expect(events.map(e=>(e.data as {sourceMessageIds:string[]}).sourceMessageIds)).toEqual([[f.anchor.id]]);
+  await f.supervisor.waitForIdle();
+});
+
+test("several commands from one message each take effect, and a retried command reuses its run",async()=>{
+  const f=fixture();
+  const created=await f.service.execute(f.claims,"task.create","base",{title:"Look",summary:"Look",facts:[],sendStatusCard:false});
+  const taskId=created.taskIds[0]!;
+  await f.supervisor.waitForIdle();
+  const first=await f.service.execute(f.claims,"task.update","update-1",{taskId,updateSummary:"Only Android"});
+  await f.supervisor.waitForIdle();
+  const second=await f.service.execute(f.claims,"task.update","update-2",{taskId,updateSummary:"Only since Nov 17"});
+  await f.supervisor.waitForIdle();
+  // Both updates come from the same user message, yet each starts its own run and context.
+  expect(first.runId).toBeDefined();expect(second.runId).toBeDefined();expect(second.runId).not.toBe(first.runId);
+  const updates=f.db.select().from(schema.timelineEvents).where(eq(schema.timelineEvents.task_id,taskId)).all().filter(e=>e.type==="context.updated").map(e=>e.summary);
+  expect(updates).toEqual(["Only Android","Only since Nov 17"]);
+  const facts=(f.db.select().from(schema.tasks).where(eq(schema.tasks.id,taskId)).get()?.context_json as {knownFacts:string[]}).knownFacts;
+  expect(facts).toEqual(expect.arrayContaining(["Only Android","Only since Nov 17"]));
+  // Replaying a command returns its receipt and run; nothing new starts.
+  const runs=f.db.select().from(schema.taskRuns).where(eq(schema.taskRuns.task_id,taskId)).all().length;
+  expect((await f.service.execute(f.claims,"task.update","update-1",{taskId,updateSummary:"Only Android"})).runId).toBe(first.runId);
+  expect(f.db.select().from(schema.taskRuns).where(eq(schema.taskRuns.task_id,taskId)).all().length).toBe(runs);
+  await f.supervisor.waitForIdle();
+});
+
+test("update and restart switch the progress card on request and mark quiet runs",async()=>{
+  const f=fixture();
+  const newCards=()=>f.channel.outbound.filter(o=>o.statusCard && o.replyMode!=="update_status_card").length;
+  const level=()=>f.db.select().from(schema.taskSubscriptions).all()[0]!.notification_level;
+  const snapshot=(runId:string)=>f.db.select().from(schema.taskRuns).where(eq(schema.taskRuns.id,runId)).get()!.input_snapshot as {quiet?:boolean};
+  const created=await f.service.execute(f.claims,"task.create","base",{title:"Deliver",summary:"Deliver",facts:[],sendStatusCard:true});
+  const taskId=created.taskIds[0]!;
+  await f.supervisor.waitForIdle();
+  expect(newCards()).toBe(1);
+  // A background check: no card from this run on, and the run is marked quiet.
+  const check=await f.service.execute(f.claims,"task.update","check",{taskId,updateSummary:"Look at the review",sendStatusCard:false,quiet:true});
+  await f.supervisor.waitForIdle();
+  expect(newCards()).toBe(1);
+  expect(level()).toBe("none");
+  expect(snapshot(check.runId!).quiet).toBe(true);
+  // Leaving the options out keeps the card choice and is not quiet.
+  const retry=await f.service.execute(f.claims,"task.restart","retry",{taskId});
+  await f.supervisor.waitForIdle();
+  expect(newCards()).toBe(1);
+  expect(snapshot(retry.runId!).quiet).toBeUndefined();
+  // Work someone follows again: the card comes back.
+  await f.service.execute(f.claims,"task.restart","rework",{taskId,sendStatusCard:true});
+  await f.supervisor.waitForIdle();
+  expect(newCards()).toBe(2);
+  expect(level()).toBe("major_updates");
 });

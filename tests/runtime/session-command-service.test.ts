@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm";
 import { DataConnection } from "../../src/data";
 import * as schema from "../../src/data/schema";
 import { config, setLunaHome } from "../../src/shared";
-import { MessagingConfig } from "../../src/shared/config/schema";
+import { PlatformSettingsStore } from "../../src/platform/platform-settings-store";
 import { SessionStore } from "../../src/sessions/session-store";
 import { SessionCommandService } from "../../src/messaging/session-command-service";
 import { SessionReplyDispatcher } from "../../src/messaging/session-reply-dispatcher";
@@ -21,15 +21,15 @@ import { resolveMessageTarget } from "../../src/messaging/delivery-target";
 import { fixtureSessionOwnership } from "../helpers/platform-fixtures";
 import { ChannelDirectoryStore } from "../../src/channels/directory-store";
 import { feishuIdentityMetadata } from "../../src/identity/feishu-identity-scopes";
-import type { WorkReplyChannel } from "../../src/work/types";
+import type { ReplyChannel } from "../../src/channels/outbound";
 let home: string, connection: DataConnection<typeof schema>, source: string, target: string;
 const actor = () => ({ userId: "u", sourceSessionId: source, originId: "turn" });
 beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "luna-commands-"));
     setLunaHome(home);
     connection = new DataConnection(schema);
-    connection.db.insert(schema.users).values({ id: "u", kind: "human", displayName: "User", status: "active", createdAt: "now", updatedAt: "now" }).run();
     const scope = fixtureSessionOwnership(connection.db, "feishu", "test");
+    connection.db.insert(schema.users).values({ id: "u", agentId: scope.agent_id, kind: "human", displayName: "User", status: "active", createdAt: "now", updatedAt: "now" }).run();
     const store = new SessionStore(connection.db);
     source = store.resolveByChannelSurface({ channelType: "feishu", channelId: "test", groupId: "source" }).id;
     target = store.resolveByChannelSurface({ channelType: "feishu", channelId: "test", groupId: "target" }).id;
@@ -140,7 +140,7 @@ test("accept is durable and atomic, replay does not resend and cross-session sen
 test("inactive actors fail before provider delivery", async () => {
     const { service, sent } = runtime();
     const cmd = service.accept(actor(), target, "message.send", "one", { content: "hello" });
-    connection.db.update(schema.users).set({ status: "inactive" }).where(eq(schema.users.id, "u")).run();
+    connection.db.update(schema.users).set({ status: "blocked" }).where(eq(schema.users.id, "u")).run();
     await service.waitForIdle();
     expect(service.get(cmd.id)?.status).toBe("failed");
     expect(sent).toEqual([]);
@@ -223,7 +223,7 @@ test("schedule editor requires the Agent owner, enforces revisions and permanent
     const { Hono } = await import("hono");
     const { createSessionCommandAdminRoutes } = await import("../../src/server/routes/session-commands");
     const app = new Hono();
-    app.use("*", async (c, next) => { c.set("dashboardAuthSession" as never, { authenticated: true, user: { id: "fixture-owner", name: "Owner", provider: "local" } } as never); c.set("lunaRequestAuthKind" as never, (c.req.header("x-runner") ? "luna-access-token" : "dashboard-cookie") as never); await next(); });
+    app.use("*", async (c, next) => { c.set("dashboardAuthSession" as never, { authenticated: true, account: { id: "fixture-owner", name: "Owner", provider: "local" } } as never); c.set("lunaRequestAuthKind" as never, (c.req.header("x-runner") ? "luna-access-token" : "dashboard-cookie") as never); await next(); });
     app.route("/", createSessionCommandAdminRoutes({ db: connection.db }));
     expect((await app.request("/schedules", { headers: { "x-runner": "1" } })).status).toBe(401);
     const agentId = new SessionStore(connection.db).getById(target)!.agent_id;
@@ -262,7 +262,7 @@ test("first Feishu contact persists recipient, binds receipt, reuses session for
     const id = resolveMessageTarget(connection.db, targetAddress, source, true);
     expect(resolveMessageTarget(connection.db, targetAddress, source, true)).toBe(id);
     const deliveries: unknown[] = [];
-    const adapter: WorkReplyChannel = { send: async () => { throw new Error("Must not synthesize reply"); }, sendTo: async (target, op) => {
+    const adapter: ReplyChannel = { send: async () => { throw new Error("Must not synthesize reply"); }, sendTo: async (target, op) => {
         deliveries.push(target);
         // A reply can arrive before the HTTP send response; it must resolve the same session.
         const inbound = { id: "reply", channel: { id: "test", type: "feishu" }, surface: { externalId: "oc_created", kind: "p2p" as const }, sender: identity, text: "hello", mentions: [], addressing: { addressedToBot: true, reason: "p2p" as const } };
@@ -344,13 +344,11 @@ test("canonical delivery selects the current app's open ID and rejects a differe
 });
 
 test("explicit recipient claims require verified scopes and are checked again before delivery", async () => {
-    const original = Object.getOwnPropertyDescriptor(config, "messaging")!;
-    const messaging = MessagingConfig.parse({
-        channels: [], default_channel_id: "",
-        feishu_developers: {"test:feishu:test": "developer-a"},
+    const platformSettings = new PlatformSettingsStore(connection.db);
+    platformSettings.patch({
+        messaging: { feishuDevelopers: {"test:feishu:test": "developer-a"} },
     });
-    Object.defineProperty(config, "messaging", {...original, get: () => messaging});
-    try {
+    {
         observeRecipient("test", {open_id: "ou_no_scope", user_id: "without_tenant", union_id: "without_developer"});
         for (const [idType, id] of [["user_id", "without_tenant"], ["union_id", "without_developer"]] as const) {
             expect(() => resolveMessageTarget(connection.db, {kind: "feishu_user", channelId: "test", idType, id}, source, true)).toThrow("Resolve this recipient");
@@ -360,9 +358,13 @@ test("explicit recipient claims require verified scopes and are checked again be
         const sessionId = resolveMessageTarget(connection.db, address, source, true);
         const unionAddress = {...address, idType: "union_id" as const, id: "scoped_union"};
         const unionSessionId = resolveMessageTarget(connection.db, unionAddress, source, true);
-        messaging.feishu_developers!["test:feishu:test"] = "developer-b";
+        platformSettings.patch({
+            messaging: { feishuDevelopers: {"test:feishu:test": "developer-b"} },
+        });
         expect(() => resolveMessageTarget(connection.db, unionAddress, source, true)).toThrow("Resolve this recipient");
-        messaging.feishu_developers!["test:feishu:test"] = "developer-a";
+        platformSettings.patch({
+            messaging: { feishuDevelopers: {"test:feishu:test": "developer-a"} },
+        });
         const received: unknown[] = [];
         const service = new SessionCommandService({db: connection.db, channelFor: id => ({send: async () => {throw Error("fallback");}, sendTo: async (address, op) => {
             received.push(address.recipient);
@@ -375,8 +377,6 @@ test("explicit recipient claims require verified scopes and are checked again be
         await service.waitForIdle();
         expect(service.get(queued.id)).toMatchObject({status: "failed", error: expect.stringContaining("Resolve this recipient")});
         expect(received).toEqual([{idType: "union_id", id: "scoped_union"}]);
-    } finally {
-        Object.defineProperty(config, "messaging", original);
     }
 });
 
@@ -446,7 +446,7 @@ test("group creation rejects inactive actors at execution without authority reco
     let calls = 0;
     const service = new SessionCommandService({ db: connection.db, channelFor: () => ({ send: async () => { throw Error("unused"); }, createGroup: async () => { calls++; return { externalId: "oc_new", kind: "group" }; } }) });
     const cmd = service.accept(actor(), source, "group.create", "create", groupRequest());
-    connection.db.update(schema.users).set({status:"inactive"}).where(eq(schema.users.id,"u")).run();
+    connection.db.update(schema.users).set({status:"blocked"}).where(eq(schema.users.id,"u")).run();
     await service.waitForIdle(); expect(calls).toBe(0); expect(service.get(cmd.id)?.status).toBe("failed");
 });
 
@@ -548,4 +548,23 @@ test("invalid group context is atomic and deleted queued context fails before pr
     expect(() => service.accept(actor(), source, "group.create", "deleted", {...groupRequest(), contextMessageIds: [row.id]})).toThrow("visible messages");
     await service.waitForIdle();
     expect(service.get(command.id)?.status).toBe("failed"); expect(creates).toBe(0);
+});
+test("a trigger that runs on the Main Runner settles its invocation with the command", async () => {
+    const { InvocationStore } = await import("../../src/runners/invocation-store");
+    const { RunnerContextStore } = await import("../../src/runners/runner-context-store");
+    let invocationId = "";
+    const { service } = runtime(async (command) => {
+        const context = new RunnerContextStore(connection.db).resolveForSession(command.sessionId, "codex");
+        const inputSnapshot = { version: 1 as const, kind: "main", input: {
+            input: { type: "session_trigger", triggerId: command.id, instruction: "reflect", requesterUserId: command.actorUserId, context: { sessionId: command.sessionId, candidateOpenTasks: [] }, artifactRefs: [], sourceSessionId: command.sessionId, correlationId: "corr", hops: 0 },
+            runnerContext: context, turnId: command.id,
+        } };
+        invocationId = new InvocationStore(connection.db).register({ id: "main-trigger", runnerKind: "main", actorUserId: command.actorUserId, runnerContextId: context.id,
+            sessionId: command.sessionId, taskId: null, taskRunId: null, originId: command.id, contextPackIds: [],
+            inputSnapshot }).id;
+    });
+    const command = service.accept(actor(), target, "session.invoke", "main-reflection", { content: "reflect" });
+    await service.waitForIdle();
+    expect(service.get(command.id)?.status).toBe("completed");
+    expect(new InvocationStore(connection.db).require(invocationId).state).toBe("settled");
 });

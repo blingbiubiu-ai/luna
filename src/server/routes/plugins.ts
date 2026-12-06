@@ -1,5 +1,5 @@
 import {GatewayError} from "../gateway-error";
-import {AgentPluginStore} from "@/plugins/agent-plugin-store";
+import {AccountPluginStore} from "@/plugins/account-plugin-store";
 import {pluginRequestScope} from "../policy/plugin-scope";
 import {AgentError} from "@/agents/agent-store";
 import { operationDispatchStatus } from "@/plugins/dispatch-status";
@@ -91,8 +91,8 @@ export function createPluginsRoutes(options: PluginsRouteOptions = {}) {
         }, 500);
       }
       try {
-        const authorized=pluginRequestScope(c,db);
-        new AgentPluginStore(db,registry).requireEnabled(authorized.scope.agentId,resolved.pluginId);
+        const {actorUserId,...authorized}=pluginRequestScope(c,db);
+        new AccountPluginStore(db,registry).requireEnabled(authorized.scope.agentId,resolved.pluginId);
         const raw = plugin.parseCommandInput({
           command: resolved.command,
           args: resolved.args,
@@ -118,9 +118,6 @@ export function createPluginsRoutes(options: PluginsRouteOptions = {}) {
 
         const mainOperationId = overrideOperationId ?? resolved.command.operationId;
         if (mainOperationId === undefined) throw new Error("Command parser did not resolve an operation");
-        const claims = lunaAccessTokenClaimsFromContext(c);
-        const runnerUserId = claims?.source === "runner" ? claims.actorUserId : undefined;
-        const dashboardUserId = dashboardAuthSessionFromContext(c)?.user?.id;
 
         const result = await new OperationDispatcher({ db, registry }).invoke({
           ...authorized,
@@ -128,9 +125,7 @@ export function createPluginsRoutes(options: PluginsRouteOptions = {}) {
           input: parsed.input,
           subject: {
             source: invocationSource(c),
-            ...(runnerUserId !== undefined
-              ? { userId: runnerUserId }
-              : (dashboardUserId !== undefined ? { userId: dashboardUserId } : {})),
+            userId: actorUserId,
           },
 
 
@@ -331,9 +326,6 @@ function invocationSource(c: Parameters<typeof dashboardAuthSessionFromContext>[
   }
   if (claims?.source === "runner" && claims.runnerKind === "main") {
     return "main_runner";
-  }
-  if (claims?.source === "runner" && claims.runnerKind === "work") {
-    return "work_runner";
   }
   if (claims?.source === "runner" && claims.runnerKind === "task") {
     return "task_runner";

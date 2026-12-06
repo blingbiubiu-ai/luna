@@ -86,8 +86,11 @@ for (const mode of ["shared", "isolated"] as const) {
       const changedId = await changedDriver.ensure(environment);
       expect(changedId).not.toBe(a);
       expect(asRunner(changedId, ["cat", `${root}/.local/bin/shared-tool`])).toBe("tool");
-      // A running container with outstanding reservations cannot be replaced.
-      if (mode === "shared") await expect(prepare("third", "original")).rejects.toMatchObject({ code: "environment_mount_pending" });
+      // A running container with outstanding reservations is reused instead of replaced on config drift.
+      if (mode === "shared") {
+        const third = await prepare("third", "original");
+        expect(await container(third.handle.environmentId)).toBe(changedId);
+      }
 
       await driver.remove(store.require(one.handle.environmentId));
       const restored = await prepare("first", "original", "-restored");

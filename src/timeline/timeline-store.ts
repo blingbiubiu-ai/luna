@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 
 import type { DrizzleDB } from "@/data";
 import { timelineEvents } from "@/data/schema";
@@ -37,6 +37,7 @@ export class TimelineStore {
     const row = {
       id: uuid(),
       task_id: input.taskId,
+      task_run_id: typeof input.data?.taskRunId === "string" ? input.data.taskRunId : null,
       session_id: input.sessionId ?? null,
       message_id: input.messageId ?? null,
       actor_user_id: null,
@@ -46,6 +47,7 @@ export class TimelineStore {
       data: input.data ?? null,
       visibility: input.visibility ?? "full",
       created_at: createdAt,
+      updated_at: createdAt,
     } satisfies TimelineEvent;
     this._db.insert(timelineEvents).values(row).run();
     return row;
@@ -67,6 +69,12 @@ export class TimelineStore {
   private _findExistingMessageEvent(
     input: AppendTimelineEventInput,
   ): TimelineEvent | undefined {
+    const operationId = input.data?.operationId;
+    if (typeof operationId === "string") {
+      return this._db.select().from(timelineEvents).where(and(
+        eq(timelineEvents.task_id, input.taskId), eq(timelineEvents.type, input.type),
+        sql`json_extract(${timelineEvents.data}, '$.operationId') = ${operationId}`)).get();
+    }
     if (input.messageId === undefined) {
       return undefined;
     }

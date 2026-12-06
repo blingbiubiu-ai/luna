@@ -21,8 +21,14 @@ import {
   signDashboardArtifactReferencesInValue,
 } from "./local-paths";
 import {
+  directRecipientForSession,
+  type DirectRecipientRow,
+  p2pCanonicalUserForSession,
+  p2pUserForSession,
   resolveChannelSurfaceKind,
   resolveSessionDisplayTitle,
+  type SessionDisplayTitleMessage,
+  type UserIdentityLinkRow,
 } from "./session-display-title";
 
 export type ChannelSurfaceRow = typeof channelSurfaces.$inferSelect;
@@ -64,6 +70,22 @@ export interface DashboardSurface {
   readonly kind: string;
   readonly displayName: string | null;
   readonly avatarUrl: string | null;
+  readonly memberCount?: number | null;
+}
+
+export type SessionAttentionState = "run" | "wait" | "fail" | "idle";
+
+export interface DashboardParentSessionSummary {
+  readonly id: string;
+  readonly displayTitle: string;
+  readonly avatarUrl: string | null;
+  readonly memberCount: number | null;
+}
+
+export interface DashboardSessionMessageQuote {
+  readonly messageId: string | null;
+  readonly senderName: string | null;
+  readonly preview: string;
 }
 
 export interface DashboardSessionMessageMention {
@@ -154,6 +176,9 @@ export type DashboardSessionMessagePresentation =
 
 export interface DashboardSession {
   readonly status?: string;
+  readonly kind?: string;
+  readonly shadowId?: string;
+  readonly shadowName?: string | null;
   readonly bindingStatus: "active" | "retired" | null;
   readonly id: string;
   readonly channel_type: string;
@@ -162,9 +187,15 @@ export interface DashboardSession {
   readonly group_id: string | null;
   readonly thread_id: string | null;
   readonly root_message_id: string | null;
+  readonly parent_session_id: string | null;
+  readonly parentSessionId: string | null;
+  readonly parentSession?: DashboardParentSessionSummary | null;
   readonly title: string | null;
   readonly display_title: string;
   readonly displayTitle: string;
+  readonly avatarUrl?: string | null;
+  readonly listening?: boolean | null;
+  readonly attentionState?: SessionAttentionState;
   readonly surface: DashboardSurface | null;
   readonly message_count: number;
   readonly thread_anchor_preview: string | null;
@@ -204,6 +235,7 @@ export interface DashboardSessionMessage {
   readonly mentions: readonly DashboardSessionMessageMention[];
   readonly ingest?: DashboardSessionMessageIngest;
   readonly thread?: DashboardSessionMessageThread;
+  readonly replyQuote?: DashboardSessionMessageQuote;
   readonly turnRoles: readonly string[];
   readonly turnStatus: string | null;
   readonly turnReason: string | null;
@@ -250,8 +282,13 @@ export interface DashboardSessionConversationControlEvent {
   readonly id: string;
   readonly entryId: string;
   readonly eventType: "conversation_control";
-  readonly controlKind: "followup_interrupted";
-  readonly reasonKind: "focus_shifted";
+  readonly controlKind: "followup_interrupted" | "outbound_throttled" | "outbound_deferred";
+  readonly reasonKind:
+    | "focus_shifted"
+    | "duplicate_content"
+    | "session_hourly_limit"
+    | "recipient_daily_limit"
+    | "quiet_hours";
   readonly summary: string;
   readonly sourceMessageId: string;
   readonly anchorMessageId: string;
@@ -339,12 +376,21 @@ export function toDashboardSession(
   row: SessionRow,
   input: {
     readonly bindingStatus: DashboardSession["bindingStatus"];
+    readonly shadowName?: string | null;
+    readonly listening?: boolean | null;
+    readonly hasPendingWork?: boolean;
+    readonly hasClarification?: boolean;
+    readonly latestTurnFailed?: boolean;
     readonly sessionRows: readonly SessionRow[];
     readonly timelineRows: readonly DashboardMessageProjection[];
+    readonly displayTitleMessages?: readonly SessionDisplayTitleMessage[] | undefined;
+    readonly messageCount?: number | undefined;
     readonly surfaceRows: readonly ChannelSurfaceRow[];
     readonly identityRows: readonly ChannelIdentityRow[];
     readonly userRows: readonly UserRow[];
     readonly channelUserBindingRows: readonly ChannelUserBindingRow[];
+    readonly directRecipientRows?: readonly DirectRecipientRow[] | undefined;
+    readonly userIdentityLinkRows?: readonly UserIdentityLinkRow[] | undefined;
     readonly taskRows: readonly TaskRow[];
     readonly deletedTaskRefs?: readonly DeletedTaskReference[];
     readonly sourceContextItems: readonly TaskSourceContextItem[];
@@ -354,24 +400,74 @@ export function toDashboardSession(
   },
 ): DashboardSession {
   const linkedTasks = taskBadgesForSession(row.id, input);
-  const surface = channelSurfaceForSession(row, input.surfaceRows);
+  const surface = channelSurfaceForSession(row, input.surfaceRows, input.directRecipientRows);
+  const displayTitleMessages =
+    input.displayTitleMessages ??
+    input.timelineRows.map((item) =>
+      toDisplayTitleMessage(item, input.identityRows),
+    );
   const displayTitle = resolveSessionDisplayTitle({
     row,
     surfaceRows: input.surfaceRows,
-    messageRows: input.timelineRows.map((item) =>
-      toDisplayTitleMessage(item, input.identityRows),
-    ),
+    messageRows: displayTitleMessages,
     identityRows: input.identityRows,
+    directRecipientRows: input.directRecipientRows,
+    userIdentityLinkRows: input.userIdentityLinkRows,
+    userRows: input.userRows,
+  });
+  const avatarUrl = sessionAvatarUrlForRow(row, {
+    surface,
+    displayTitleMessages,
+    identityRows: input.identityRows,
+    channelUserBindingRows: input.channelUserBindingRows,
+    userRows: input.userRows,
+    directRecipientRows: input.directRecipientRows,
+    userIdentityLinkRows: input.userIdentityLinkRows,
+  });
+  const parentRow = row.parent_session_id === null
+    ? undefined
+    : input.sessionRows.find((candidate) => candidate.id === row.parent_session_id);
+  const parentSurface = parentRow === undefined
+    ? null
+    : channelSurfaceForSession(parentRow, input.surfaceRows, input.directRecipientRows);
+  const parentSession: DashboardParentSessionSummary | null = parentRow === undefined
+    ? null
+    : {
+        id: parentRow.id,
+        displayTitle: resolveSessionDisplayTitle({
+          row: parentRow,
+          surfaceRows: input.surfaceRows,
+          messageRows: displayTitleMessages,
+          identityRows: input.identityRows,
+          directRecipientRows: input.directRecipientRows,
+          userIdentityLinkRows: input.userIdentityLinkRows,
+          userRows: input.userRows,
+        }),
+        avatarUrl: parentSurface?.avatarUrl ?? null,
+        memberCount: parentSurface?.memberCount ?? null,
+      };
+  const attentionState = sessionAttentionStateForRow(row.id, {
+    hasPendingWork: input.hasPendingWork ?? false,
+    hasClarification: input.hasClarification ?? false,
+    latestTurnFailed: input.latestTurnFailed ?? false,
+    taskRows: input.taskRows,
+    sourceContextItems: input.sourceContextItems,
+    subscriptionRows: input.subscriptionRows,
   });
   const latestMessage = latestDashboardMessageProjection(row.id, input);
   const latestMessagePreview = latestMessage === undefined
     ? null
     : previewMessageContent(
         latestMessage.row.contentJson,
-        { artifactSigner: input.artifactSigner },
+        {
+          artifactSigner: input.artifactSigner,
+          row: latestMessage.row,
+          userRows: input.userRows,
+        },
       );
   const threadAnchorPreview = threadAnchorPreviewForSession(row, {
     timelineRows: input.timelineRows,
+    userRows: input.userRows,
     artifactSigner: input.artifactSigner,
   });
   const latestSender = latestMessage === undefined
@@ -414,6 +510,9 @@ export function toDashboardSession(
   return {
     id: row.id,
     status: row.status,
+    kind: row.kind,
+    shadowId: row.shadow_id,
+    shadowName: input.shadowName ?? null,
     bindingStatus: input.bindingStatus,
     channel_type: row.channel_type,
     channelType: row.channel_type,
@@ -421,13 +520,21 @@ export function toDashboardSession(
     group_id: row.group_id,
     thread_id: row.thread_key,
     root_message_id: row.root_message_key,
+    parent_session_id: row.parent_session_id,
+    parentSessionId: row.parent_session_id,
+    parentSession,
     title: row.title,
     display_title: displayTitle,
     displayTitle,
+    avatarUrl,
+    listening: input.listening ?? null,
+    attentionState,
     surface,
-    message_count: input.timelineRows.filter(
-      (item) => item.entry.sessionId === row.id && !isInternalMessage(item.row),
-    ).length,
+    message_count:
+      input.messageCount ??
+      input.timelineRows.filter(
+        (item) => item.entry.sessionId === row.id && !isInternalMessage(item.row),
+      ).length,
     thread_anchor_preview: threadAnchorPreview,
     threadAnchorPreview,
     latest_message_preview: latestMessagePreview,
@@ -451,17 +558,31 @@ export function toDashboardSession(
 function channelSurfaceForSession(
   row: SessionRow,
   surfaceRows: readonly ChannelSurfaceRow[],
+  directRecipientRows?: readonly DirectRecipientRow[],
 ): DashboardSurface | null {
-  if (row.group_id === null) {
-    return null;
+  if (row.group_id !== null) {
+    const surface = surfaceRows.find(
+      (candidate) =>
+        candidate.channelType === row.channel_type &&
+        candidate.channelId === row.channel_id &&
+        candidate.externalId === row.group_id,
+    );
+    if (surface !== undefined) {
+      return toDashboardSurface(surface);
+    }
   }
-  const surface = surfaceRows.find(
-    (candidate) =>
-      candidate.channelType === row.channel_type &&
-      candidate.channelId === row.channel_id &&
-      candidate.externalId === row.group_id,
-  );
-  return surface === undefined ? null : toDashboardSurface(surface);
+  const direct = directRecipientForSession(row, directRecipientRows);
+  if (direct !== null && row.channel_type !== "dashboard") {
+    return {
+      id: `direct:${direct.id}`,
+      externalId: direct.surfaceId ?? direct.recipientId,
+      kind: "p2p",
+      displayName: null,
+      avatarUrl: null,
+      memberCount: null,
+    };
+  }
+  return null;
 }
 
 function toDashboardSurface(row: ChannelSurfaceRow): DashboardSurface {
@@ -471,7 +592,131 @@ function toDashboardSurface(row: ChannelSurfaceRow): DashboardSurface {
     kind: resolveChannelSurfaceKind(row),
     displayName: row.displayName,
     avatarUrl: row.avatarUrl,
+    memberCount: surfaceMemberCount(row.rawProfileJson),
   };
+}
+
+function surfaceMemberCount(rawProfileJson: string | null): number | null {
+  if (rawProfileJson === null) {
+    return null;
+  }
+  const parsed = parseJsonOrString(rawProfileJson);
+  if (!isRecord(parsed)) {
+    return null;
+  }
+  const userCount = positiveIntOrNull(parsed.user_count ?? parsed.userCount);
+  const botCount = positiveIntOrNull(parsed.bot_count ?? parsed.botCount);
+  if (userCount !== null) {
+    return userCount + (botCount ?? 0);
+  }
+  return positiveIntOrNull(parsed.member_count ?? parsed.memberCount);
+}
+
+function positiveIntOrNull(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return Math.trunc(value);
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    return Number.parseInt(value.trim(), 10);
+  }
+  return null;
+}
+
+function sessionAvatarUrlForRow(
+  row: SessionRow,
+  input: {
+    readonly surface: DashboardSurface | null;
+    readonly displayTitleMessages: readonly SessionDisplayTitleMessage[];
+    readonly identityRows: readonly ChannelIdentityRow[];
+    readonly channelUserBindingRows: readonly ChannelUserBindingRow[];
+    readonly userRows: readonly UserRow[];
+    readonly directRecipientRows?: readonly DirectRecipientRow[] | undefined;
+    readonly userIdentityLinkRows?: readonly UserIdentityLinkRow[] | undefined;
+  },
+): string | null {
+  if (row.channel_type === "dashboard") {
+    return null;
+  }
+  if (input.surface?.kind === "group") {
+    return input.surface.avatarUrl;
+  }
+  if (input.surface?.kind === "p2p") {
+    const peerIdentity = p2pUserForSession({
+      row,
+      messageRows: input.displayTitleMessages,
+      identityRows: input.identityRows,
+      directRecipientRows: input.directRecipientRows,
+    });
+    if (peerIdentity !== null) {
+      const boundUserId = input.channelUserBindingRows.find(
+        (binding) => binding.channelIdentityId === peerIdentity.id,
+      )?.userId;
+      const canonicalAvatar = boundUserId === undefined
+        ? null
+        : input.userRows.find((user) => user.id === boundUserId)?.avatarUrl ?? null;
+      if (canonicalAvatar) {
+        return canonicalAvatar;
+      }
+      if (peerIdentity.avatarUrl) {
+        return peerIdentity.avatarUrl;
+      }
+    }
+    const directCanonical = p2pCanonicalUserForSession({
+      row,
+      directRecipientRows: input.directRecipientRows,
+      userIdentityLinkRows: input.userIdentityLinkRows,
+      userRows: input.userRows,
+    });
+    if (directCanonical?.avatarUrl) {
+      return directCanonical.avatarUrl;
+    }
+  }
+  return input.surface?.avatarUrl ?? null;
+}
+
+function sessionAttentionStateForRow(
+  sessionId: string,
+  input: {
+    readonly hasPendingWork: boolean;
+    readonly hasClarification: boolean;
+    readonly latestTurnFailed: boolean;
+    readonly taskRows: readonly TaskRow[];
+    readonly sourceContextItems: readonly TaskSourceContextItem[];
+    readonly subscriptionRows: readonly TaskSubscriptionRow[];
+  },
+): SessionAttentionState {
+  const taskIds = new Set(
+    input.sourceContextItems
+      .filter((source) => source.sourceSessionId === sessionId)
+      .map((source) => source.taskId),
+  );
+  for (const subscription of input.subscriptionRows) {
+    if (subscription.session_id === sessionId) {
+      taskIds.add(subscription.task_id);
+    }
+  }
+  const linkedTasks = input.taskRows.filter(
+    (task) => task.primary_session_id === sessionId || taskIds.has(task.id),
+  );
+  if (
+    input.hasPendingWork ||
+    linkedTasks.some((task) => task.status === "running" || task.status === "new")
+  ) {
+    return "run";
+  }
+  if (
+    input.hasClarification ||
+    linkedTasks.some((task) => task.block_reason !== null)
+  ) {
+    return "wait";
+  }
+  if (
+    input.latestTurnFailed ||
+    linkedTasks.some((task) => task.status === "failed")
+  ) {
+    return "fail";
+  }
+  return "idle";
 }
 
 function messageSenderForRow(
@@ -502,6 +747,7 @@ function threadAnchorPreviewForSession(
   row: SessionRow,
   input: {
     readonly timelineRows: readonly DashboardMessageProjection[];
+    readonly userRows: readonly UserRow[];
     readonly artifactSigner: DashboardArtifactSigner;
   },
 ): string | null {
@@ -521,6 +767,8 @@ function threadAnchorPreviewForSession(
   if (rootMessage !== undefined) {
     const preview = previewMessageContent(rootMessage.row.contentJson, {
       artifactSigner: input.artifactSigner,
+      row: rootMessage.row,
+      userRows: input.userRows,
     });
     return preview.length === 0 ? null : preview;
   }
@@ -543,20 +791,36 @@ function threadAnchorPreviewForSession(
     }
     const fallbackPreview = previewMessageContent(firstThreadMessage.row.contentJson, {
       artifactSigner: input.artifactSigner,
+      row: firstThreadMessage.row,
+      userRows: input.userRows,
     });
     return fallbackPreview.length === 0 ? null : fallbackPreview;
   }
   const preview = previewMessageContent(anchorRef.row.contentJson, {
     artifactSigner: input.artifactSigner,
+    row: anchorRef.row,
+    userRows: input.userRows,
   });
   return preview.length === 0 ? null : preview;
 }
 
 function previewMessageContent(
   content: unknown,
-  options: { readonly artifactSigner: DashboardArtifactSigner },
+  options: {
+    readonly artifactSigner: DashboardArtifactSigner;
+    readonly row?: MessageRow;
+    readonly userRows?: readonly UserRow[];
+  },
 ): string {
-  const safeContent = signDashboardArtifactReferencesInValue(content, {
+  const normalizedContent =
+    options.row && options.userRows
+      ? normalizeLegacyAssistantUuidMentionsInContent(
+          options.row,
+          content,
+          options.userRows,
+        )
+      : content;
+  const safeContent = signDashboardArtifactReferencesInValue(normalizedContent, {
     artifactSigner: options.artifactSigner,
   });
   const parsed = typeof safeContent === "string"
@@ -609,6 +873,8 @@ export function toDashboardSessionMessage(
       readonly entry: SessionTurnEntryRow;
     }[];
     readonly replyTargetExternalIds: ReadonlySet<string>;
+    readonly sessionProjections?: readonly DashboardMessageProjection[];
+    readonly commandReplyToByCommandId?: ReadonlyMap<string, string>;
     readonly owningSessionIdForMessage: (messageId: string) => string | null;
     readonly artifactSigner: DashboardArtifactSigner;
   },
@@ -616,7 +882,7 @@ export function toDashboardSessionMessage(
   const row = projection.row;
   const linkedTasks = taskBadgesForMessage(row, input);
   const sender = messageSenderForRow(row, input);
-  const mentions = mentionsForMessage(row.id, input);
+  const { content, mentions } = contentAndMentionsForMessage(row, input);
   let presentation = presentationForMessage(row, input.taskRows);
   const deletedTask = linkedTasks.find(task => task.status === "deleted" && task.id === sourceTaskIdForMessage(row));
   if (deletedTask && presentation && "task" in presentation) presentation = { ...presentation, task: deletedTask };
@@ -626,6 +892,7 @@ export function toDashboardSessionMessage(
   const firstTurn = turnEntries[0]?.turn;
   const ingest = ingestForMessage(row);
   const thread = threadForMessage(row, input.replyTargetExternalIds);
+  const replyQuote = replyQuoteForMessage(projection, thread, input);
   const owningSessionId = input.owningSessionIdForMessage(row.id)
     ?? projection.entry.sessionId;
   return signDashboardArtifactReferencesInValue({
@@ -641,10 +908,11 @@ export function toDashboardSessionMessage(
     contentKind: row.contentKind,
     presentationKind: row.presentationKind,
     providerMessageType: row.providerMessageType,
-    content: row.contentJson,
+    content,
     mentions,
     ...(ingest === undefined ? {} : { ingest }),
     ...(thread === undefined ? {} : { thread }),
+    ...(replyQuote === undefined ? {} : { replyQuote }),
     turnRoles: turnEntries.map((item) => item.entry.role),
     turnStatus: firstTurn?.status ?? null,
     turnReason: firstTurn?.reason ?? null,
@@ -720,6 +988,77 @@ function threadForMessage(
     rootMessageExternalId,
     parentMessageExternalId,
     hasReplies,
+  };
+}
+
+function replyQuoteForMessage(
+  projection: DashboardMessageProjection,
+  thread: DashboardSessionMessageThread | undefined,
+  input: {
+    readonly userRows: readonly UserRow[];
+    readonly sessionRows: readonly SessionRow[];
+    readonly sessionProjections?: readonly DashboardMessageProjection[];
+    readonly commandReplyToByCommandId?: ReadonlyMap<string, string>;
+    readonly artifactSigner: DashboardArtifactSigner;
+  },
+): DashboardSessionMessageQuote | undefined {
+  const candidates = input.sessionProjections ?? [];
+  if (candidates.length === 0) {
+    return undefined;
+  }
+  const row = projection.row;
+  const payload = isRecord(row.rawPayloadJson) ? row.rawPayloadJson : null;
+  const commandId = stringField(payload, "commandId");
+  const explicitReplyTo =
+    stringField(payload, "replyTo") ??
+    (commandId ? input.commandReplyToByCommandId?.get(commandId) : undefined);
+
+  let target: DashboardMessageProjection | undefined;
+  if (explicitReplyTo !== undefined) {
+    target = candidates.find(
+      (candidate) =>
+        candidate.row.id === explicitReplyTo &&
+        candidate.row.id !== row.id &&
+        candidate.row.deletedAt === null &&
+        !isInternalMessage(candidate.row),
+    );
+  } else if (thread?.parentMessageExternalId) {
+    const currentSession = input.sessionRows.find(
+      (session) => session.id === projection.entry.sessionId,
+    );
+    const isThreadRootReply =
+      currentSession?.thread_key !== null &&
+      (thread.parentMessageExternalId === thread.rootMessageExternalId ||
+        thread.parentMessageExternalId === currentSession?.root_message_key);
+    if (!isThreadRootReply) {
+      target = candidates.find(
+        (candidate) =>
+          candidate.row.externalMessageId === thread.parentMessageExternalId &&
+          candidate.row.id !== row.id &&
+          candidate.row.deletedAt === null &&
+          !isInternalMessage(candidate.row),
+      );
+    }
+  }
+
+  if (target === undefined) {
+    return undefined;
+  }
+  const preview = previewMessageContent(target.row.contentJson, {
+    artifactSigner: input.artifactSigner,
+    row: target.row,
+    userRows: input.userRows,
+  });
+  if (preview.length === 0) {
+    return undefined;
+  }
+  const senderName = messageSenderForRow(target.row, {
+    userRows: input.userRows,
+  }).senderUser.displayName;
+  return {
+    messageId: target.row.id,
+    senderName: senderName.length > 0 ? senderName : null,
+    preview,
   };
 }
 
@@ -806,17 +1145,70 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 
-function mentionsForMessage(
-  messageId: string,
+const LEGACY_UUID_MENTION_PATTERN =
+  /@([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
+
+function legacyMentionDisplayLabel(userRow: UserRow): string {
+  const cleaned = userRow.displayName.trim().replace(/^@+/, "").trim();
+  if (
+    !cleaned ||
+    cleaned === userRow.id ||
+    /^(?:ou_|on_|cli_|unknown)/i.test(cleaned)
+  ) {
+    return `@${userRow.id}`;
+  }
+  return `@${cleaned}`;
+}
+
+function normalizeLegacyAssistantUuidMentionsInContent(
+  row: MessageRow,
+  content: unknown,
+  userRows: readonly UserRow[],
+): unknown {
+  if (row.role !== "assistant" || !Array.isArray(content)) {
+    return content;
+  }
+  let changed = false;
+  const mapped = content.map((part) => {
+    if (!isRecord(part) || part.type !== "text" || typeof part.text !== "string" || !part.text.includes("@")) {
+      return part;
+    }
+    const replaced = part.text.replace(
+      LEGACY_UUID_MENTION_PATTERN,
+      (fullMatch, userId: string, offset: number, source: string) => {
+        const userRow = userRows.find(
+          (candidate) => candidate.id === userId && candidate.agentId === row.agentId,
+        );
+        if (!userRow) return fullMatch;
+        changed = true;
+        const label = legacyMentionDisplayLabel(userRow);
+        const nextChar = source.slice(offset + fullMatch.length, offset + fullMatch.length + 1);
+        const spacer =
+          nextChar.length > 0 && !/^[\s,.:;!?，。：；！？、)\]）】》]/.test(nextChar)
+            ? " "
+            : "";
+        return `${label}${spacer}`;
+      },
+    );
+    return replaced === part.text ? part : { ...part, text: replaced };
+  });
+  return changed ? mapped : content;
+}
+
+function contentAndMentionsForMessage(
+  row: MessageRow,
   input: {
     readonly identityRows: readonly ChannelIdentityRow[];
     readonly mentionRows: readonly MessageMentionRow[];
     readonly userRows: readonly UserRow[];
     readonly channelUserBindingRows: readonly ChannelUserBindingRow[];
   },
-): DashboardSessionMessageMention[] {
-  return input.mentionRows
-    .filter((mention) => mention.messageId === messageId)
+): {
+  readonly content: unknown;
+  readonly mentions: DashboardSessionMessageMention[];
+} {
+  const persisted = input.mentionRows
+    .filter((mention) => mention.messageId === row.id)
     .map((mention) => {
       const targetUser = mentionCanonicalUser(mention, {
         userRows: input.userRows,
@@ -833,6 +1225,84 @@ function mentionsForMessage(
         targetKind: mention.targetKind,
       };
     });
+  if (persisted.length > 0 || row.role !== "assistant") {
+    return { content: row.contentJson, mentions: persisted };
+  }
+  const mentions = legacyAssistantUuidMentionsForMessage(row, input);
+  if (mentions.length === 0) {
+    return { content: row.contentJson, mentions };
+  }
+  return {
+    content: normalizeLegacyAssistantUuidMentionsInContent(
+      row,
+      row.contentJson,
+      input.userRows,
+    ),
+    mentions,
+  };
+}
+
+function legacyAssistantUuidMentionsForMessage(
+  row: MessageRow,
+  input: {
+    readonly identityRows: readonly ChannelIdentityRow[];
+    readonly userRows: readonly UserRow[];
+    readonly channelUserBindingRows: readonly ChannelUserBindingRow[];
+  },
+): DashboardSessionMessageMention[] {
+  const text = Array.isArray(row.contentJson)
+    ? row.contentJson
+        .map((part) =>
+          isRecord(part) && part.type === "text" && typeof part.text === "string"
+            ? part.text
+            : "",
+        )
+        .join("\n")
+    : "";
+  if (!text.includes("@")) {
+    return [];
+  }
+  const matches = [...text.matchAll(LEGACY_UUID_MENTION_PATTERN)];
+  if (matches.length === 0) {
+    return [];
+  }
+  const synthesized: DashboardSessionMessageMention[] = [];
+  for (const match of matches) {
+    const userId = match[1];
+    if (!userId) continue;
+    const userRow = input.userRows.find(
+      (candidate) => candidate.id === userId && candidate.agentId === row.agentId,
+    );
+    if (!userRow) continue;
+    const targetUser = toDashboardCanonicalUser(userRow);
+    const boundIdentityIds = new Set(
+      input.channelUserBindingRows
+        .filter((binding) => binding.userId === userRow.id)
+        .map((binding) => binding.channelIdentityId),
+    );
+    const identityRow = input.identityRows.find(
+      (candidate) =>
+        boundIdentityIds.has(candidate.id) &&
+        candidate.channelType === row.channelType &&
+        candidate.channelId === row.channelId,
+    );
+    synthesized.push({
+      key: `@_legacy_${synthesized.length + 1}`,
+      label: legacyMentionDisplayLabel(userRow),
+      targetIdentityId: identityRow?.id ?? null,
+      targetIdentity: identityRow ? toAgentIdentity(identityRow) : null,
+      targetUserId: targetUser.id,
+      targetUser,
+      targetExternalId: identityRow?.externalId ?? userRow.id,
+      targetKind:
+        identityRow?.identityKind === "bot" ||
+        userRow.kind === "bot" ||
+        userRow.kind === "shadow"
+          ? "bot"
+          : "user",
+    });
+  }
+  return synthesized;
 }
 
 function mentionIdentity(
@@ -948,8 +1418,27 @@ export function toDashboardSessionTimeline(input: {
       ? item.messages.map((message) => ({ type: "message" as const, message }))
       : [item],
   );
+  const renderedTurnIds = new Set(
+    items.flatMap((item) => (item.type === "turn" ? [item.turn.id] : [])),
+  );
+  const standaloneTurns: DashboardSessionTimelineItem[] = input.turns
+    .filter(
+      (turn) =>
+        !renderedTurnIds.has(turn.id) &&
+        turn.messageIds.length === 0 &&
+        (turn.materializedPrompt !== null ||
+          turn.runnerAttempts.length > 0 ||
+          turn.status === "running" ||
+          turn.status === "failed"),
+    )
+    .map((turn) => ({
+      type: "turn" as const,
+      turn: toDashboardSessionTimelineTurn(turn, 0),
+      messages: [],
+    }));
   const timelineItems = [
     ...groupedItems,
+    ...standaloneTurns,
     ...(input.events ?? []).map((event) => ({ type: "event" as const, event })),
   ];
   return timelineItems.sort(compareDashboardSessionTimelineItems);
@@ -970,6 +1459,7 @@ function isMeaningfulTimelineTurnGroup(
   item: Extract<DashboardSessionTimelineItem, { readonly type: "turn" }>,
 ): boolean {
   return (
+    item.turn.reason === "ambient" ||
     item.turn.materializedPrompt !== null ||
     item.turn.runnerAttempts.length > 0 ||
     item.messages.length >= 2 ||
@@ -995,8 +1485,8 @@ export function toDashboardSessionConversationControlEvent(
     id: row.id,
     entryId: row.entryId,
     eventType: "conversation_control",
-    controlKind: "followup_interrupted",
-    reasonKind: "focus_shifted",
+    controlKind: (row.controlKind as DashboardSessionConversationControlEvent["controlKind"]) ?? "followup_interrupted",
+    reasonKind: (row.reasonKind as DashboardSessionConversationControlEvent["reasonKind"]) ?? "focus_shifted",
     summary: row.summary,
     sourceMessageId: row.sourceMessageId,
     anchorMessageId: row.anchorMessageId,
