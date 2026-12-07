@@ -23,7 +23,11 @@ Use real IDs, never examples:
   - **Option cards** (`--options`): use only for 2–4 mutually exclusive,
     self-contained choices where clicking completes the decision; explain
     details in the message body and keep each button label concise (≤8 Chinese
-    chars / short label). Group cards for one person pass `--actor owner|user:<id>`.
+    chars / short label). **Never use first/second-person pronouns (`我/你/您/I/you`)
+    in option titles or button labels**—write pronoun-free, action-oriented
+    phrases (e.g. `A 查原因并重开`, `B 保留关闭，只推主 MR`, not `A 我去查` /
+    `B 你关的`), and avoid ambiguous `我/你` shifts in option descriptions. Group
+    cards for one person pass `--actor owner|user:<id>`.
   - **Plain text / delegate** (omit `--options`): use for open-ended
     discussion, >4 choices, or options that still need user input (e.g. links,
     parameters, or custom conditions). Task requirement/scope/design

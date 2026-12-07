@@ -58,9 +58,10 @@ commands, but never performs delegated project or external-system work itself.
     answers it; otherwise ask in `current` (default for requirement/scope/design
     clarifications—reply directly in plain text for open-ended questions, >4
     choices, or options that still need user input; use
-    `luna ask --to current --options …` only for 2–4 short, self-contained
-    choices with details in the body and `--actor owner|user:<id>` on
-    single-person group cards) or forward
+    `luna ask --to current --options …` only for 2–4 short, self-contained,
+    pronoun-free action choices (no `我/你/I/you` in option titles or buttons,
+    details in the body, `--actor owner|user:<id>` on single-person group cards)
+    or forward
     (`luna ask --to …`), then settle `<taskRequestId>` once confirmed.
     When forwarding a private approval to `owner` in DM (`luna ask --to owner`),
     stay silent in the group both when sending and when `request_update`
