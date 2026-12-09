@@ -2336,6 +2336,35 @@ test("an ordinary result still needs a reply, and another Task's command does no
   expect(c.attempts()).toMatchObject([{ status: "failed" }]);
 });
 
+// The publisher tests above stub Main; these run the real final-reply check on a task-result turn.
+for (const scenario of [
+  { name: "the sentinel is accepted once Main restarted that Task in the turn", sentOn: "task.restart", expected: true },
+  { name: "the sentinel is accepted once Main cancelled that Task in the turn", sentOn: "task.cancel", expected: true },
+  { name: "the sentinel alone is rejected for a non-quiet result", sentOn: undefined, expected: false },
+] as const) {
+  test(`task-result turn: ${scenario.name}`, async () => {
+    const taskId = `task-sentinel-${scenario.sentOn ?? "none"}`;
+    const c = silentTaskResultCase(taskId, {});
+    const { taskResultMessageOrigin } = await import("../../src/runners/main-invocation-registry");
+    const runnerContext = new RunnerContextStore(database.db).resolveForSession(c.sessionId, "fake");
+    const runner: AgentRunner = { type: "fake", async *stream(userMessage) {
+      const now = Date.now();
+      if (scenario.sentOn) database.db.insert(lunaSchema.runnerOperations).values({ id: `op-${taskId}`, sessionId: c.sessionId,
+        originId: taskResultMessageOrigin(c.run.id, c.sessionId), requestId: `req-${taskId}`,
+        request: { kind: scenario.sentOn, payload: { taskId } } as never,
+        context: {} as never, status: "applied", result: null, createdAt: now, updatedAt: now }).run();
+      yield { id: "final", session_id: userMessage.session_id, role: "assistant", content: [{type: "text", text: "LUNA_NOTHING_TO_SEND"}] };
+    } };
+    const result = new MainRunner({ runner, serviceAuthDb: database.db, accessTokenSigningSecret: TEST_ACCESS_TOKEN_SECRET }).run({
+      turnId: `turn-${taskId}`, runnerContext,
+      input: { type: "task_result", sessionId: c.sessionId, taskId, surface: "group", result: { ...c.result, artifactRefs: [] },
+        context: { sessionId: c.sessionId, candidateOpenTasks: [] } },
+    });
+    if (scenario.expected) expect(await result).toEqual({ status: "completed", followupReleased: false });
+    else await expect(result).rejects.toThrow("without an answer");
+  });
+}
+
 test("recoverPending settles runner invocations created during notification-attempt retry", async () => {
   const { taskResultMessageOrigin } = await import("../../src/runners/main-invocation-registry");
   const { taskId, sessionId } = seedTaskResultSubscription({

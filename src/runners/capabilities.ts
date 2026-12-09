@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import {
   selfRoutineKindOfOrigin,
   selfRoutineKindOfTrigger,
@@ -6,6 +6,7 @@ import {
 } from "@/agents/self-routines";
 import type { DrizzleDB } from "@/data";
 import {
+  runnerOperations,
   scheduleOccurrences,
   sessionCommands,
   taskRuns,
@@ -256,6 +257,27 @@ export function resolveMainAllowSilent(
     return (run?.input as { quiet?: unknown } | null | undefined)?.quiet === true;
   }
   return true;
+}
+
+/**
+ * Whether Main, during the turn with this origin, already sent the same Task on
+ * (update, restart or cancel), so the work continues there and Main may decide
+ * nobody needs a message yet. Known only once the turn has run, so it is not
+ * part of `turn.allowSilent`: the final-reply check and the task-result
+ * publisher both ask it afterwards and must agree.
+ */
+export function mainSentTaskOnInTurn(
+  db: DrizzleDB,
+  input: { readonly sessionId: string; readonly originId: string; readonly taskId: string },
+): boolean {
+  return db
+    .select()
+    .from(runnerOperations)
+    .where(and(eq(runnerOperations.sessionId, input.sessionId), eq(runnerOperations.originId, input.originId)))
+    .all()
+    .some(row => row.status === "applied"
+      && (row.request.kind === "task.update" || row.request.kind === "task.restart" || row.request.kind === "task.cancel")
+      && row.request.payload.taskId === input.taskId);
 }
 
 export function buildMainCapabilities(

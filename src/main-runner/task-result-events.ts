@@ -5,8 +5,9 @@ import { enqueueTaskResult } from "@/tasks/task-result-outbox";
 import { taskReportForRun } from "@/tasks/task-report-store";
 import { runnerAnswers } from "@/messaging/runner-answer";
 import { taskResultMessageOrigin } from "@/runners/main-invocation-registry";
+import { mainSentTaskOnInTurn } from "@/runners/capabilities";
 import { sessionDispatcherFor } from "@/sessions/session-dispatcher";
-import { runnerOperations, sessionTriggers } from "@/data/schema";
+import { sessionTriggers } from "@/data/schema";
 import { createHash } from "node:crypto";
 
 import { and, asc, desc, eq, ne } from "drizzle-orm";
@@ -312,17 +313,14 @@ export class TaskResultEventPublisher {
   /**
    * A result needs a reply unless nobody is waiting on it: Main started the run
    * as a quiet background check, or in this turn Main already sent the Task on
-   * (update, restart or cancel), so the work continues there.
+   * (update, restart or cancel), so the work continues there. Mirrors what
+   * `MainRunner.run` lets `finalizeRunnerReply` accept as a silent ending.
    */
   private _mayEndSilently(result: TaskResultForMainRunner, subscription: TaskSubscription): boolean {
     const run = this._db.select({ input: taskRuns.input_snapshot }).from(taskRuns).where(eq(taskRuns.id, result.taskRunId)).get();
     if ((run?.input as { quiet?: unknown } | null | undefined)?.quiet === true) return true;
-    const origin = taskResultMessageOrigin(result.taskRunId, subscription.session_id);
-    return this._db.select().from(runnerOperations)
-      .where(and(eq(runnerOperations.sessionId, subscription.session_id), eq(runnerOperations.originId, origin))).all()
-      .some(row => row.status === "applied"
-        && (row.request.kind === "task.update" || row.request.kind === "task.restart" || row.request.kind === "task.cancel")
-        && row.request.payload.taskId === result.taskId);
+    return mainSentTaskOnInTurn(this._db, { sessionId: subscription.session_id,
+      originId: taskResultMessageOrigin(result.taskRunId, subscription.session_id), taskId: result.taskId });
   }
 
   private _completeCommandReply(

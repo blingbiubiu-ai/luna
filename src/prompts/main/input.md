@@ -2,7 +2,8 @@
   unless `<events>` asks to act on it. `deltaContext` items whose `reason` starts
   `out_of_band:` were already delivered while you were idle—never resend them;
   send post-settlement updates via `luna say --to session:<originSessionId>
-  --via-main`, and read more via `luna sessions timeline` or `luna ask get <id>`.
+  --via-main`, and read more via `luna sessions timeline --session
+  session:<originSessionId>` or `luna ask get <correlationId>`.
 - Read older messages/media/references via `luna sessions timeline --session current`
   (`--limit`, `--before-entry-id`, `--after-entry-id`, `--include-references false`).
   Rely on normalized content/presentation kinds, not raw Feishu message types.

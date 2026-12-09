@@ -497,6 +497,34 @@ test("several commands from one message each take effect, and a retried command 
   await f.supervisor.waitForIdle();
 });
 
+test("create marks its first run quiet only when asked",async()=>{
+  const f=fixture();
+  const snapshot=(runId:string)=>f.db.select().from(schema.taskRuns).where(eq(schema.taskRuns.id,runId)).get()!.input_snapshot as {quiet?:boolean};
+  const check=await f.service.execute(f.claims,"task.create","quiet-create",{title:"Watch the review",summary:"Background check",facts:[],quiet:true});
+  await f.supervisor.waitForIdle();
+  expect(snapshot(check.runId!).quiet).toBe(true);
+  const work=await f.service.execute(f.claims,"task.create","plain-create",{title:"Deliver",summary:"Deliver",facts:[]});
+  await f.supervisor.waitForIdle();
+  expect(snapshot(work.runId!).quiet).toBeUndefined();
+});
+
+test("a quiet create still gets its progress card unless the Agent turned cards off for quiet runs",async()=>{
+  const f=fixture();
+  const newCards=()=>f.channel.outbound.filter(o=>o.statusCard && o.replyMode!=="update_status_card").length;
+  await f.service.execute(f.claims,"task.create","quiet-card",{title:"Watch the review",summary:"Background check",facts:[],quiet:true});
+  await f.supervisor.waitForIdle();
+  expect(newCards()).toBe(1);
+  const owner=f.db.select().from(schema.lunaAgents).where(eq(schema.lunaAgents.id,f.session.agent_id)).get()!.ownerAccountId;
+  new AgentSettingsStore(f.db).save(owner,f.session.agent_id,{main:{taskProgressCard:{send:true,sendOnQuietRuns:false}}});
+  await f.service.execute(f.claims,"task.create","quiet-no-card",{title:"Watch the build",summary:"Background check",facts:[],quiet:true});
+  await f.supervisor.waitForIdle();
+  expect(newCards()).toBe(1);
+  // The setting only concerns quiet runs: ordinary work keeps its card.
+  await f.service.execute(f.claims,"task.create","plain-card",{title:"Deliver",summary:"Deliver",facts:[]});
+  await f.supervisor.waitForIdle();
+  expect(newCards()).toBe(2);
+});
+
 test("update and restart switch the progress card on request and mark quiet runs",async()=>{
   const f=fixture();
   const newCards=()=>f.channel.outbound.filter(o=>o.statusCard && o.replyMode!=="update_status_card").length;

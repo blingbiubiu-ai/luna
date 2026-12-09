@@ -400,7 +400,7 @@ export class TaskCommandService {
     }
     const inputSnapshot = {operation: request.kind, operationId, sessionId: result.taskSessionId ?? context.sessionId, messageRowId: result.sourceMessageId,
       messageRowIds: context.sourceMessageIds, inbound: context.inbound,
-      ...(request.kind !== "task.create" && request.payload.quiet ? {quiet: true} : {}),
+      ...(request.payload.quiet ? {quiet: true} : {}),
       requestedByIdentity: requestedIdentityFromInbound(context.inbound) ?? {provider: "local", externalUserId: context.actorUserId, canonicalUserId: context.actorUserId}};
     const source = result.sourceMessageId ? {sourceMessageId: result.sourceMessageId} : {};
     const run = request.kind === "task.create"

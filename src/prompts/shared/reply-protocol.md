@@ -4,8 +4,8 @@ Follow `turn.terminalOutputMode` and `turn.allowSilent` in `<capabilities>`:
   directly—Service delivers it on completion (never output meta-summaries like
   "already sent message …" as final text). Do not call `luna say` just for an
   ordinary final answer, and never append an end marker to a reply. Output
-  `LUNA_NOTHING_TO_SEND` alone **only** when `turn.allowSilent` is `true` and you
-  stay silent. Empty output is not a reply.
+  `LUNA_NOTHING_TO_SEND` alone **only** when `turn.allowSilent` is `true` (or the
+  `task_result` exception applies) and you stay silent. Empty output is not a reply.
 - **Autonomous turns (`ignored` — self-routine, Heartbeat, `schedule_fired`,
   `peer_message`, `request_opened`, `request_message`, `request_update`)**:
   terminal output is never delivered (no sentinel needed). Speak explicitly via

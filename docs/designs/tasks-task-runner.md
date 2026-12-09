@@ -289,18 +289,25 @@ the current run.
 
 ### Quiet runs and results without a reply
 
-`luna task update` and `luna task restart` accept `quiet: true` for a background
-check nobody is waiting on. It is stored in the run's input snapshot and does
-not affect the progress card, which `sendStatusCard` controls separately.
+`luna tasks create`, `update` and `restart` accept `quiet: true` for a background
+check nobody is waiting on. It is stored in the run's input snapshot. By default
+it does not affect the progress card, which `sendStatusCard` controls
+separately; an Agent that turns off `main.taskProgressCard.sendOnQuietRuns`
+(default `true`) gets no new card for quiet runs.
 
 A task-result turn normally has to produce an answer message; a turn that ends
 without one fails its delivery and is retried on recovery. Two cases settle
-without a message (`TaskResultEventPublisher._mayEndSilently`): the run was
-quiet, or during that turn Main applied a `task.update`, `task.restart` or
-`task.cancel` for the same Task, so the work continues there. The notification
-attempt is then marked `skipped`, a terminal state recovery does not retry.
-Whether a quiet check found something worth saying is Main's judgment; the
-instructions tell it to reply whenever it did.
+without a message: the run was quiet, or during that turn Main applied a
+`task.update`, `task.restart` or `task.cancel` for the same Task, so the work
+continues there. A quiet run sets `turn.allowSilent` (`resolveMainAllowSilent`);
+the second case is known only after the turn, so `turn.allowSilent` stays
+`false` and `mainSentTaskOnInTurn` decides it afterwards. Both checks on the way
+out use the same two conditions: `MainRunner.run` lets `finalizeRunnerReply`
+accept `LUNA_NOTHING_TO_SEND`, and `TaskResultEventPublisher._mayEndSilently`
+marks the notification attempt `skipped`, a terminal state recovery does not
+retry. Whether to speak in either case is Main's judgment: the instructions tell
+it to reply when a quiet check found something, and to stay silent after sending
+a Task on only when nobody needs word of it yet.
 
 
 ## Explicit topic binding and optional status cards
