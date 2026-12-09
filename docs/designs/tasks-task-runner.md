@@ -393,15 +393,13 @@ Current incremental updates, durable tool rows, adapter projections and Native
 delivery budgets are defined in [Progress notifications](progress-notifications.md).
 Tools and public text share the Task timeline; each tool updates one row.
 
-Task creation accepts `sendStatusCard` (true by default) and
-`statusCardStyle: "card" | "native"` (default native for new tasks; existing subscriptions retain their style). `tasks status-card` accepts
-`--style card|native` / JSON `style`. Omitting style retains the current choice;
-switching an existing message requires `--resend`. Subscriptions persist the
-preference for subsequent runs; each run notification snapshots it. Replacement
-closes an active native bubble before binding its successor. Task results and
-Runner command/sentinel contracts are unchanged.
+Task creation accepts `sendStatusCard` (true by default). Feishu progress cards
+always use the native execution bubble (`message_cot`); custom status-step cards
+have been removed. Replacement (`tasks status-card --resend`) closes an active
+native bubble before binding its successor. Task results and Runner
+command/sentinel contracts are unchanged.
 
-Both styles use the same notification lane, session delivery fanout, command
+Progress delivery uses the notification lane, session delivery fanout, command
 receipts and terminal transitions. The Feishu adapter translates native snapshots
 into `message_cot` create/append/complete requests. A separate
 `native_progress_deliveries` provider checkpoint stores channel/message/cot IDs,
@@ -410,7 +408,7 @@ service restart. Create/append requests with unknown network outcomes are not
 blindly retried (the API has no documented idempotency facility); commands report
 the ambiguity and a new request with `--resend` can replace the display. A known
 bubble can still be closed after an ambiguous append. Delivery failures never
-change Task execution outcomes. There is no silent style fallback.
+change Task execution outcomes.
 
 Native entries contain only public assistant text and tool names with stable
 call IDs. Thinking blocks, full tool argument objects and raw tool results are excluded.

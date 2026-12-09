@@ -27,7 +27,7 @@ export class TaskStatusCardCommandService {
     const run = this.db.select().from(taskRuns).where(eq(taskRuns.task_id, taskId)).orderBy(desc(taskRuns.run_index)).get();
     if (!run) throw new GatewayError("task_not_started", "Task has no execution run yet", 409);
     const notification = new TaskRunNotificationStore(this.db).resolveForRunSubscription({
-      statusCardStyle: subscription.status_card_style,
+      statusCardStyle: "native",
       taskId, taskRunId: run.id, runIndex: run.run_index, subscriptionId: subscription.id,
       sessionId: subscription.session_id, channelType: subscription.channel_type, channelId: subscription.channel_id,
       groupId: subscription.group_id, threadKey: subscription.thread_key, rootMessageKey: subscription.root_message_key,

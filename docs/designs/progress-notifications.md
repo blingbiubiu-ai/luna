@@ -44,16 +44,8 @@ following public text. Network waits do not block provider consumption. At most
 Backpressure may drop old presentation updates, but Task durable progress remains
 queryable. Closing drains accepted updates before terminal delivery.
 
-Ordinary Card owns a per-message projection inside the Feishu adapter. It upserts
-by entry ID, preserves creation order, rejects stale updates/status regressions,
-and clips locally to `platform.messaging.maxVisibleSteps` (1–200, default 32).
-It sends the full resulting card to Feishu on each observation. It restores this
-window from existing delivery receipts or persisted card messages after adapter
-restart. Each receipt carries `progressSnapshot`. Terminal guards prevent later
-active updates from reviving a completed card. No history DB scan occurs on the
-ordinary hot path; the adapter lazily loads one saved projection on cache miss.
-
-Native translates the same envelope to individual text/start/result protocol
+Feishu progress cards use the Native progress protocol exclusively. Native
+translates the `ProgressUpdate` envelope to individual text/start/result protocol
 events and owns append/update/deduplication. Tool results update their original
 node. Requests stay within 8 KiB. Display budget remains 300 ordinary nodes
 (including title) and 252 KiB, with six nodes / 4 KiB reserved for a limit notice
@@ -99,5 +91,4 @@ artifact-linked events remain permanently.
 - `src/messaging/notifications/live-progress.ts`
 - `src/kernel/task-run-handler.ts`
 - `src/tasks/task-run-notification-service.ts`
-- `extensions/channels/feishu/messaging/ordinary-progress.ts`
 - `extensions/channels/feishu/messaging/native-task-progress.ts`

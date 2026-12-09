@@ -74,7 +74,7 @@ export const taskSubscriptions = sqliteTable(
     thread_key: text("thread_key"),
     root_message_key: text("root_message_key"),
     surface_key: text("surface_key"),
-    status_card_style: text("status_card_style", {enum: ["card", "native"]}).notNull().default("card"),
+    status_card_style: text("status_card_style", {enum: ["native"]}).notNull().default("native"),
     visibility: text("visibility").notNull(),
     notification_level: text("notification_level")
       .notNull()

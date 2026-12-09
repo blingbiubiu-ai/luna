@@ -11,7 +11,7 @@ export type PersistentTask = typeof tasks.$inferSelect;
 /**
  * Represents Task Subscription values used by task workflow.
  */
-export type TaskSubscription = Omit<typeof taskSubscriptions.$inferSelect, "status_card_style"> & { status_card_style?: "card" | "native" };
+export type TaskSubscription = Omit<typeof taskSubscriptions.$inferSelect, "status_card_style"> & { status_card_style?: "native" };
 /**
  * Represents Timeline Event values used by task workflow.
  */

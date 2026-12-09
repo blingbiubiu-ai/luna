@@ -15,10 +15,10 @@ const TASKS_USAGE = [
   "  luna tasks get (--task-id <id> | <id>)",
   "  luna tasks progress (--task-id <id> | <id>) [--run-id <id|all>] [--limit <n>] [--cursor <cursor>]",
   "  luna tasks create|update|restart|cancel (--stdin | --json '<object>') [--repeat]",
-  "  luna tasks transfer (--task-id <id> --to <address> [--origin-notify none|result_only|major_updates] [--send-status-card true|false] [--style card|native] | --stdin | --json '<object>') [--repeat]",
+  "  luna tasks transfer (--task-id <id> --to <address> [--origin-notify none|result_only|major_updates] [--send-status-card true|false] | --stdin | --json '<object>') [--repeat]",
   "  luna tasks watch (--task-id <id> [--to <address>] [--notify none|result_only|major_updates] | --stdin | --json '<object>') [--repeat]",
   "  luna tasks unwatch (--task-id <id> [--to <address>] | --stdin | --json '<object>') [--repeat]",
-  "  luna tasks status-card (--task-id <id> | --json '<object>') [--resend] [--style card|native] [--repeat]",
+  "  luna tasks status-card (--task-id <id> | --json '<object>') [--resend] [--repeat]",
   "  luna tasks pause [--wake-in <duration>] (--reason <text> | --stdin)",
   "  luna tasks report (--stdin | --text <report>) [--repeat]",
 ].join("\n");
@@ -214,15 +214,12 @@ export async function runTasksCli(
           status: "error",
           code: "invalid_operation",
           message:
-            "Use --task-id <id> [--resend] [--style card|native] [--repeat], without --json/--stdin",
+            "Use --task-id <id> [--resend] [--repeat], without --json/--stdin",
         };
       }
       const body = {
         taskId: readOption(argv, "--task-id")!,
         resend: hasFlag(argv, "--resend"),
-        ...(readOption(argv, "--style")
-          ? { style: readOption(argv, "--style") }
-          : {}),
       };
       const key = deriveCommandIdempotencyKey(env, "tasks.status-card", body, {
         repeat: hasFlag(argv, "--repeat"),
@@ -240,7 +237,7 @@ export async function runTasksCli(
           status: "error",
           code: "invalid_operation",
           message:
-            "Use --task-id <id> --to <address> [--origin-notify none|result_only|major_updates] [--send-status-card true|false] [--style card|native] [--repeat], without --json/--stdin",
+            "Use --task-id <id> --to <address> [--origin-notify none|result_only|major_updates] [--send-status-card true|false] [--repeat], without --json/--stdin",
         };
       }
       const to = readOption(argv, "--to")?.trim();
@@ -269,9 +266,6 @@ export async function runTasksCli(
           ? { originNotify: readOption(argv, "--origin-notify") }
           : {}),
         ...(sendStatusCard !== undefined ? { sendStatusCard } : {}),
-        ...(readOption(argv, "--style")
-          ? { statusCardStyle: readOption(argv, "--style") }
-          : {}),
       };
       const key = deriveCommandIdempotencyKey(env, "tasks.transfer", body, {
         repeat: hasFlag(argv, "--repeat"),

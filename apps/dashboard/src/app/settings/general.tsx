@@ -12,7 +12,6 @@ import { apiFetch } from "@/lib/api/client";
 
 export const Route = createFileRoute("/$agentId/settings/general/")({ component: AgentSettingsPage });
 
-export type ProgressCardStyle = "card" | "native";
 export interface QuietHoursWindow {
   start: string;
   end: string;
@@ -39,7 +38,7 @@ export interface ProactivityDefaults {
 }
 export interface AgentSettings {
   inbound: { processingReaction: boolean };
-  main: { taskProgressCard: { send: boolean; sendOnQuietRuns?: boolean; style: ProgressCardStyle } };
+  main: { taskProgressCard: { send: boolean; sendOnQuietRuns?: boolean } };
   pty?: { idleTimeoutMinutes: number };
   messages?: MessageSettings;
   listening?: ListeningSettings;
@@ -574,14 +573,6 @@ export function AgentSettingsForm({
             onCheckedChange={sendOnQuietRuns => update({ ...value, main: { taskProgressCard: { ...main, sendOnQuietRuns } } })}
           />
         </Row>
-        <Row label="默认样式">
-          <StyleChoice
-            name="main-style"
-            value={main.style}
-            disabled={!main.send}
-            onChange={style => update({ ...value, main: { taskProgressCard: { ...main, style } } })}
-          />
-        </Row>
       </section>
     </div>
   );
@@ -945,51 +936,6 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
         {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
       </div>
       {children}
-    </div>
-  );
-}
-
-const STYLES: { value: ProgressCardStyle; label: string; hint: string }[] = [
-  { value: "card", label: "卡片", hint: "带标题和步骤列表的交互卡片" },
-  { value: "native", label: "飞书原生进度", hint: "飞书自带的执行过程消息，样式更轻" },
-];
-
-function StyleChoice({
-  name,
-  value,
-  disabled,
-  onChange,
-}: {
-  name: string;
-  value: ProgressCardStyle;
-  disabled: boolean;
-  onChange: (style: ProgressCardStyle) => void;
-}) {
-  return (
-    <div
-      role="radiogroup"
-      aria-label="Main 进度卡默认样式"
-      className="flex gap-2"
-    >
-      {STYLES.map(style => (
-        <label
-          key={style.value}
-          title={style.hint}
-          className={`flex cursor-pointer items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm ${
-            value === style.value ? "border-primary bg-primary/5" : ""
-          } ${disabled ? "cursor-not-allowed opacity-50" : ""}`}
-        >
-          <input
-            type="radio"
-            name={name}
-            value={style.value}
-            checked={value === style.value}
-            disabled={disabled}
-            onChange={() => onChange(style.value)}
-          />
-          {style.label}
-        </label>
-      ))}
     </div>
   );
 }

@@ -19,7 +19,7 @@ export interface TaskRunNotification {
   readonly threadKey: string | null;
   readonly rootMessageKey: string | null;
   readonly surfaceKey: string | null;
-  readonly statusCardStyle: "card" | "native";
+  readonly statusCardStyle: "native";
   readonly statusMessageId: string | null;
   readonly state: TaskRunNotificationState;
   readonly createdAt: number;
@@ -27,7 +27,7 @@ export interface TaskRunNotification {
 }
 
 export interface ResolveTaskRunNotificationInput {
-  readonly statusCardStyle?: "card" | "native";
+  readonly statusCardStyle?: "native";
   readonly taskId: string;
   readonly taskRunId: string;
   readonly runIndex: number;
@@ -85,7 +85,7 @@ export class TaskRunNotificationStore {
       root_message_key: input.rootMessageKey ?? null,
       surface_key: input.surfaceKey ?? null,
       status_message_id: null,
-      status_card_style: input.statusCardStyle ?? "card",
+      status_card_style: "native",
       state: "active",
       created_at: now,
       updated_at: now,
@@ -181,7 +181,7 @@ function _toTaskRunNotification(
     rootMessageKey: row.root_message_key,
     surfaceKey: row.surface_key,
     statusMessageId: row.status_message_id,
-    statusCardStyle: row.status_card_style,
+    statusCardStyle: "native",
     state: row.state as TaskRunNotificationState,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

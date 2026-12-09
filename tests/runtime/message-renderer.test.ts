@@ -6,7 +6,6 @@ import { join } from "node:path";
 import {
   renderMessageCard,
   renderTaskResultCard,
-  renderStatusCard,
 } from "../../extensions/channels/feishu/messaging/message-renderer";
 import { config, reloadConfig, setLunaHome } from "../../src/shared";
 
@@ -141,87 +140,4 @@ test("task result card renders uploaded markdown images as Feishu image elements
   ]);
   expect(JSON.stringify(card)).not.toContain("![image]");
   expect(JSON.stringify(card)).not.toContain("task-result-image-key)");
-});
-
-
-test("status card keeps explicit progress steps separate from body content", async () => {
-  const card = await renderStatusCard(
-    {
-      title: "独立页 fallback 到转码页原因排查",
-      summary: "查询独立页 fallback 到转码页的触发条件，并给出简洁结论。",
-      status: "running",
-      state: "active",
-      content: "正在排查。",
-      steps: ["Started codex runner.", "正在查询 Search Replay。"],
-    },
-    {
-      uploadImage: async () => "image-key",
-    },
-  );
-
-  expect(card).toMatchObject({
-    schema: "2.0",
-    header: {
-      title: { content: "独立页 fallback 到转码页原因排查" },
-      subtitle: { content: "查询独立页 fallback 到转码页的触发条件，并给出简洁结论。" },
-      template: "blue",
-    },
-  });
-  expect("head" in card).toBe(false);
-  expect(JSON.stringify(card)).not.toContain("Task 状态");
-  expect(card.body.elements).toMatchObject([
-    {
-      tag: "collapsible_panel",
-      expanded: true,
-      elements: [
-        { text: { content: "Started codex runner." } },
-        { text: { content: "正在查询 Search Replay。" } },
-      ],
-    },
-    { tag: "markdown", content: "正在排查。" },
-  ]);
-});
-
-test("status card can hide header for work sessions", async () => {
-  const card = await renderStatusCard(
-    {
-      title: "工作会话",
-      summary: "正在处理…",
-      status: "in_progress",
-      state: "active",
-      hideHeader: true,
-      content: "正在处理…",
-      steps: ["工作会话执行已开始。"],
-    },
-    {
-      uploadImage: async () => "image-key",
-    },
-  );
-
-  expect("header" in card).toBe(false);
-  expect(card.body.elements[0]?.tag).toBe("collapsible_panel");
-});
-
-test("terminal status card keeps body content outside its collapsed step panel", async () => {
-  const card = await renderStatusCard(
-    {
-      status: "completed",
-      state: "terminal",
-      hideHeader: true,
-      content: "最终正文",
-      steps: ["已完成检索。"],
-    },
-    {
-      uploadImage: async () => "image-key",
-    },
-  );
-
-  expect(card.body.elements).toMatchObject([
-    {
-      tag: "collapsible_panel",
-      expanded: false,
-      elements: [{ text: { content: "已完成检索。" } }],
-    },
-    { tag: "markdown", content: "最终正文" },
-  ]);
 });

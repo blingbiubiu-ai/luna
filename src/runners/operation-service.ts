@@ -215,7 +215,7 @@ export class RunnerOperationService {
       }
       const req = row.request;
       const result = req.kind === "task.status_card"
-        ? await (this.cards ?? new TaskRunNotificationService({db: this.db, channelForNotification: () => undefined})).applyStatusCardCommand(row.id, row.result!, req.payload.resend, req.payload.style)
+        ? await (this.cards ?? new TaskRunNotificationService({db: this.db, channelForNotification: () => undefined})).applyStatusCardCommand(row.id, row.result!, req.payload.resend)
         : req.kind === "session.create_thread" || req.kind === "session.clarify" || req.kind === "session.release" ? row.result! :
         await (async () => {
           const dispatched = new TaskCommandService(this.db, this.supervisor).dispatch(row.id, req, row.context, row.result!);

@@ -8,12 +8,12 @@ const assumptions = z.array(text).max(5).optional();
 const runOptions = {sendStatusCard: z.boolean().optional(), quiet: z.boolean().optional()};
 const watchNotify = z.enum(["none", "result_only", "major_updates"]);
 export const operationSchemas = {
-  "task.create": z.object({title: text, summary: text, facts: z.array(text).max(100), role: text.optional(), sessionId: text.optional(), sendStatusCard: z.boolean().optional(), statusCardStyle: z.enum(["card", "native"]).optional(), taskType: z.enum(["task", "question"]).default("task"), assumptions, sourceMessageIds}).strict(),
+  "task.create": z.object({title: text, summary: text, facts: z.array(text).max(100), role: text.optional(), sessionId: text.optional(), sendStatusCard: z.boolean().optional(), taskType: z.enum(["task", "question"]).default("task"), assumptions, sourceMessageIds}).strict(),
   "task.update": z.object({taskId: text, updateSummary: text, updatedTaskTitle: text.optional(), updatedTaskSummary: text.optional(), role: text.nullable().optional(), assumptions, sourceMessageIds, ...runOptions}).strict(),
-  "task.status_card": z.object({taskId: text, resend: z.boolean().default(false), style: z.enum(["card", "native"]).optional()}).strict(),
+  "task.status_card": z.object({taskId: text, resend: z.boolean().default(false)}).strict(),
   "task.cancel": z.object({taskId: text, reason: text.default("用户取消任务"), sourceMessageIds}).strict(),
   "task.restart": z.object({taskId: text, sourceMessageIds, ...runOptions}).strict(),
-  "task.transfer": z.object({taskId: text, to: text, originNotify: watchNotify.default("none"), sendStatusCard: z.boolean().optional(), statusCardStyle: z.enum(["card", "native"]).optional(), sourceMessageIds}).strict(),
+  "task.transfer": z.object({taskId: text, to: text, originNotify: watchNotify.default("none"), sendStatusCard: z.boolean().optional(), sourceMessageIds}).strict(),
   "task.watch": z.object({taskId: text, to: text.default("current"), notify: watchNotify.default("none")}).strict(),
   "task.unwatch": z.object({taskId: text, to: text.default("current")}).strict(),
   "session.create_thread": z.object({anchorMessageId: text, contextMessageIds: z.array(text).max(100).default([]), title: text.optional()}).strict(),

@@ -61,6 +61,6 @@ Read the matching skill before using these commands; do not guess them:
 - `luna-schedules`: creating, listing, updating, pausing or cancelling schedules.
 - `luna-users`: finding people/bots, private messages (`user:<id>`), @-mentions.
 - `luna-topics-groups`: topics (`create-thread`), creating/inviting groups.
-- `luna-status-card`: showing, refreshing or restyling a Task progress card.
+- `luna-status-card`: showing or refreshing a Task progress card.
 - `luna-memory`: saving, correcting or forgetting memory.
 - `luna-listening`: following a group chat without being @-mentioned, or stopping.

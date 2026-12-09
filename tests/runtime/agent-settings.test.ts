@@ -26,7 +26,7 @@ test("an Agent without settings gets today's behaviour as defaults", () => {
   expect(new AgentSettingsStore(connection.db).get(agentId)).toEqual(DEFAULT_AGENT_SETTINGS);
   expect(DEFAULT_AGENT_SETTINGS).toEqual({
     inbound: { processingReaction: true },
-    main: { taskProgressCard: { send: true, sendOnQuietRuns: true, style: "native" } },
+    main: { taskProgressCard: { send: true, sendOnQuietRuns: true } },
     pty: { idleTimeoutMinutes: 10 },
     messages: {},
     listening: { defaultEnabled: false, quietMs: 30000, batchSize: 10, maxWaitMs: 180000, backoffMaxMs: 600000, maxTurnsPerHour: 12 },
@@ -38,7 +38,7 @@ test("the owner saves settings; omitted groups keep their defaults and bad value
   const store = new AgentSettingsStore(connection.db);
   expect(store.save("owner", agentId, { main: { taskProgressCard: { send: false } } })).toEqual({
     inbound: { processingReaction: true },
-    main: { taskProgressCard: { send: false, sendOnQuietRuns: true, style: "native" } },
+    main: { taskProgressCard: { send: false, sendOnQuietRuns: true } },
     pty: { idleTimeoutMinutes: 10 },
     messages: {},
     listening: { defaultEnabled: false, quietMs: 30000, batchSize: 10, maxWaitMs: 180000, backoffMaxMs: 600000, maxTurnsPerHour: 12 },
@@ -48,21 +48,22 @@ test("the owner saves settings; omitted groups keep their defaults and bad value
   expect(store.save("owner", agentId, { pty: { idleTimeoutMinutes: 0 } }).pty.idleTimeoutMinutes).toBe(0);
   expect(() => store.save("owner", agentId, { pty: { idleTimeoutMinutes: -1 } })).toThrow();
   expect(store.save("owner", agentId, { main: { taskProgressCard: { send: false } } }).main.taskProgressCard.send).toBe(false);
-  expect(() => store.save("owner", agentId, { main: { taskProgressCard: { style: "fancy" } } })).toThrow();
+  expect(() => store.save("owner", agentId, { main: { taskProgressCard: { style: "card" } } })).toThrow();
   expect(() => store.save("owner", agentId, { unknown: true })).toThrow();
   expect(() => store.save("other", agentId, {})).toThrow();
   expect(() => store.read("other", agentId)).toThrow();
-  // Legacy rows containing retired `work` settings still parse cleanly with their other saved fields intact.
+  // Legacy rows containing retired `work` or `main.taskProgressCard.style` settings still parse cleanly with their other saved fields intact.
   connection.db.insert(schema.agentSettings).values({
     agentId,
-    settings: { inbound: { processingReaction: false }, work: { progressCard: { show: false, style: "card" } } } as never,
+    settings: { inbound: { processingReaction: false }, main: { taskProgressCard: { send: false, style: "card" } }, work: { progressCard: { show: false, style: "card" } } } as never,
     updatedByAccountId: "owner",
     updatedAt: Date.now(),
   }).onConflictDoUpdate({
     target: schema.agentSettings.agentId,
-    set: { settings: { inbound: { processingReaction: false }, work: { progressCard: { show: false, style: "card" } } } as never },
+    set: { settings: { inbound: { processingReaction: false }, main: { taskProgressCard: { send: false, style: "card" } }, work: { progressCard: { show: false, style: "card" } } } as never },
   }).run();
   expect(store.get(agentId).inbound.processingReaction).toBe(false);
+  expect(store.get(agentId).main.taskProgressCard).toEqual({ send: false, sendOnQuietRuns: true });
 });
 
 test("the settings API is the owner's: read, save, reject others and invalid input", async () => {
@@ -79,10 +80,10 @@ test("the settings API is the owner's: read, save, reject others and invalid inp
     messageDefaults: messageDefaults(DEFAULT_SESSION_CONFIG),
     proactivityDefaults: new PlatformSettingsStore(connection.db).get().proactivity,
   });
-  const saved = await call("owner", "PUT", { main: { taskProgressCard: { send: false, style: "card" } } });
+  const saved = await call("owner", "PUT", { main: { taskProgressCard: { send: false, sendOnQuietRuns: false } } });
   expect(saved.status).toBe(200);
-  expect(((await saved.json()) as { settings: typeof DEFAULT_AGENT_SETTINGS }).settings.main.taskProgressCard).toEqual({ send: false, sendOnQuietRuns: true, style: "card" });
-  expect((await call("owner", "PUT", { main: { taskProgressCard: { style: 1 } } })).status).toBe(400);
+  expect(((await saved.json()) as { settings: typeof DEFAULT_AGENT_SETTINGS }).settings.main.taskProgressCard).toEqual({ send: false, sendOnQuietRuns: false });
+  expect((await call("owner", "PUT", { main: { taskProgressCard: { style: "card" } } })).status).toBe(400);
   expect((await call("other")).status).not.toBe(200);
   expect((await call("other", "PUT", {})).status).not.toBe(200);
 });

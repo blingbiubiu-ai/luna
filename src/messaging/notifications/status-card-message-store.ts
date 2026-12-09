@@ -51,7 +51,7 @@ export function persistTaskStatusCardMessage(input: {
       text: content,
       ...(steps.length > 0 ? { steps } : {}),
       payload: {
-        style: input.outbound?.statusCardStyle ?? "card",
+        style: input.outbound?.statusCardStyle ?? "native",
         taskId: input.taskId,
         subscriptionId: input.subscription.id,
         status: input.taskStatus,
@@ -67,7 +67,7 @@ export function persistTaskStatusCardMessage(input: {
     }],
     contentKind: "card",
     presentationKind: "status_card",
-    providerMessageType: input.outbound?.statusCardStyle === "native" ? "message_cot" : "interactive",
+    providerMessageType: "message_cot",
     rawPayload: {
       origin: "status_card",
       sourceTaskId: input.taskId,

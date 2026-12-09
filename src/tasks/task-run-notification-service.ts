@@ -118,7 +118,7 @@ export class TaskRunNotificationService {
         taskRunId: run.id,
         runIndex: run.run_index,
         subscriptionId: subscription.id,
-        statusCardStyle: subscription.status_card_style ?? "card",
+        statusCardStyle: "native",
         sessionId: subscription.session_id,
         channelType: subscription.channel_type,
         channelId: subscription.channel_id,
@@ -413,7 +413,7 @@ export class TaskRunNotificationService {
     return lane.dispatch({kind: "message_delivery", sessionId: runId}, callback);
   }
 
-  async applyStatusCardCommand(operationId: string, result: OperationResult, resend: boolean, style?: "card" | "native"): Promise<OperationResult> {
+  async applyStatusCardCommand(operationId: string, result: OperationResult, resend: boolean): Promise<OperationResult> {
     return this._serialize(result.runId!, async () => {
       const db = this._options.db;
       let saved = db.select().from(runnerOperations).where(eq(runnerOperations.id, operationId)).get()?.result ?? result;
@@ -426,13 +426,10 @@ export class TaskRunNotificationService {
       new SessionStore(db).requireReplyUserId(notification.sessionId);
       const run = this._requireRun(notification.taskRunId);
       const inbound = this._syntheticInbound(notification, run.source_message_id ?? undefined);
-      const selectedStyle = style ?? notification.statusCardStyle;
-      if (selectedStyle !== notification.statusCardStyle && notification.statusMessageId && !resend)
-        throw new GatewayError("style_change_requires_resend", "Changing progress style requires --resend", 409);
       const updater = new TaskStatusCardUpdater(channel, inbound);
       const snapshot = () => {
         const current = this._requireRun(run.id);
-        return {...updater.statusCardOperation({...subscription, status_card_style: selectedStyle}, {
+        return {...updater.statusCardOperation({...subscription, status_card_style: "native"}, {
           persistentTask: {...this._requireTask(run.task_id), status: current.status},
           subscription,
         }, `task-status-card:${operationId}`),progressUpdate:new TaskProgressStore(db).snapshot(run.task_id,current.id)};
@@ -450,7 +447,7 @@ export class TaskRunNotificationService {
       const delivery = saved.cardDelivery!;
       if (notification.statusMessageId !== delivery.previousMessageId)
         throw new GatewayError("card_command_superseded", "A newer command replaced this status card", 409);
-      if (resend && notification.statusMessageId && notification.statusCardStyle === "native" && notification.state === "active") {
+      if (resend && notification.statusMessageId && notification.state === "active") {
         await channel.send(inbound, {...delivery.operation, replyMode: "update_status_card", statusCardStyle: "native",
           statusCardState: "terminal", statusCard: {...delivery.operation.statusCard!, status: "cancelled"},
           targetMessageId: notification.statusMessageId, idempotencyKey: `task-status-card:${operationId}:close`,
@@ -473,10 +470,10 @@ export class TaskRunNotificationService {
       }
       const completed = {...saved, statusMessageId: messageId};
       db.transaction(() => {
-        db.update(taskRunNotifications).set({status_message_id: messageId, status_card_style: selectedStyle,
+        db.update(taskRunNotifications).set({status_message_id: messageId, status_card_style: "native",
           state: outbound.statusCardState === "terminal" ? "terminal" : "active", updated_at: Date.now()})
           .where(eq(taskRunNotifications.id, notification.id)).run();
-        db.update(taskSubscriptions).set({notification_level: "major_updates", status_card_style: selectedStyle, updated_at: Date.now()})
+        db.update(taskSubscriptions).set({notification_level: "major_updates", status_card_style: "native", updated_at: Date.now()})
           .where(eq(taskSubscriptions.id, subscription.id)).run();
         persistTaskStatusCardMessage({db, sessionId: notification.sessionId, taskId: run.task_id,
           taskRunId: run.id, runIndex: run.run_index, notificationId: notification.id, inbound, subscription,

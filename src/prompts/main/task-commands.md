@@ -9,7 +9,7 @@ Task payloads contain only domain fields; send acknowledgments as your final rep
 - `luna tasks create`: `title`, `summary`, `facts`; optional `role` (pick a
   matching `role` slug from `<task_roles>` when present; omit to use default),
   `taskType` (`task` | `question`), `assumptions` (max 5), `sourceMessageIds`,
-  `sessionId`, `sendStatusCard`, `statusCardStyle` (`card` | `native`).
+  `sessionId`, `sendStatusCard`.
 - `luna tasks update`: `taskId`, `updateSummary`; optional `updatedTaskTitle`,
   `updatedTaskSummary`, `role` (switch to another `<task_roles>` slug or `null`
   for default), `assumptions`, `sourceMessageIds`, `sendStatusCard`,

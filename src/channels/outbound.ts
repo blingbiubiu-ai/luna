@@ -62,7 +62,7 @@ export interface TaskResultCardOperation {
   readonly status?: string;
 }
 
-export type StatusCardStyle = "card" | "native";
+export type StatusCardStyle = "native";
 export interface NativeProgressEntry {
   readonly id: string;
   readonly text: string;

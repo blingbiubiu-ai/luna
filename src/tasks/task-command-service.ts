@@ -194,11 +194,6 @@ export class TaskCommandService {
           .where(and(eq(taskSubscriptions.task_id, taskId), eq(taskSubscriptions.session_id, target.id)))
           .get();
         const card = new AgentSettingsStore(db).get(scope.agentId).main.taskProgressCard;
-        const targetStyle =
-          request.payload.statusCardStyle ??
-          existingTargetSub?.status_card_style ??
-          prevSub?.status_card_style ??
-          card.style;
         const inheritedSendCard = prevSub
           ? prevSub.notification_level === "major_updates" || prevSub.notification_level === "all"
           : card.send;
@@ -213,13 +208,13 @@ export class TaskCommandService {
           ...(target.thread_key ? { threadId: target.thread_key } : {}),
           ...(target.root_message_key ? { rootMessageId: target.root_message_key } : {}),
           visibility: "full",
-          statusCardStyle: targetStyle,
+          statusCardStyle: "native",
           notificationLevel: targetNotify,
         });
         db.update(taskSubscriptions)
           .set({
             notification_level: targetNotify,
-            status_card_style: targetStyle,
+            status_card_style: "native",
             visibility: "full",
             updated_at: now,
           })
@@ -367,7 +362,7 @@ export class TaskCommandService {
       // What the Runner leaves unchosen follows the Agent's settings.
       ...(request.kind === "task.create" ? (() => {
         const card = new AgentSettingsStore(db).get(scope.agentId).main.taskProgressCard;
-        return {statusCardStyle: request.payload.statusCardStyle ?? card.style,
+        return {statusCardStyle: "native" as const,
           notificationLevel: (request.payload.sendStatusCard ?? card.send) ? "major_updates" as const : "none" as const};
       })() : {}),
       visibility: "full"});

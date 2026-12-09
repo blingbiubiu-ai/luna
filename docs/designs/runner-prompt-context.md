@@ -166,7 +166,7 @@ src/prompts/
 | `luna-topics-groups` | 话题创建与交接五步、建群三步、拉人 | 7KB |
 | `luna-schedules` | 单次、间隔、日历重复 | 3KB |
 | `luna-users` | 查人、查群、首次私聊、@ 规则 | 3KB |
-| `luna-status-card` | 进度卡片、native/card 样式 | 2.5KB |
+| `luna-status-card` | 飞书原生进度卡片 | 2.5KB |
 | `luna-memory` | 记忆写入细则（类型、core、persona、时间线） | 4KB |
 
 ### 4.3 每轮输入

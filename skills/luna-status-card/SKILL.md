@@ -1,6 +1,6 @@
 ---
 name: luna-status-card
-description: Show, refresh or resend a Task's progress card with `luna tasks status-card`, and choose between the `card` and `native` styles. Use when someone asks for a progress card, asks to resend or restyle one, or a card failed to deliver.
+description: Show, refresh or resend a Task's native Feishu progress card with `luna tasks status-card`. Use when someone asks for a progress card, asks to resend one, or a card failed to deliver.
 ---
 
 # Luna Task status cards
@@ -27,11 +27,6 @@ run and later ones, `false` stops new cards (recommended for standing duties and
 background checks), and leaving it out keeps the current choice. It does not
 decide whether you reply to the result.
 
-Progress display styles:
-- `card`: custom task title and structured status card.
-- `native`: Feishu's collapsible execution bubble and tool count (displays public
-  progress/tool names only; final results still go through Main).
-
-Use `luna tasks status-card --task-id TASK_ID --style native` (or `--resend --style card`
-when switching an existing card's style). Refreshing without `--style` retains
-the current style.
+Progress cards always use Feishu's native collapsible execution bubble and tool
+count (displays public progress/tool names only; final results still go through
+Main).

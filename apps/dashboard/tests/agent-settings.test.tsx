@@ -10,7 +10,7 @@ describe("AgentSettingsForm", () => {
       createElement(AgentSettingsForm, {
         settings: {
           inbound: { processingReaction: true },
-          main: { taskProgressCard: { send: true, style: "native" } },
+          main: { taskProgressCard: { send: true } },
           pty: { idleTimeoutMinutes: 30 },
         },
         error: null,
@@ -22,6 +22,7 @@ describe("AgentSettingsForm", () => {
     expect(html).toContain("空闲保活时长");
     expect(html).toContain("30 分钟");
     expect(html).toContain("巡检 / 自动唤醒时发送进度卡");
+    expect(html).not.toContain("默认样式");
     expect(html).not.toContain("任务运行时长");
     expect(html).not.toContain(">保存<");
   });
@@ -31,7 +32,7 @@ describe("AgentSettingsForm", () => {
       createElement(AgentSettingsForm, {
         settings: {
           inbound: { processingReaction: true },
-          main: { taskProgressCard: { send: true, style: "native" } },
+          main: { taskProgressCard: { send: true } },
           messages: { maxBatchSize: 3, groupBotAliases: ["小助手", "Luna"] },
         },
         messageDefaults: {
@@ -59,7 +60,7 @@ describe("AgentSettingsForm", () => {
       createElement(AgentSettingsForm, {
         settings: {
           inbound: { processingReaction: true },
-          main: { taskProgressCard: { send: true, style: "native" } },
+          main: { taskProgressCard: { send: true } },
           listening: { defaultEnabled: false, quietMs: 45000, batchSize: 10, maxWaitMs: 180000, backoffMaxMs: 600000, maxTurnsPerHour: 12 },
         },
         error: null,

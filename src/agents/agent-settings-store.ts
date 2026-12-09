@@ -10,7 +10,6 @@ import {
 import type { SessionConfig } from "@/shared";
 import { AgentError, AgentStore } from "./agent-store";
 
-const ProgressCardStyle = z.enum(["card", "native"]);
 const count = (max: number) => z.number().int().min(0).max(max).optional();
 const duration = (min: number, max: number) => z.number().int().min(min).max(max).optional();
 
@@ -100,9 +99,8 @@ export const AgentSettings = z.object({
     taskProgressCard: z.object({
       send: z.boolean().default(true),
       sendOnQuietRuns: z.boolean().default(true),
-      style: ProgressCardStyle.default("native"),
-    }).strict().default({ send: true, sendOnQuietRuns: true, style: "native" }),
-  }).strict().default({ taskProgressCard: { send: true, sendOnQuietRuns: true, style: "native" } }),
+    }).strict().default({ send: true, sendOnQuietRuns: true }),
+  }).strict().default({ taskProgressCard: { send: true, sendOnQuietRuns: true } }),
   /** Interactive PTY execution: minutes an idle CLI TUI stays resident before sleeping (0 = never sleep). */
   pty: z.object({
     idleTimeoutMinutes: z.number().int().min(0).max(10080).default(10),
@@ -172,6 +170,26 @@ export function resolveProactivitySettings(
 
 export const DEFAULT_AGENT_SETTINGS: AgentSettings = AgentSettings.parse({});
 
+function stripRetiredAgentSettings(settings: unknown): unknown {
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+    return settings;
+  }
+  const { task: _retiredTask, work: _retiredWork, ...rest } = settings as Record<string, unknown>;
+  if (rest.main && typeof rest.main === "object" && !Array.isArray(rest.main)) {
+    const main = { ...(rest.main as Record<string, unknown>) };
+    if (
+      main.taskProgressCard &&
+      typeof main.taskProgressCard === "object" &&
+      !Array.isArray(main.taskProgressCard)
+    ) {
+      const { style: _retiredStyle, ...cardRest } = main.taskProgressCard as Record<string, unknown>;
+      main.taskProgressCard = cardRest;
+    }
+    rest.main = main;
+  }
+  return rest;
+}
+
 /** Read by runtime code for any Agent; read and changed by the Agent's owner. */
 export class AgentSettingsStore {
   constructor(private readonly db: DrizzleDB) {}
@@ -179,9 +197,7 @@ export class AgentSettingsStore {
   get(agentId: string): AgentSettings {
     const row = this.db.select().from(agentSettings).where(eq(agentSettings.agentId, agentId)).get();
     if (!row) return DEFAULT_AGENT_SETTINGS;
-    const raw = row.settings && typeof row.settings === "object" && !Array.isArray(row.settings)
-      ? (({ task: _retiredTask, work: _retiredWork, ...rest }) => rest)(row.settings as Record<string, unknown>)
-      : row.settings;
+    const raw = stripRetiredAgentSettings(row.settings);
     const parsed = AgentSettings.safeParse(raw);
     return parsed.success ? parsed.data : DEFAULT_AGENT_SETTINGS;
   }
