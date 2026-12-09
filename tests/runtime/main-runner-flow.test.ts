@@ -1395,7 +1395,7 @@ test("Main Runner accepts sentinel completion and injects runtime context", asyn
   const claudeMdPath = join(runnerContext.runner_root_path, "CLAUDE.md");
   expect(existsSync(claudeMdPath)).toBe(true);
   expect(readFileSync(claudeMdPath, "utf-8")).toContain(
-    "<role>\nYou are the session-level dispatcher",
+    "<role>\nYou are the brain and decision-maker",
   );
   expect(readFileSync(claudeMdPath, "utf-8")).not.toContain(
     "@.luna-prompts/main-runner/instructions.md",

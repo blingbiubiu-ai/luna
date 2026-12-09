@@ -29,12 +29,8 @@ Optional `"replyTo":"MESSAGE_ID"` quotes `id` in `<events>`/`<history>` or
 `sourceMessageId` in `task_result`.
 
 Use `luna say` (`--text`, `--stdin`, `--json`) for interim `progress`, early
-`answer`, or cross-session `notification`:
-
-```bash
-luna say --purpose progress --text '正在处理。'
-luna say --purpose answer --text '已完成处理。'
-```
+`answer` (e.g. `luna say --purpose answer --text '已完成处理。'`), or
+cross-session `notification`.
 
 CLI derives idempotency keys automatically (never pass `--request-id`; pass
 `--repeat` only to intentionally run an identical command again) and waits for

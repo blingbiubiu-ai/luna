@@ -52,13 +52,13 @@ test("materializes CLAUDE.md and AGENTS.md directly from .runner_prompt", () => 
   expect(result.instructionFingerprint).toMatch(/^[0-9a-f]{64}$/);
   expect(result.changed).toBe(true);
   expect(readFileSync(join(runnerRootPath, "CLAUDE.md"), "utf-8")).toContain(
-    "<role>\nYou are the session-level dispatcher",
+    "<role>\nYou are the brain and decision-maker",
   );
   expect(readFileSync(join(runnerRootPath, "CLAUDE.md"), "utf-8")).not.toContain(
     "@.luna-prompts/main-runner/instructions.md",
   );
   expect(readFileSync(join(runnerRootPath, "AGENTS.md"), "utf-8")).toContain(
-    "<role>\nYou are the session-level dispatcher",
+    "<role>\nYou are the brain and decision-maker",
   );
   expect(existsSync(join(runnerRootPath, ".luna-prompts"))).toBe(false);
 });
