@@ -6,11 +6,13 @@ import {tmpdir} from "node:os";
 import {DataConnection} from "../../src/data";
 import * as schema from "../../src/data/schema";
 import {setLunaHome,reloadConfig} from "../../src/shared/config";
+import {ModelGatewayConfig} from "../../src/shared/config/schema";
 import {fixtureScope} from "../helpers/platform-fixtures";
 import {AgentProfileStore,AgentSecretCipher,ActiveAgentConfigService} from "../../src/agent-config";
 import {createAgentConfigRoutes} from "../../src/server/routes/agent-config";
 import {ModelProviderService} from "../../src/model-providers/service";
 import {ModelJobGrants} from "../../src/model-providers/job-grants";
+import {PlatformSettingsStore} from "../../src/platform/platform-settings-store";
 import {containerModelBaseUrl,type ModelGatewayClient} from "../../src/model-providers/gateway-client";
 import {AccountPluginStore} from "../../src/plugins/account-plugin-store";
 import {PluginRegistry} from "../../src/plugins/registry";
@@ -108,7 +110,7 @@ test("Job keys use the Agent owner's login and the context session, and reconcil
  const env=await grants.issue({jobId:"live-job",agentId,runnerContextId:"ctx",reference,model:"fixture",expiresAt:Date.now()+60_000,prepared:{env:{},local:true}});
  expect(env).toEqual({CODEX_PROVIDER_MODE:"gateway",OPENAI_BASE_URL:"http://host.docker.internal:8095/model/v1",OPENAI_API_KEY:"job-key",CODEX_WEB_SEARCH_MODE:"disabled"});
  expect(client.calls[0]!.body).toMatchObject({grantId:"live-job",ownerId:"owner",reference,model:"fixture",sessionId:`${agentId}:ctx`});
- // A remote Worker must report its gateway address; there is no silent fallback.
+ // A remote Worker must report its gateway address or rely on Service's modelGateway.publicUrl; there is no silent fallback to serviceUrl.
  await expect(grants.issue({jobId:"x",agentId,runnerContextId:"ctx",reference,model:"fixture",expiresAt:Date.now()+60_000,prepared:{env:{},local:false}})).rejects.toThrow("model_gateway_not_configured_for_worker");
  expect(containerModelBaseUrl({env:{LUNA_MODEL_GATEWAY_URL:"https://luna.example.com/"},local:false})).toBe("https://luna.example.com/model/v1");
  const job=(id:string,state:"active"|"terminal")=>({id,runtimeId:"rt",invocationId:"inv",request:{} as never,requestHash:"h",state,createdAt:1,updatedAt:1});
@@ -117,4 +119,49 @@ test("Job keys use the Agent owner's login and the context session, and reconcil
  const revoking=gateway(path=>path==="/v1/grants"?{grantIds:["live-job","ended-job","deleted-job"]}:{});
  expect(await new ModelJobGrants(connection.db,revoking).reconcile()).toEqual({revoked:2});
  expect(revoking.calls.filter(c=>c.path==="/v1/grants/revoke").map(c=>c.body.grantId)).toEqual(["ended-job","deleted-job"]);
+});
+
+test("modelGateway.publicUrl provides a default gateway origin for remote Workers while Worker and local overrides win",()=>{
+ const home=mkdtempSync(join(tmpdir(),"luna-gateway-public-url-"));
+ const previousEnv=process.env.LUNA_MODEL_GATEWAY_PUBLIC_URL;
+ delete process.env.LUNA_MODEL_GATEWAY_PUBLIC_URL;
+ clean.push(()=>{
+  if(previousEnv===undefined)delete process.env.LUNA_MODEL_GATEWAY_PUBLIC_URL;
+  else process.env.LUNA_MODEL_GATEWAY_PUBLIC_URL=previousEnv;
+  rmSync(home,{recursive:true,force:true});
+ });
+ writeFileSync(join(home,"config.yaml"),"modelGateway:\n  publicUrl: http://10.37.108.127:8095/\n");
+ setLunaHome(home);reloadConfig();
+ // Remote Worker without modelGatewayUrl uses Service's modelGateway.publicUrl.
+ expect(containerModelBaseUrl({env:{},local:false})).toBe("http://10.37.108.127:8095/model/v1");
+ // Worker-reported LUNA_MODEL_GATEWAY_URL takes precedence over modelGateway.publicUrl.
+ expect(containerModelBaseUrl({env:{LUNA_MODEL_GATEWAY_URL:"https://relay.example.com"},local:false})).toBe("https://relay.example.com/model/v1");
+ // Local Worker keeps using the host gateway modelUrl instead of routing through publicUrl.
+ expect(containerModelBaseUrl({env:{},local:true})).toBe("http://host.docker.internal:8095/model/v1");
+ // Undefined preparation still fails fast.
+ expect(()=>containerModelBaseUrl(undefined)).toThrow("model_gateway_not_configured_for_worker");
+ // Environment variable fallback works when config.yaml omits publicUrl.
+ writeFileSync(join(home,"config.yaml"),"{}\n");
+ reloadConfig();
+ process.env.LUNA_MODEL_GATEWAY_PUBLIC_URL="https://luna.example.com";
+ expect(containerModelBaseUrl({env:{},local:false})).toBe("https://luna.example.com/model/v1");
+ // Invalid origins are rejected by the schema.
+ expect(()=>ModelGatewayConfig.parse({publicUrl:"https://luna.example.com?foo=bar"})).toThrow();
+ expect(()=>ModelGatewayConfig.parse({publicUrl:"ftp://luna.example.com"})).toThrow();
+});
+
+test("platform settings general.modelGatewayPublicUrl supplies the default gateway origin for remote Workers",async()=>{
+ const {connection,agentId}=setup();
+ const client=gateway(()=>({apiKey:"job-key"}));
+ const grants=new ModelJobGrants(connection.db,client);
+ new PlatformSettingsStore(connection.db).patch({general:{modelGatewayPublicUrl:"http://10.37.108.127:8095/"}});
+ // Remote Worker without modelGatewayUrl inherits platform settings' modelGatewayPublicUrl.
+ const remoteEnv=await grants.issue({jobId:"remote-1",agentId,runnerContextId:"ctx",reference,model:"fixture",expiresAt:Date.now()+60_000,prepared:{env:{},local:false}});
+ expect(remoteEnv.OPENAI_BASE_URL).toBe("http://10.37.108.127:8095/model/v1");
+ // Per-Worker modelGatewayUrl overrides platform settings.
+ const overrideEnv=await grants.issue({jobId:"remote-2",agentId,runnerContextId:"ctx",reference,model:"fixture",expiresAt:Date.now()+60_000,prepared:{env:{LUNA_MODEL_GATEWAY_URL:"https://relay.example.com"},local:false}});
+ expect(overrideEnv.OPENAI_BASE_URL).toBe("https://relay.example.com/model/v1");
+ // Same-host local Worker keeps using the Docker host gateway.
+ const localEnv=await grants.issue({jobId:"local-1",agentId,runnerContextId:"ctx",reference,model:"fixture",expiresAt:Date.now()+60_000,prepared:{env:{},local:true}});
+ expect(localEnv.OPENAI_BASE_URL).toBe("http://host.docker.internal:8095/model/v1");
 });

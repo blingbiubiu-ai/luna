@@ -2,6 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ExecutionError } from "@luna/execution-store";
 import { config } from "@/shared/config";
+import { ModelGatewayOriginUrl } from "@/shared/config/schema";
 
 /** The gateway's container-facing model API lives under this prefix on its model listener. */
 export const MODEL_GATEWAY_ROUTE_PREFIX = "/model/v1";
@@ -52,12 +53,20 @@ export function modelGatewayClient(options: { adminUrl?: string; home?: string }
 
 /**
  * The model base URL a container should use: the Worker-reported gateway address when the Worker
- * configures one, otherwise the Service-host gateway for the same-host Worker. Loopback addresses
- * are rewritten to Docker's host gateway, which Worker containers map.
+ * configures one, otherwise the Service-host gateway for the same-host Worker, or the Service's
+ * default `modelGateway.publicUrl` (or `LUNA_MODEL_GATEWAY_PUBLIC_URL`) for remote Workers.
+ * Loopback addresses are rewritten to Docker's host gateway, which Worker containers map.
  */
-export function containerModelBaseUrl(prepared: { env: Record<string, string>; local: boolean } | undefined): string {
+export function containerModelBaseUrl(
+  prepared: { env: Record<string, string>; local: boolean } | undefined,
+  options: { publicUrl?: string } = {},
+): string {
   const reported = prepared?.env.LUNA_MODEL_GATEWAY_URL;
-  const base = reported ?? (prepared?.local ? config.modelGateway.modelUrl : undefined);
+  const envPublicUrl = process.env.LUNA_MODEL_GATEWAY_PUBLIC_URL?.trim();
+  const publicUrl = options.publicUrl
+    ?? config.modelGateway.publicUrl
+    ?? (envPublicUrl ? ModelGatewayOriginUrl.parse(envPublicUrl) : undefined);
+  const base = reported ?? (prepared ? (prepared.local ? config.modelGateway.modelUrl : publicUrl) : undefined);
   if (!base) throw new ExecutionError(409, "model_gateway_not_configured_for_worker");
   const url = new URL(base);
   if (["127.0.0.1", "localhost", "0.0.0.0", "[::1]", "::1"].includes(url.hostname)) url.hostname = "host.docker.internal";

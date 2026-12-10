@@ -3,6 +3,7 @@ import type { ModelProviderReference } from "@luna/runner-protocol";
 import type { DrizzleDB } from "@/data";
 import { runnerJobs } from "@/data/schema";
 import { AgentStore } from "@/agents/agent-store";
+import { resolveModelGatewayPublicUrl } from "@/platform/platform-settings-store";
 import { containerModelBaseUrl, modelGatewayClient, type ModelGatewayClient } from "./gateway-client";
 import { gatewayModelEnv } from "./service";
 
@@ -16,7 +17,8 @@ export class ModelJobGrants {
 
   async issue(input: { jobId: string; agentId: string; runnerContextId: string; reference: ModelProviderReference; model: string;
     expiresAt: number; prepared: { env: Record<string, string>; local: boolean } | undefined }): Promise<Record<string, string>> {
-    const baseUrl = containerModelBaseUrl(input.prepared);
+    const publicUrl = resolveModelGatewayPublicUrl(this.db);
+    const baseUrl = containerModelBaseUrl(input.prepared, ...(publicUrl ? [{ publicUrl }] : []));
     const ownerId = new AgentStore(this.db).get(input.agentId).ownerAccountId;
     const issued = await this.gateway.call<{ apiKey: string }>("POST", "/v1/grants", {
       grantId: input.jobId, ownerId, reference: input.reference, model: input.model,

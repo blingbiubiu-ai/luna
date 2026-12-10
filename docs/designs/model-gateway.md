@@ -90,8 +90,12 @@ unchanged. Upstream credentials never enter a Runner.
 `OPENAI_BASE_URL` is the gateway's model listener as the container sees it: the
 Worker's configured `modelGatewayUrl` (reported with context preparation as
 `LUNA_MODEL_GATEWAY_URL`), or, for the same-host Worker, `modelGateway.modelUrl`
-with loopback rewritten to `host.docker.internal`. A remote Worker without
-`modelGatewayUrl` fails with `model_gateway_not_configured_for_worker`.
+with loopback rewritten to `host.docker.internal`, or, for remote Workers without
+`modelGatewayUrl`, the platform-wide default configured in Dashboard Platform
+Settings (`platform_settings.general.modelGatewayPublicUrl`, falling back to
+`modelGateway.publicUrl` in `config.yaml` or `LUNA_MODEL_GATEWAY_PUBLIC_URL`). A
+remote Worker with neither `modelGatewayUrl` nor a Service-level default fails
+with `model_gateway_not_configured_for_worker`.
 
 Each request checks the key's record and expiry and the referenced login, so keys
 keep working while Service is down. Service revokes a key when its Job's event stream

@@ -69,9 +69,10 @@ gateway on the Service host: install `deploy/systemd/luna-model-gateway.service`
 next to `luna.service` (`systemctl enable --now luna-model-gateway`). Containers of the
 same-host Worker reach it through the Docker host gateway without configuration. A
 remote Worker needs a route to port 8095 — for example a reverse-proxy rule that
-forwards `/model/` to `127.0.0.1:8095` — and either a Service-level default
-`modelGateway.publicUrl` in `config.yaml` (or `LUNA_MODEL_GATEWAY_PUBLIC_URL` in
-Service's environment) or a per-Worker `modelGatewayUrl` override in `worker.json`
+forwards `/model/` to `127.0.0.1:8095` — and either a platform-wide default in
+Dashboard Platform Settings (`general.modelGatewayPublicUrl`, or
+`modelGateway.publicUrl` in `config.yaml` / `LUNA_MODEL_GATEWAY_PUBLIC_URL`) or
+a per-Worker `modelGatewayUrl` override in `worker.json`
 (such as `https://luna.example.com`). Without either, plugin-model Jobs on that Worker fail
 with `model_gateway_not_configured_for_worker`. Updating Service does not restart the
 gateway; restart it only when updating the gateway bundle or plugin releases. Use an HTTPS Service origin without path,

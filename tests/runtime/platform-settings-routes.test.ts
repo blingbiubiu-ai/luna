@@ -142,6 +142,7 @@ test("only administrators read or change platform settings; members read only th
     };
     expect(savedGeneralJson.platform.general).toEqual({
       publicBaseUrl: "http://10.37.108.127:8090",
+      modelGatewayPublicUrl: "",
       timezone: "Asia/Singapore",
       artifactSignedUrlTtlMs: 24 * 3_600_000,
       inviteOnlyRegistration: false,
@@ -160,6 +161,7 @@ test("only administrators read or change platform settings; members read only th
     const mergedPlatform = new PlatformSettingsStore(db).get();
     expect(mergedPlatform.general).toEqual({
       publicBaseUrl: "http://10.37.108.127:8090",
+      modelGatewayPublicUrl: "",
       timezone: "Asia/Singapore",
       artifactSignedUrlTtlMs: 24 * 3_600_000,
       inviteOnlyRegistration: false,
@@ -389,6 +391,7 @@ test("PlatformSettingsStore.patch preserves omitted sibling fields instead of re
     });
     expect(afterInviteToggle.general).toEqual({
       publicBaseUrl: "http://10.37.108.127:8090",
+      modelGatewayPublicUrl: "",
       timezone: "Asia/Singapore",
       artifactSignedUrlTtlMs: 604_800_000,
       inviteOnlyRegistration: true,
@@ -398,12 +401,14 @@ test("PlatformSettingsStore.patch preserves omitted sibling fields instead of re
     const afterGeneralSave = store.patch({
       general: {
         publicBaseUrl: "https://luna.example.com",
+        modelGatewayPublicUrl: "http://10.37.108.127:8095/",
         timezone: "UTC",
         artifactSignedUrlTtlMs: 86_400_000,
       },
     });
     expect(afterGeneralSave.general).toEqual({
       publicBaseUrl: "https://luna.example.com",
+      modelGatewayPublicUrl: "http://10.37.108.127:8095",
       timezone: "UTC",
       artifactSignedUrlTtlMs: 86_400_000,
       inviteOnlyRegistration: true,

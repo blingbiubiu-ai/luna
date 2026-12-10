@@ -45,6 +45,24 @@ export function normalizePublicOriginUrl(raw: string): string | null {
   return parsed.origin;
 }
 
+export function normalizeGatewayOriginUrl(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return null;
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return null;
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+}
+
 const PublicBaseUrlField = z
   .string()
   .trim()
@@ -60,6 +78,21 @@ const PublicBaseUrlField = z
     return normalized;
   });
 
+const ModelGatewayPublicUrlField = z
+  .string()
+  .trim()
+  .transform((value, ctx) => {
+    const normalized = normalizeGatewayOriginUrl(value);
+    if (normalized === null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "模型网关对外地址必须是合法的 http(s) 地址（不含用户名、密码、查询参数或锚点）。",
+      });
+      return z.NEVER;
+    }
+    return normalized;
+  });
+
 const TimezoneField = z
   .string()
   .trim()
@@ -69,6 +102,7 @@ const TimezoneField = z
 export const PlatformGeneralSettings = z
   .object({
     publicBaseUrl: PublicBaseUrlField.default(""),
+    modelGatewayPublicUrl: ModelGatewayPublicUrlField.default(""),
     timezone: TimezoneField.default(defaultSystemTimezone),
     artifactSignedUrlTtlMs: z
       .number()
@@ -382,6 +416,18 @@ export function resolvePublicBaseUrl(
     }
   }
   return "";
+}
+
+export function resolveModelGatewayPublicUrl(db?: DrizzleDB): string | undefined {
+  if (db === undefined) {
+    return undefined;
+  }
+  try {
+    const configured = new PlatformSettingsStore(db).get().general.modelGatewayPublicUrl;
+    return configured || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function resolveArtifactSignedUrlTtlMs(db?: DrizzleDB): number {

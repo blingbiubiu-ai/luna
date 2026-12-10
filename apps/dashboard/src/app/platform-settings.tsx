@@ -35,6 +35,7 @@ export interface FeishuAuthUpdate {
 
 export interface PlatformGeneralSettings {
   publicBaseUrl: string;
+  modelGatewayPublicUrl?: string;
   timezone: string;
   artifactSignedUrlTtlMs: number;
 }
@@ -143,6 +144,18 @@ function isValidRootUrl(raw: string): boolean {
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
     if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
     return parsed.pathname === "/" || parsed.pathname === "";
+  } catch {
+    return false;
+  }
+}
+
+function isValidGatewayUrl(raw: string): boolean {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return true;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    return !parsed.username && !parsed.password && !parsed.search && !parsed.hash;
   } catch {
     return false;
   }
@@ -362,6 +375,9 @@ export function GeneralSettingsForm({
   readonly onSave: (value: PlatformGeneralSettings) => void;
 }) {
   const [publicBaseUrl, setPublicBaseUrl] = useState(settings.publicBaseUrl);
+  const [modelGatewayPublicUrl, setModelGatewayPublicUrl] = useState(
+    settings.modelGatewayPublicUrl ?? "",
+  );
   const [timezone, setTimezone] = useState(settings.timezone);
   const [artifactTtlHours, setArtifactTtlHours] = useState(
     String(Math.max(1, Math.round(settings.artifactSignedUrlTtlMs / 3_600_000))),
@@ -370,6 +386,7 @@ export function GeneralSettingsForm({
 
   const currentOrigin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8090";
   const urlValid = isValidRootUrl(publicBaseUrl);
+  const gatewayUrlValid = isValidGatewayUrl(modelGatewayPublicUrl);
   const tzValid = isValidTimezone(timezone);
   const parsedTtlHours = intInRange(artifactTtlHours, 1, 8760);
   const disabled = !canEdit || saving;
@@ -419,6 +436,20 @@ export function GeneralSettingsForm({
             )}
           </span>
         </label>
+        <label className="space-y-1 text-sm sm:col-span-2">
+          <span className="font-medium">模型网关对外地址</span>
+          <Input
+            value={modelGatewayPublicUrl}
+            disabled={disabled}
+            placeholder="https://luna.example.com 或 http://10.37.108.127:8095"
+            aria-invalid={!gatewayUrlValid}
+            data-testid="platform-model-gateway-public-url"
+            onChange={(event) => edit(setModelGatewayPublicUrl)(event.target.value)}
+          />
+          <span className="block text-xs text-muted-foreground">
+            供未单独配置 <code className="font-mono">modelGatewayUrl</code> 的远程 Worker 访问模型网关（无需带 <code className="font-mono">/model/v1</code> 后缀；本机 Worker 仍直连宿主网关）。
+          </span>
+        </label>
         <label className="space-y-1 text-sm">
           <span className="font-medium">默认时区</span>
           <Input
@@ -455,13 +486,14 @@ export function GeneralSettingsForm({
         canEdit={canEdit}
         saving={saving}
         touched={touched}
-        valid={urlValid && tzValid && parsedTtlHours !== null}
+        valid={urlValid && gatewayUrlValid && tzValid && parsedTtlHours !== null}
         error={error}
         saved={saved}
         testId="platform-general-save"
         onSave={() =>
           onSave({
             publicBaseUrl: publicBaseUrl.trim().replace(/\/+$/, ""),
+            modelGatewayPublicUrl: modelGatewayPublicUrl.trim().replace(/\/+$/, ""),
             timezone: timezone.trim(),
             artifactSignedUrlTtlMs: parsedTtlHours! * 3_600_000,
           })

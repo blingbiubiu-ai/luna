@@ -84,6 +84,20 @@ export const SandboxConfig = z
   .strict();
 export interface SandboxConfig extends z.infer<typeof SandboxConfig> {}
 
+export const ModelGatewayOriginUrl = z.url().refine(
+  (value) => {
+    const url = new URL(value);
+    return (
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      (url.protocol === "https:" || url.protocol === "http:")
+    );
+  },
+  "HTTP(S) gateway origin required",
+);
+
 /** The separately run model gateway (`luna-model-gateway`), on the Service host. */
 export const ModelGatewayConfig = z
   .object({
@@ -91,6 +105,8 @@ export const ModelGatewayConfig = z
     adminUrl: z.url().default("http://127.0.0.1:8096"),
     /** Model listener as seen from the Service host; containers of the local Worker reach it through the Docker host gateway. */
     modelUrl: z.url().default("http://127.0.0.1:8095"),
+    /** Default gateway origin for remote Workers that do not configure their own `modelGatewayUrl`. */
+    publicUrl: ModelGatewayOriginUrl.optional(),
     /** Gateway home holding `admin.token`; defaults to `<Luna home>/model-gateway`. */
     home: z.string().min(1).optional(),
   })
