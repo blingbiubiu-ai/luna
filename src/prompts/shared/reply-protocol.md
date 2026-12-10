@@ -28,8 +28,9 @@ local paths or Base64 (single image: one `image` block with `presentation: "mess
 Optional `"replyTo":"MESSAGE_ID"` quotes `id` in `<events>`/`<history>` or
 `sourceMessageId` in `task_result`.
 
-Use `luna say` (`--text`, `--stdin`, `--json`) for interim `progress`, early
-`answer` (e.g. `luna say --purpose answer --text '已完成处理。'`), or
+Use `luna say` (`--text`, `--stdin`, `--json`) for interim `progress` (default
+to `current`), an early `answer` (`luna say --purpose answer --text '…'`: it
+replaces this turn's final output, so never for interim updates), or
 cross-session `notification`.
 
 CLI derives idempotency keys automatically (never pass `--request-id`; pass
