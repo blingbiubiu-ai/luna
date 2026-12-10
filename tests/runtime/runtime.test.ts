@@ -56,7 +56,7 @@ import {
   stopAgentRuntime,
 } from "../../src";
 import { AccessTokenService } from "../../src/server/auth/access-token-service";
-import { AccountStore } from "../../src/identity/account-store";
+import { AccountStore, SUPER_ADMIN_ACCOUNT_ID } from "../../src/identity/account-store";
 import { normalizedInboundFromDirectCallForTest } from "./support/direct-call-inbound-adapter";
 import { createDeterministicMainRunner } from "./test-main-runner";
 
@@ -724,12 +724,8 @@ describe("agent runtime package shell", () => {
         nextActions: [],
       });
       expect(taskResults[0]?.conclusion).toBeUndefined();
-      expect(taskResults[0]?.evidenceSummary).toContain(
-        "Started mock runner.",
-      );
-      expect(taskResults[0]?.evidenceSummary).toContain(
-        "Completed mock runner.",
-      );
+      // Evidence carries runner steps and failures only; lifecycle started/completed events are not evidence.
+      expect(taskResults[0]?.evidenceSummary).toEqual([]);
       expect(taskResults[0]?.artifactIds).toContain(
         reportArtifact?.id,
       );
@@ -1697,12 +1693,10 @@ describe("agent runtime package shell", () => {
             headers: { cookie },
           }),
         );
-        // Channels belong to Agents: without an Agent scope only a platform administrator sees them.
-        const ordinary = await status();
-        expect(ordinary.status).toBe(200);
-        expect(await ordinary.json()).toMatchObject({ status: "ok", channels: [] });
+        // Dashboard-token login is the built-in super administrator, which sees every channel.
+        // Non-administrator scoping is covered by runtime-status-scope.test.ts.
         const session = await (await server.app.fetch(new Request("http://luna.test/api/auth/session", { headers: { cookie } }))).json() as { account: { id: string } };
-        fixturePlatformAdmin(statusDb.db, session.account.id);
+        expect(session.account.id).toBe(SUPER_ADMIN_ACCOUNT_ID);
         const response = await status();
 
         expect(response.status).toBe(200);
@@ -2519,6 +2513,90 @@ describe("agent runtime lifecycle boundaries", () => {
                 open_id: "ou_reporter_1",
                 user_id: "user_reporter_1",
                 union_id: "on_reporter_1",
+                tenant_key: "tenant-mention",
+              },
+            }),
+          }),
+        ],
+      }),
+    ]);
+  });
+
+  test("Feishu message channel accepts null provider ids from apps without user_id scope", async () => {
+    const channel = new FeishuMessageChannel(
+      "test-feishu",
+      {
+        chatId: "chat-id",
+        appId: "cli_0000000000000000",
+        appSecret: "app-secret",
+      },
+    );
+    const inboundMessages: NormalizedInboundMessage[] = [];
+    (channel as unknown as { _client: unknown })._client = {
+      im: {
+        v1: {
+          messageReaction: {
+            async create(): Promise<unknown> {
+              return { data: { reaction_id: "reaction-1" } };
+            },
+          },
+        },
+      },
+    };
+    await channel.subscribeInbound(async (message) => {
+      inboundMessages.push(message);
+    });
+
+    await (
+      channel as unknown as {
+        _handleMessageReceive(input: unknown): Promise<void>;
+      }
+    )._handleMessageReceive({
+      sender: {
+        sender_id: {
+          open_id: "ou_user_1",
+          user_id: null,
+          union_id: "on_user_1",
+        },
+        sender_type: "user",
+        tenant_key: "tenant-1",
+      },
+      message: {
+        message_id: "om_message_null_ids",
+        create_time: "1780370000000",
+        chat_id: "oc_chat_1",
+        chat_type: "group",
+        message_type: "text",
+        mentions: [
+          {
+            key: "@_user_1",
+            id: { open_id: "ou_reporter_1", user_id: null, union_id: null },
+            name: "Reporter",
+            tenant_key: "tenant-mention",
+          },
+        ],
+        content: JSON.stringify({ text: "@_user_1 在吗" }),
+      },
+    });
+
+    expect(inboundMessages).toEqual([
+      expect.objectContaining({
+        id: "om_message_null_ids",
+        sender: expect.objectContaining({
+          externalId: "ou_user_1",
+          providerIds: {
+            open_id: "ou_user_1",
+            union_id: "on_user_1",
+            tenant_key: "tenant-1",
+          },
+        }),
+        text: "@Reporter 在吗",
+        mentions: [
+          expect.objectContaining({
+            target: expect.objectContaining({
+              externalId: "ou_reporter_1",
+              providerIds: {
+                open_id: "ou_reporter_1",
                 tenant_key: "tenant-mention",
               },
             }),

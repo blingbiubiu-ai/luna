@@ -3817,11 +3817,12 @@ function normalizeSurfaceKind(
 }
 
 function compactStringRecord(
-  input: Record<string, string | undefined>,
+  input: Record<string, string | null | undefined>,
 ): Record<string, string> | undefined {
+  // Feishu sends null for ids the app lacks scope to read, e.g. user_id.
   const entries = Object.entries(input).filter(
     (entry): entry is [string, string] =>
-      entry[1] !== undefined && entry[1].length > 0,
+      typeof entry[1] === "string" && entry[1].length > 0,
   );
   return entries.length === 0 ? undefined : Object.fromEntries(entries);
 }
