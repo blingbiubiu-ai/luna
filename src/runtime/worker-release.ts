@@ -170,7 +170,84 @@ fi
 log "检查运行环境 (Docker / Bun)..."
 command -v curl >/dev/null 2>&1 || fail "未找到 curl，请先安装 curl"
 command -v docker >/dev/null 2>&1 || fail "未找到 docker，请先安装 Docker 并确保当前用户有权访问 Docker"
-docker info >/dev/null 2>&1 || fail "无法连接 Docker daemon，请确认 Docker 已启动且当前用户有权限执行 docker 命令"
+DOCKER_BIN="$(command -v docker)"
+
+has_interactive_tty() {
+  [[ -t 1 || -t 2 ]] && [[ -r /dev/tty && -w /dev/tty ]]
+}
+
+NEED_SG_DOCKER="0"
+run_with_docker_group() {
+  if [[ "$NEED_SG_DOCKER" == "1" ]]; then
+    local cmd=""
+    printf -v cmd '%q ' "$@"
+    sg docker -c "$cmd"
+  else
+    "$@"
+  fi
+}
+
+run_docker() {
+  run_with_docker_group docker "$@"
+}
+
+ensure_docker_access() {
+  local err=""
+  if err="$(docker info 2>&1 >/dev/null)"; then
+    return 0
+  fi
+
+  if [[ "$(uname -s)" == "Linux" ]] && printf '%s' "$err" | grep -qi "permission denied"; then
+    local cur_user="\${USER:-$(id -un)}"
+    if id -nG "$cur_user" 2>/dev/null | tr ' ' '\\n' | grep -qx "docker" && command -v sg >/dev/null 2>&1; then
+      if sg docker -c "docker info" >/dev/null 2>&1; then
+        log "检测到当前会话尚未激活 docker 组权限，将自动通过 sg docker 执行..."
+        NEED_SG_DOCKER="1"
+        return 0
+      fi
+    fi
+
+    if command -v sudo >/dev/null 2>&1 && getent group docker >/dev/null 2>&1; then
+      if sudo -n usermod -aG docker "$cur_user" >/dev/null 2>&1; then
+        log "已自动将用户 $cur_user 加入 docker 组。"
+        if command -v sg >/dev/null 2>&1 && sg docker -c "docker info" >/dev/null 2>&1; then
+          NEED_SG_DOCKER="1"
+          return 0
+        fi
+      elif has_interactive_tty; then
+        log "当前用户 ($cur_user) 无权限访问 Docker，尝试自动加入 docker 组（可能需要输入 sudo 密码）..."
+        if sudo usermod -aG docker "$cur_user" </dev/tty; then
+          log "已将用户 $cur_user 加入 docker 组。"
+          if command -v sg >/dev/null 2>&1 && sg docker -c "docker info" >/dev/null 2>&1; then
+            NEED_SG_DOCKER="1"
+            return 0
+          fi
+        fi
+      fi
+    fi
+
+    fail "当前用户 ($cur_user) 无权限访问 Docker。请执行以下命令后重试：
+  sudo usermod -aG docker $cur_user && newgrp docker"
+  fi
+
+  fail "无法连接 Docker daemon，请确认 Docker 已启动：
+$err"
+}
+
+extract_image_registry() {
+  local img="$1"
+  local first=""
+  if [[ "$img" == */* ]]; then
+    first="\${img%%/*}"
+    if [[ "$first" == *.* || "$first" == *:* || "$first" == "localhost" ]]; then
+      printf '%s' "$first"
+      return 0
+    fi
+  fi
+  return 0
+}
+
+ensure_docker_access
 
 BUN_BIN=""
 if command -v bun >/dev/null 2>&1; then
@@ -212,9 +289,31 @@ fi
 [[ -n "$IMAGE" ]] || fail "未解析到目标镜像地址，请通过 --image 指定"
 
 log "拉取容器镜像: $IMAGE ..."
-if ! docker pull "$IMAGE"; then
-  fail "拉取镜像失败: $IMAGE。如果是私有镜像仓库，请先执行 docker login 后重新运行本脚本。"
+PULL_LOG="$(mktemp)"
+if ! run_docker pull "$IMAGE" 2>&1 | tee "$PULL_LOG"; then
+  REGISTRY="$(extract_image_registry "$IMAGE")"
+  LOGIN_CMD="docker login\${REGISTRY:+ $REGISTRY}"
+  if grep -qiE "unauthorized|denied|authentication required|no basic auth credentials" "$PULL_LOG"; then
+    rm -f "$PULL_LOG"
+    if has_interactive_tty; then
+      log "镜像仓库需要登录，正在启动 $LOGIN_CMD（请输入账号密码或 Token）..."
+      if [[ -n "$REGISTRY" ]]; then
+        run_docker login "$REGISTRY" </dev/tty >/dev/tty 2>&1 || fail "Docker 登录失败，请手动执行 \`$LOGIN_CMD\` 后重试。"
+      else
+        run_docker login </dev/tty >/dev/tty 2>&1 || fail "Docker 登录失败，请手动执行 \`$LOGIN_CMD\` 后重试。"
+      fi
+      log "登录成功，重新拉取镜像: $IMAGE ..."
+      run_docker pull "$IMAGE" || fail "拉取镜像失败: $IMAGE"
+    else
+      fail "拉取镜像失败（需要登录仓库）: $IMAGE。请先执行以下命令后重试：
+  $LOGIN_CMD"
+    fi
+  else
+    rm -f "$PULL_LOG"
+    fail "拉取镜像失败: $IMAGE"
+  fi
 fi
+rm -f "$PULL_LOG"
 
 BIN_DIR="$WORKER_HOME/bin"
 RELEASES_DIR="$BIN_DIR/releases"
@@ -259,7 +358,14 @@ cat > "$BIN_DIR/luna-worker-run.sh" <<EOF
 set -u
 export LUNA_WORKER_HOME="$WORKER_HOME"
 export LUNA_WORKER_MANAGED="1"
-export PATH="$(dirname "$BUN_BIN"):/usr/local/bin:/usr/bin:/bin:\\$PATH"
+export PATH="$(dirname "$BUN_BIN"):$(dirname "$DOCKER_BIN"):/opt/homebrew/bin:/usr/local/bin:\\$PATH:/usr/bin:/bin"
+if [[ "\\\${LUNA_WORKER_SG_REEXEC:-0}" != "1" ]] && [[ "\\$(uname -s)" == "Linux" ]] && command -v sg >/dev/null 2>&1; then
+  if ! docker info >/dev/null 2>&1 && sg docker -c "docker info" >/dev/null 2>&1; then
+    export LUNA_WORKER_SG_REEXEC="1"
+    printf -v _LUNA_SELF_CMD '%q' "\\$0"
+    exec sg docker -c "exec \\$_LUNA_SELF_CMD"
+  fi
+fi
 FAIL_FILE="$BIN_DIR/.quick-fail-count"
 START_TS="\\$(date +%s)"
 "$BUN_BIN" "$BIN_DIR/current/luna-worker.js" start --home "$WORKER_HOME"
@@ -290,7 +396,7 @@ if [[ ! -f "$WORKER_HOME/worker.json" ]]; then
   if [[ "$IMAGE" == "$MANIFEST_IMAGE" ]]; then
     INIT_ARGS+=(--variant "$VARIANT")
   fi
-  "$BIN_DIR/luna-worker" "\${INIT_ARGS[@]}"
+  run_with_docker_group "$BIN_DIR/luna-worker" "\${INIT_ARGS[@]}"
 else
   log "检测到已有 $WORKER_HOME/worker.json，保留本地配置。"
 fi
@@ -303,8 +409,11 @@ elif [[ ! -f "$WORKER_HOME/binding.json" ]]; then
 fi
 
 if [[ "$INSTALL_SERVICE" == "1" ]]; then
+  SERVICE_MODE="nohup"
+  LOG_HINT="$LOGS_DIR/worker.log"
   OS="$(uname -s)"
   if [[ "$OS" == "Darwin" ]]; then
+    SERVICE_MODE="launchd"
     PLIST_DIR="\$HOME/Library/LaunchAgents"
     mkdir -p "$PLIST_DIR"
     LABEL="com.luna.worker"
@@ -364,11 +473,28 @@ RestartSec=3
 [Install]
 WantedBy=default.target
 EOF
+      SERVICE_MODE="systemd-user"
+      LOG_HINT="journalctl --user -u luna-worker.service -n 50 --no-pager"
       log "注册并启动 systemd 用户服务 (luna-worker.service)..."
       systemctl --user daemon-reload
       systemctl --user enable --now luna-worker.service
       systemctl --user restart luna-worker.service
+      if command -v loginctl >/dev/null 2>&1; then
+        CUR_USER="\${USER:-$(id -un)}"
+        LINGER_STATE="$(loginctl show-user "$CUR_USER" -p Linger --value 2>/dev/null || true)"
+        if [[ "$LINGER_STATE" != "yes" ]]; then
+          if loginctl enable-linger "$CUR_USER" >/dev/null 2>&1; then
+            log "已自动开启用户常驻 (loginctl enable-linger $CUR_USER)，退出 SSH 后 Worker 将保持运行。"
+          elif command -v sudo >/dev/null 2>&1 && sudo -n loginctl enable-linger "$CUR_USER" >/dev/null 2>&1; then
+            log "已自动开启用户常驻 (loginctl enable-linger $CUR_USER)，退出 SSH 后 Worker 将保持运行。"
+          else
+            log "提示: 未能自动开启 linger，退出 SSH 后用户服务可能被停止。建议执行: sudo loginctl enable-linger $CUR_USER"
+          fi
+        fi
+      fi
     elif command -v systemctl >/dev/null 2>&1 && [[ "$(id -u)" -eq 0 ]]; then
+      SERVICE_MODE="systemd-system"
+      LOG_HINT="journalctl -u luna-worker.service -n 50 --no-pager"
       cat > "/etc/systemd/system/luna-worker.service" <<EOF
 [Unit]
 Description=Luna Docker Worker
@@ -402,7 +528,7 @@ EOF
   log "等待 Worker 就绪..."
   READY="0"
   for _ in $(seq 1 20); do
-    if "$BIN_DIR/luna-worker" status --home "$WORKER_HOME" >/dev/null 2>&1; then
+    if run_with_docker_group "$BIN_DIR/luna-worker" status --home "$WORKER_HOME" >/dev/null 2>&1; then
       READY="1"
       break
     fi
@@ -413,9 +539,19 @@ EOF
     log "  版本: $WORKER_VERSION"
     log "  镜像: $IMAGE"
     log "  目录: $WORKER_HOME"
-    log "  日志: $LOGS_DIR/worker.log"
+    log "  日志: $LOG_HINT"
   else
-    log "Worker 已启动，但暂未通过本地健康检查。请查看日志: $LOGS_DIR/worker.log"
+    log "Worker 已启动，但暂未通过本地健康检查。查看日志: $LOG_HINT"
+    if [[ "$SERVICE_MODE" == "systemd-user" ]]; then
+      log "最近服务日志："
+      journalctl --user -u luna-worker.service -n 20 --no-pager >&2 || true
+    elif [[ "$SERVICE_MODE" == "systemd-system" ]]; then
+      log "最近服务日志："
+      journalctl -u luna-worker.service -n 20 --no-pager >&2 || true
+    elif [[ -f "$LOGS_DIR/worker.log" ]]; then
+      log "最近服务日志："
+      tail -n 20 "$LOGS_DIR/worker.log" >&2 || true
+    fi
   fi
 else
   log "初始化与绑定完成（已跳过服务注册）。启动命令: $BIN_DIR/luna-worker-run.sh"
