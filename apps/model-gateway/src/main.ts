@@ -1,3 +1,4 @@
+#!/usr/bin/env bun
 import { join } from "node:path";
 import { openExecutionDatabase } from "@luna/execution-store";
 import { DEFAULT_GATEWAY_ADMIN_PORT, DEFAULT_GATEWAY_MODEL_PORT, ensureAdminToken, gatewayHome } from "./config";

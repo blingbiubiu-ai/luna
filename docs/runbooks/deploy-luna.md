@@ -11,6 +11,7 @@ outside the public repository.
 | Component | Responsibility | Requirements |
 | --- | --- | --- |
 | Service | Dashboard, APIs, authorization, business data and embedded Runtime | Bun, Service bundle and Dashboard assets |
+| Model Gateway | Plugin-model logins, per-Job keys and model proxy (`luna-model-gateway`, independent of Service restarts) | Bun and Model Gateway bundle on the Service host |
 | Worker | Local execution configuration, Docker and outbound Service connection | Bun, Worker bundle and Runner image |
 | Executor/Runner | Containerized execution | Executor and `luna` CLI ship inside the Worker bundle; system tools come from the Runner image |
 
@@ -68,8 +69,10 @@ gateway on the Service host: install `deploy/systemd/luna-model-gateway.service`
 next to `luna.service` (`systemctl enable --now luna-model-gateway`). Containers of the
 same-host Worker reach it through the Docker host gateway without configuration. A
 remote Worker needs a route to port 8095 — for example a reverse-proxy rule that
-forwards `/model/` to `127.0.0.1:8095` — and `modelGatewayUrl` in its `worker.json`
-(such as `https://luna.example.com`). Without it, plugin-model Jobs on that Worker fail
+forwards `/model/` to `127.0.0.1:8095` — and either a Service-level default
+`modelGateway.publicUrl` in `config.yaml` (or `LUNA_MODEL_GATEWAY_PUBLIC_URL` in
+Service's environment) or a per-Worker `modelGatewayUrl` override in `worker.json`
+(such as `https://luna.example.com`). Without either, plugin-model Jobs on that Worker fail
 with `model_gateway_not_configured_for_worker`. Updating Service does not restart the
 gateway; restart it only when updating the gateway bundle or plugin releases. Use an HTTPS Service origin without path,
 query or fragment, such as `https://luna.example.com`. Docker Desktop uses
@@ -92,9 +95,10 @@ bun run build
 ```
 
 Outputs include `dist/luna-client.js`, `dist/luna-service.js`,
-`dist/luna-worker.js` and `apps/dashboard/dist/`. Service needs its bundle and
+`dist/luna-worker.js`, `dist/luna-model-gateway.js` and `apps/dashboard/dist/`.
+Service needs its bundle, the model gateway bundle (for plugin models) and
 static resources. A remote Worker can receive only its Worker bundle and final
-Runner image; it does not need Dashboard or a Service process.
+Runner image; it does not need Dashboard, Model Gateway or a Service process.
 
 Build a versioned public Runner image on a Docker host:
 
@@ -160,15 +164,18 @@ Existing configuration returns `configuration_exists`. Do not repeat init during
 routine upgrades. Set execution resource limits and concurrency to match the
 host before sending real work.
 
-Install and start the supplied unit:
+Install and start the supplied units (`luna.service` declares `Wants=luna-model-gateway.service`, so starting Service also starts the model gateway while restarting Service leaves the gateway untouched):
 
 ```bash
+sudo install -m 0644 /opt/luna/deploy/systemd/luna-model-gateway.service /etc/systemd/system/luna-model-gateway.service
 sudo install -m 0644 /opt/luna/deploy/systemd/luna.service /etc/systemd/system/luna.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now luna.service
-sudo systemctl status luna.service --no-pager
+sudo systemctl enable --now luna-model-gateway.service luna.service
+sudo systemctl status luna-model-gateway.service luna.service --no-pager
 curl --fail http://127.0.0.1:8090/api/health
 ```
+
+Confirm `/api/health` reports `"status":"ok"` and `"modelGateway":"up"`.
 
 Configure an HTTPS proxy to loopback Service and forward WebSocket Upgrade.
 A unique Dashboard token is required even when the service listener is loopback.
@@ -294,6 +301,7 @@ a consistent snapshot of databases, keys, configuration, artifacts and work data
 | Service secrets and configuration | `/var/lib/luna/.env`, `config.yaml`, master key |
 | Service business data and files | `/var/lib/luna/data/`, artifact and knowledge directories |
 | Runtime configuration and state | `/var/lib/luna/runtime/` |
+| Model gateway state and secrets | `/var/lib/luna/model-gateway/` (`gateway.sqlite*`, `secrets/master.key`, `admin.token`) |
 | Worker connection and local settings | `worker.json`, `binding.json`, `.env` |
 | Worker execution and work data | `worker.sqlite*`, `agents/`, project directories |
 

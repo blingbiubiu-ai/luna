@@ -37,8 +37,12 @@ admin token from the same file (`modelGateway.home`, `modelGateway.adminUrl`,
 Service never proxies model traffic and opens no new external port. A stopped
 gateway makes plugin-model Jobs fail at credential delivery with a clear error;
 other Service functions and ordinary gateway Profiles are unaffected. The gateway is
-a single instance, restarted by systemd; its own updates and plugin release changes
-do interrupt model calls.
+a single instance, restarted by systemd; `luna.service` declares a soft
+`Wants=luna-model-gateway.service` / `After=luna-model-gateway.service` dependency
+so starting Service starts the gateway automatically while restarting Service does
+not restart it. Service also reports gateway reachability (`"up"` / `"down"`) in
+`/api/health` and logs a startup warning when the gateway is unreachable. Its own
+updates and plugin release changes do interrupt model calls.
 
 ## Logins and accounts
 

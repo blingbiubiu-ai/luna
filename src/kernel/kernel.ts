@@ -535,7 +535,10 @@ class Kernel {
     // Keys of model Jobs that ended while Service was down; a stopped gateway is checked at its next use.
     void new ModelJobGrants(this._database.db).reconcile()
       .then(result => { if (result.revoked) this._logger.info({ revoked: result.revoked }, "revoked model keys of ended jobs"); })
-      .catch(error => this._logger.warn({ err: error }, "model gateway key reconciliation skipped"));
+      .catch(error => this._logger.warn(
+        { err: error, adminUrl: config.modelGateway.adminUrl },
+        "model gateway unreachable at startup; plugin models will be unavailable until luna-model-gateway is started (systemctl start luna-model-gateway or `bun dist/luna-model-gateway.js start`)",
+      ));
   }
 
   private async _recoverExplicitTaskRuns(): Promise<void> {

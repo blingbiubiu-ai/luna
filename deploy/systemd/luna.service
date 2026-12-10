@@ -1,7 +1,7 @@
 [Unit]
 Description=Luna Agent Runtime
-After=network-online.target
-Wants=network-online.target
+After=network-online.target luna-model-gateway.service
+Wants=network-online.target luna-model-gateway.service
 
 [Service]
 Type=simple

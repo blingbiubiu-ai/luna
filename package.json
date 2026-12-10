@@ -10,7 +10,8 @@
   "bin": {
     "luna": "dist/luna-client.js",
     "luna-service": "dist/luna-service.js",
-    "luna-worker": "dist/luna-worker.js"
+    "luna-worker": "dist/luna-worker.js",
+    "luna-model-gateway": "dist/luna-model-gateway.js"
   },
   "workspaces": [
     "packages/*",
