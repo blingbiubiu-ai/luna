@@ -105,7 +105,7 @@ export const ModelGatewayConfig = z
     adminUrl: z.url().default("http://127.0.0.1:8096"),
     /** Model listener as seen from the Service host; containers of the local Worker reach it through the Docker host gateway. */
     modelUrl: z.url().default("http://127.0.0.1:8095"),
-    /** Default gateway origin for remote Workers that do not configure their own `modelGatewayUrl`. */
+    /** Public gateway origin used by remote Workers when Platform Settings does not set `general.modelGatewayPublicUrl`. */
     publicUrl: ModelGatewayOriginUrl.optional(),
     /** Gateway home holding `admin.token`; defaults to `<Luna home>/model-gateway`. */
     home: z.string().min(1).optional(),

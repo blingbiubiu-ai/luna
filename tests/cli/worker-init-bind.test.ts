@@ -44,7 +44,7 @@ test("WorkerBindingConfig accepts non-loopback HTTP and HTTPS origins and reject
   expect(WorkerBindingConfig.safeParse({ ...base, serviceUrl: "ftp://10.37.108.127:8090" }).success).toBe(false);
 });
 
-test("readWorkerLocalConfig migrates legacy hosted key out of worker.json and help omits --hosted", async () => {
+test("readWorkerLocalConfig migrates legacy hosted and modelGatewayUrl keys out of worker.json and help omits --hosted", async () => {
   const root = mkdtempSync(join(tmpdir(), "luna-migrate-hosted-"));
   try {
     const file = join(root, "worker.json");
@@ -52,14 +52,17 @@ test("readWorkerLocalConfig migrates legacy hosted key out of worker.json and he
       dataRoot: root,
       imageDigest: `sha256:${"a".repeat(64)}`,
       hosted: true,
+      modelGatewayUrl: "http://10.37.108.127:8095",
       port: 8092,
     }), { mode: 0o600 });
     const parsed = readWorkerLocalConfig(file);
     expect(parsed.dataRoot).toBe(root);
     expect("hosted" in parsed).toBe(false);
-    // Persisted file has the legacy key removed so subsequent strict reads stay clean.
+    expect("modelGatewayUrl" in parsed).toBe(false);
+    // Persisted file has the legacy keys removed so subsequent strict reads stay clean.
     const saved = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
     expect("hosted" in saved).toBe(false);
+    expect("modelGatewayUrl" in saved).toBe(false);
     expect(saved.dataRoot).toBe(root);
     // CLI help no longer advertises --hosted.
     const help = await runWorkerCli(["--help"]);

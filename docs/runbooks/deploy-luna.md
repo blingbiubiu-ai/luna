@@ -69,11 +69,11 @@ gateway on the Service host: install `deploy/systemd/luna-model-gateway.service`
 next to `luna.service` (`systemctl enable --now luna-model-gateway`). Containers of the
 same-host Worker reach it through the Docker host gateway without configuration. A
 remote Worker needs a route to port 8095 — for example a reverse-proxy rule that
-forwards `/model/` to `127.0.0.1:8095` — and either a platform-wide default in
+forwards `/model/` to `127.0.0.1:8095` — and a Service-level gateway URL in
 Dashboard Platform Settings (`general.modelGatewayPublicUrl`, or
-`modelGateway.publicUrl` in `config.yaml` / `LUNA_MODEL_GATEWAY_PUBLIC_URL`) or
-a per-Worker `modelGatewayUrl` override in `worker.json`
-(such as `https://luna.example.com`). Without either, plugin-model Jobs on that Worker fail
+`modelGateway.publicUrl` in `config.yaml` / `LUNA_MODEL_GATEWAY_PUBLIC_URL`,
+such as `https://luna.example.com`). Workers themselves do not configure gateway
+URLs. Without a Service-level gateway URL, plugin-model Jobs on remote Workers fail
 with `model_gateway_not_configured_for_worker`. Updating Service does not restart the
 gateway; restart it only when updating the gateway bundle or plugin releases. Use an HTTPS Service origin without path,
 query or fragment, such as `https://luna.example.com`. Docker Desktop uses
@@ -393,9 +393,9 @@ Worker must be upgraded together (Job requests and credentials no longer carry a
 source).
 
 1. Drain and stop Service and Workers; back up as above.
-2. The new Worker removes the retired keys `modelPort` and `modelHost` from its `worker.json` when it
-   reads the file, so Workers upgraded remotely with one-click upgrade keep starting. Add
-   `modelGatewayUrl` on Workers not on the Service host.
+2. The new Worker removes retired keys (`modelPort`, `modelHost`, `modelGatewayUrl`) from its
+   `worker.json` when it reads the file, so Workers upgraded remotely with one-click upgrade keep
+   starting. Configure the gateway's external URL once in Dashboard Platform Settings for remote Workers.
 3. Install and start `luna-model-gateway.service`, then start Service; migration
    `0019_model_gateway` runs at startup.
 4. Owners sign in to TRAE again on the Plugins page and re-select the model in each

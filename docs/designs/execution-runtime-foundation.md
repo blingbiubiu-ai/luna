@@ -2,9 +2,10 @@
 
 Plugin models are served by the separate model gateway, not by Workers. A plugin-model Job is placed
 like any other; Service adds a per-Job gateway key and base URL to its credentials, which Workers pass
-through unchanged. A Worker not on the Service host sets `modelGatewayUrl` (reported at preparation as
-`LUNA_MODEL_GATEWAY_URL`), or inherits Service's optional `modelGateway.publicUrl` default, so its
-containers can reach the gateway. See [Model Gateway](model-gateway.md).
+through unchanged. Service decides the gateway URL for every Worker: the same-host Worker uses the
+host gateway directly, and remote Workers use Service's configured public gateway URL (Dashboard
+Platform Settings `general.modelGatewayPublicUrl`, or `modelGateway.publicUrl`). Workers do not
+configure gateway addresses. See [Model Gateway](model-gateway.md).
 
 Shared execution modules are Bun workspace packages. Consumers declare
 `workspace:*` dependencies and import `@luna/runner-protocol`,

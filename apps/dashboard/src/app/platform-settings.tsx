@@ -447,7 +447,7 @@ export function GeneralSettingsForm({
             onChange={(event) => edit(setModelGatewayPublicUrl)(event.target.value)}
           />
           <span className="block text-xs text-muted-foreground">
-            供未单独配置 <code className="font-mono">modelGatewayUrl</code> 的远程 Worker 访问模型网关（无需带 <code className="font-mono">/model/v1</code> 后缀；本机 Worker 仍直连宿主网关）。
+            供远程 Worker 容器访问模型网关（无需带 <code className="font-mono">/model/v1</code> 后缀；本机 Worker 仍直连宿主网关）。
           </span>
         </label>
         <label className="space-y-1 text-sm">

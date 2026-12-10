@@ -17,11 +17,11 @@ export class ShadowPreparation {
  private readonly layouts:WorkerShadowLayouts;
  private readonly mounts:WorkerShadowMounts;
  private readonly busy=new Set<string>();
- /** Addresses the context's containers use: Service, and the model gateway when this Worker configures one. */
+ /** Addresses the context's containers use: Service. */
  private readonly env:Record<string,string>;
  constructor(private readonly db:SqlDatabase,home:string,private readonly workerId:string,
-  private readonly origin:string,token:string,modelGatewayUrl?:string){
-  this.env={LUNA_SERVICE_URL:origin,...(modelGatewayUrl ? {LUNA_MODEL_GATEWAY_URL:modelGatewayUrl.replace(/\/$/,"")} : {})};
+  private readonly origin:string,token:string){
+  this.env={LUNA_SERVICE_URL:origin};
   this.download=new WorkerResourceDownload(home,origin,token);
   this.layouts=new WorkerShadowLayouts(db,home);this.mounts=new WorkerShadowMounts(db,home);
   this.store=new ShadowPreparationStore(db);
