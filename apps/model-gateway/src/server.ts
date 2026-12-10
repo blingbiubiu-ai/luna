@@ -75,9 +75,12 @@ export function adminHandler(manager: ModelGatewayManager, token: string) {
 
 export interface GatewayListeners { model: ReturnType<typeof Bun.serve>; admin: ReturnType<typeof Bun.serve> }
 
-/** Model streams can stay silent while the upstream reasons, so the model listener has no idle timeout. */
+/**
+ * Model streams can stay silent while the upstream reasons, so the model listener has no idle timeout.
+ * Request body size on the model path is left to the upstream provider rather than capped in the gateway.
+ */
 export function startGateway(manager: ModelGatewayManager, token: string, options: { modelHost: string; modelPort: number; adminPort: number }): GatewayListeners {
-  const model = Bun.serve({ hostname: options.modelHost, port: options.modelPort, idleTimeout: 0, maxRequestBodySize: 16 * 1024 * 1024,
+  const model = Bun.serve({ hostname: options.modelHost, port: options.modelPort, idleTimeout: 0, maxRequestBodySize: Number.MAX_SAFE_INTEGER,
     fetch: request => manager.fetch(request) });
   const admin = Bun.serve({ hostname: "127.0.0.1", port: options.adminPort, idleTimeout: 120, maxRequestBodySize: MAX_BODY,
     fetch: adminHandler(manager, token) });

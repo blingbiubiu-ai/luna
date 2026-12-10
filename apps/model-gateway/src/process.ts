@@ -9,7 +9,7 @@ const init = await new Response(Bun.stdin.stream()).text();
 const {token} = JSON.parse(init);
 const module = await import(process.argv[2]);
 const adapter = await (module.createModelAdapter ?? module.default)();
-const server = Bun.serve({hostname:"127.0.0.1",port:0, idleTimeout:0, maxRequestBodySize:16*1024*1024,
+const server = Bun.serve({hostname:"127.0.0.1",port:0, idleTimeout:0, maxRequestBodySize:Number.MAX_SAFE_INTEGER,
  async fetch(request) {
   if(request.headers.get("authorization")!=="Bearer "+token) return new Response("Unauthorized",{status:401});
   try {

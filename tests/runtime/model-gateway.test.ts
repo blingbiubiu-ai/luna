@@ -115,6 +115,9 @@ test("the admin listener requires the gateway token and keys keep working throug
  // Only the gateway is involved: this is the path a container uses while Service restarts.
  const response=await fetch(`http://127.0.0.1:${listeners.model.port}/model/v1/responses`,{method:"POST",headers:{authorization:`Bearer ${issued.apiKey}`,"content-type":"application/json"},body:JSON.stringify({model:"fixture-model",input:"hi"})});
  expect(response.status).toBe(200);expect(await response.text()).toContain("LUNA_AGENT_PROFILE_OK");
+ // Large model payloads (>16 MiB, e.g. multi-screenshot contexts) are not capped by the gateway or adapter child.
+ const large=await fetch(`http://127.0.0.1:${listeners.model.port}/model/v1/responses`,{method:"POST",headers:{authorization:`Bearer ${issued.apiKey}`,"content-type":"application/json"},body:JSON.stringify({model:"fixture-model",input:"a".repeat(17*1024*1024)})});
+ expect(large.status).toBe(200);expect(await large.text()).toContain("LUNA_AGENT_PROFILE_OK");
  expect((await fetch(`http://127.0.0.1:${listeners.model.port}/v1/grants`,{headers:{authorization:`Bearer ${token}`}})).status).toBe(401);
 });
 
