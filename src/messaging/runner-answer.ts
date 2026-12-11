@@ -100,8 +100,26 @@ export function finalizeRunnerReply(
 
   const text = input.text.trim();
   if (text === "LUNA_NOTHING_TO_SEND") {
+    const failedAnswer = db
+      .select({ id: sessionCommands.id, status: sessionCommands.status, payload: sessionCommands.payload })
+      .from(sessionCommands)
+      .where(
+        and(
+          eq(sessionCommands.sessionId, input.sessionId),
+          eq(sessionCommands.originId, input.originId),
+          eq(sessionCommands.kind, "message.send"),
+        ),
+      )
+      .all()
+      .some(
+        command =>
+          command.payload.purpose === "answer" && command.status === "failed",
+      );
+    if (failedAnswer) {
+      throw new Error("Runner answer delivery failed; cannot end turn silently");
+    }
     if (!input.allowSilent) {
-      throw new Error("Runner ended a private turn without an answer");
+      throw new Error("Runner ended a turn without an answer");
     }
     return { kind: "silent" as const };
   }

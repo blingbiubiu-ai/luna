@@ -275,3 +275,20 @@ test("reply identity is explicit and invalid identity prevents command acceptanc
   expect(db.db.select().from(schema.sessionCommands).all()).toHaveLength(0);
   expect(feishu.outbound).toHaveLength(0);
 });
+
+test("dashboard messages sent into a bound Feishu group session preserve group surface kind", async () => {
+  const { ChannelDirectoryStore } = await import("../../src/channels/directory-store");
+  new ChannelDirectoryStore(db.db).upsertSurface({
+    channel: { type: "feishu", id: "test" },
+    surface: { externalId: "chat", kind: "group", displayName: "Dev Group" },
+  });
+  const res = await send(app(), "静默取消任务，不用回复", "group-dashboard-msg");
+  expect(res.status).toBe(202);
+  await ingress.waitForIdle();
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.input.type).toBe("user_messages");
+  if (calls[0]?.input.type === "user_messages") {
+    expect(calls[0].input.latestMessage.surface.kind).toBe("group");
+    expect(calls[0].input.latestMessage.addressing).toEqual({ addressedToBot: true, reason: "mention" });
+  }
+});

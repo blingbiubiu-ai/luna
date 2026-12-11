@@ -244,8 +244,7 @@ export function resolveMainAllowSilent(
   input: MainRunnerInput,
 ): boolean {
   if (input.type === "user_messages") {
-    if (input.ambient) return true;
-    return input.latestMessage.surface.kind !== "p2p";
+    return true;
   }
   if (input.type === "task_result") {
     if (!db) return false;

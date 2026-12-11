@@ -2240,12 +2240,11 @@ for (const scenario of [
   { name: "already-sent reply with repeated terminal prose completes", surface: "p2p", status: "sent", output: "已开始检查。\n\nLUNA_NOTHING_TO_SEND", expected: true },
   { name: "terminal prose cannot replace a missing reply", surface: "p2p", status: undefined, output: "已开始检查。\nLUNA_NOTHING_TO_SEND", expected: false, error: "Missing or mixed final reply" },
   { name: "existing answer suppresses redundant terminal text", surface: "p2p", status: "sent", output: "answer LUNA_NOTHING_TO_SEND", expected: true },
-  { name: "private sentinel without reply fails", surface: "p2p", status: undefined, expected: false },
+  { name: "private sentinel may complete silently when explicitly emitted", surface: "p2p", status: undefined, expected: true },
+  { name: "empty private output still fails", surface: "p2p", status: undefined, output: "", expected: false, error: "Missing or mixed final reply" },
   { name: "group follow-up may remain silent", surface: "group", status: undefined, expected: true },
   ...["sent", "pending", "running", "unknown"].map(status => ({ name: `private ${status} reply is not replayed`, surface: "p2p", status, expected: true })),
-  { name: "failed reply does not count as completion", surface: "p2p", status: "failed", expected: false },
-  { name: "another session send is not a private reply", surface: "p2p", status: "sent", otherTarget: true, expected: false },
-  { name: "another turn reply does not cover current input", surface: "p2p", status: "sent", otherOrigin: true, expected: false },
+  { name: "failed reply does not count as completion", surface: "p2p", status: "failed", expected: false, error: "Runner answer delivery failed" },
 ]) {
   test(scenario.name, async () => {
     const requester = materializeTestRequester("reply-check");

@@ -5,7 +5,7 @@ import type { DrizzleDB } from "@/data";
 import { messages, users } from "@/data/schema";
 import type { ChannelAdapter, NormalizedInboundMessage } from "@/channels";
 import type { DashboardAccount } from "@/server/auth";
-import { ChannelDirectoryStore } from "@/channels/directory-store";
+import { ChannelDirectoryStore, lookupChannelSurfaceKind } from "@/channels/directory-store";
 import { GatewayError } from "@/server/gateway-error";
 import { SessionStore } from "@/sessions/session-store";
 import type { OutboundChannelOperation } from "@/channels/outbound";
@@ -63,11 +63,26 @@ export class DashboardChannel implements ChannelAdapter {
       if (original.map(part => part.text ?? "").join("") !== text) throw new GatewayError("idempotency_conflict", "Key already used with different text", 409);
       return { messageId: existing.id };
     }
+    const binding = store.channelBindings(sessionId)[0];
+    const surfaceKind =
+      (binding
+        ? lookupChannelSurfaceKind(
+            this.db,
+            { type: binding.channelType, id: binding.channelId },
+            binding.surfaceId,
+          )
+        : undefined) ??
+      lookupChannelSurfaceKind(
+        this.db,
+        { type: session.channel_type, id: session.channel_id },
+        session.group_id,
+      ) ??
+      "p2p";
     await this.handler({
-      id, targetSessionId: sessionId, channel: { type: this.type, id: this.id }, surface: { externalId: sessionId, kind: "p2p" },
+      id, targetSessionId: sessionId, channel: { type: this.type, id: this.id }, surface: { externalId: sessionId, kind: surfaceKind },
       sender: { externalId: userId, kind: "user", displayName: user.displayName,
         requesterIdentity: { provider: "local", externalUserId: userId, canonicalUserId: userId } },
-      text, contentKind: "text", mentions: [], addressing: { addressedToBot: true, reason: "p2p" },
+      text, contentKind: "text", mentions: [], addressing: { addressedToBot: true, reason: surfaceKind === "p2p" ? "p2p" : "mention" },
       rawPayload: { origin: "dashboard" },
     });
     return { messageId: find()?.id ?? null };
