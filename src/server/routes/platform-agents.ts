@@ -1,3 +1,7 @@
+import {and, asc, eq, inArray} from "drizzle-orm";
+import {agentShadows, teams} from "@/data/schema";
+import {resourceOwnerOf} from "@/agents/agent-store";
+import {TeamAgentService} from "@/teams/team-agent-service";
 import {createAgentContainerRoutes} from "./agent-containers";
 import {createAgentTaskRoleRoutes} from "./agent-task-roles";
 import {createShadowPlacementRoutes} from "./workers";
@@ -13,6 +17,7 @@ import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { DrizzleDB } from "@/data";
 import { AgentError, AgentStore } from "@/agents/agent-store";
+import { AGENT_ADMIN_PERMISSION_CATALOG, AGENT_ADMIN_PERMISSION_IDS } from "@/agents/agent-admin-permissions";
 import { loadDashboardUserRows } from "@/dashboard-api/user-display";
 import { PlacementStore, WorkerStore } from "@/workers";
 import { ShadowModelSelectionStore } from "@/agents/shadow-model-selection-store";
@@ -25,6 +30,10 @@ import { getKernel } from "./kernel";
 
 const statusInput = z.object({status: z.enum(["active", "disabled", "deleted"])}).strict();
 const nameInput = z.object({name: z.string().trim().min(1).max(100)}).strict();
+const createInput = z.object({name: z.string().trim().min(1).max(100), teamId: z.string().min(1).max(128).nullable().optional()}).strict();
+const moveInput = z.object({teamId: z.string().min(1).max(128).nullable(), purge: z.boolean().optional()}).strict();
+const transferInput = z.object({accountId: z.string().min(1).max(128)}).strict();
+const adminPermissionsInput = z.object({permissions: z.array(z.enum(AGENT_ADMIN_PERMISSION_IDS)).min(1)}).strict();
 const modelSelectionInput = z.discriminatedUnion("mode",[
   z.object({mode:z.literal("inherit")}).strict(),
   z.object({mode:z.literal("fixed"),revisionId:z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)}).strict(),
@@ -42,8 +51,21 @@ export function createPlatformAgentRoutes(db: DrizzleDB, resumeChannels?: (job: 
     if (isGuardResponse(auth)) throw new Error("authenticated middleware required");
     return auth.account.id;
   };
-  /** The owner's user in the Agent: what acts and is recorded as the owner inside it. */
-  const withOwnerUser = (agent: ReturnType<AgentStore["get"]>) => ({...agent, ownerUserId: store.ownerUserId(agent.id)});
+  /**
+   * The Agent as the signed-in account sees it: `access` is `owner` or `member` (a member of its team),
+   * and `teamName` names its team. The owner's user is what acts and is recorded as the owner inside it.
+   */
+  const teamNames = (ids: readonly (string | null)[]) => {
+    const wanted = [...new Set(ids.filter((id): id is string => Boolean(id)))];
+    return new Map(wanted.length ? db.select({id: teams.id, name: teams.name}).from(teams).where(inArray(teams.id, wanted)).all().map(row => [row.id, row.name]) : []);
+  };
+  const view = (agent: ReturnType<AgentStore["get"]>, accountId: string, names = teamNames([agent.teamId])) => ({
+    ...agent,
+    ownerUserId: store.ownerUserId(agent.id),
+    access: store.accessOf(accountId, agent.id) ?? (agent.ownerAccountId === accountId ? "owner" : "member"),
+    permissions: store.permissionsOf(accountId, agent.id),
+    teamName: agent.teamId ? names.get(agent.teamId) ?? null : null,
+  });
   return new Hono()
     .route("/",createAgentMemoryRoutes(db))
     .route("/",createAgentLineageRoutes(db))
@@ -68,18 +90,54 @@ export function createPlatformAgentRoutes(db: DrizzleDB, resumeChannels?: (job: 
       const limit = z.coerce.number().int().min(1).max(100).parse(c.req.query("limit") ?? 50);
       const rawCursor = c.req.query("cursor");
       const cursor = rawCursor ? cursorInput.parse(JSON.parse(rawCursor)) : undefined;
-      const agents = store.list(actor(c), limit, cursor);
+      const accountId = actor(c);
+      const agents = store.list(accountId, limit, cursor);
       const last = agents.at(-1);
-      return c.json({agents: agents.map(withOwnerUser), nextCursor: agents.length === limit && last ? JSON.stringify({createdAt: last.createdAt, id: last.id}) : null});
+      const names = teamNames(agents.map(agent => agent.teamId));
+      return c.json({agents: agents.map(agent => view(agent, accountId, names)), nextCursor: agents.length === limit && last ? JSON.stringify({createdAt: last.createdAt, id: last.id}) : null});
     })
     .post("/", async c => {
-      const agent = store.create(actor(c), nameInput.parse(await c.req.json()), c.req.header("Idempotency-Key") ?? "");
-      return c.json({agent: withOwnerUser(agent)}, 201);
+      const accountId = actor(c);
+      const agent = store.create(accountId, createInput.parse(await c.req.json()), c.req.header("Idempotency-Key") ?? "");
+      return c.json({agent: view(agent, accountId)}, 201);
     })
-    .get("/:agentId", c => c.json({agent: withOwnerUser(store.requireOwner(actor(c), c.req.param("agentId")))}))
+    // Team members may open a team Agent; management stays with its owner and delegated admins.
+    .get("/:agentId", c => {
+      const accountId = actor(c);
+      const {agent} = store.requireUsable(accountId, c.req.param("agentId"));
+      return c.json({agent: view(agent, accountId), permissionCatalog: AGENT_ADMIN_PERMISSION_CATALOG});
+    })
+    .get("/:agentId/admins", c => {
+      const accountId = actor(c), agentId = c.req.param("agentId");
+      return c.json({admins: store.listAdmins(accountId, agentId), permissionCatalog: AGENT_ADMIN_PERMISSION_CATALOG});
+    })
+    .put("/:agentId/admins/:accountId", async c => {
+      const {agentId, accountId: targetAccountId} = c.req.param();
+      const input = adminPermissionsInput.parse(await c.req.json());
+      const admin = store.setAdmin(actor(c), agentId, targetAccountId, input.permissions);
+      return c.json({admin});
+    })
+    .delete("/:agentId/admins/:accountId", c => {
+      const {agentId, accountId: targetAccountId} = c.req.param();
+      store.removeAdmin(actor(c), agentId, targetAccountId);
+      return c.json({status: "ok"});
+    })
     .patch("/:agentId", async c => {
-      const agent = store.rename(actor(c), c.req.param("agentId"), nameInput.parse(await c.req.json()));
-      return c.json({agent: withOwnerUser(agent)});
+      const accountId = actor(c);
+      const agent = store.rename(accountId, c.req.param("agentId"), nameInput.parse(await c.req.json()));
+      return c.json({agent: view(agent, accountId)});
+    })
+    // Moves the Agent into a team or back to its owner; it then needs a model of its new library.
+    .put("/:agentId/team", async c => {
+      const accountId = actor(c);
+      const input = moveInput.parse(await c.req.json());
+      const agent = new TeamAgentService(db).move(accountId, c.req.param("agentId"), input.teamId, {purge: input.purge ?? false});
+      return c.json({agent: view(agent, accountId)});
+    })
+    .put("/:agentId/owner", async c => {
+      const accountId = actor(c);
+      const agent = new TeamAgentService(db).transferOwner(accountId, c.req.param("agentId"), transferInput.parse(await c.req.json()).accountId);
+      return c.json({agent: view(agent, accountId)});
     })
     .get("/:agentId/lifecycle/:jobId", c => {
       const job = new AgentLifecycleStore(db).getStatus(actor(c), c.req.param("agentId"), c.req.param("jobId"));
@@ -119,7 +177,7 @@ export function createPlatformAgentRoutes(db: DrizzleDB, resumeChannels?: (job: 
           const gateway = getKernel().executionRuntime?.gateway;
           if (!gateway) return;
           const assigned = new Set([
-            ...new WorkerStore(db).list({ manager: "account", accountId }).map(row => row.workerId),
+            ...new WorkerStore(db).allowedFor(resourceOwnerOf(store.get(agentId)), { includePaused: true }),
             ...new PlacementStore(db).agentWorkerIds(agentId),
           ]);
           const idleTimeoutMs = saved.pty.idleTimeoutMinutes * 60_000;
@@ -140,12 +198,12 @@ export function createPlatformAgentRoutes(db: DrizzleDB, resumeChannels?: (job: 
     // Listening for the group chat of one session, on its Dashboard page; `listening: null` when the session has no group chat.
     .get("/:agentId/sessions/:sessionId/listening", c => {
       const {agentId, sessionId} = c.req.param();
-      store.requireOwner(actor(c), agentId);
+      store.requirePermission(actor(c), agentId, "settings");
       return c.json({listening: new ChatListeningStore(db).forSession(agentId, sessionId)?.listening ?? null});
     })
     .put("/:agentId/sessions/:sessionId/listening", async c => {
       const {agentId, sessionId} = c.req.param();
-      store.requireOwner(actor(c), agentId);
+      store.requirePermission(actor(c), agentId, "settings");
       const {enabled} = z.object({enabled: z.boolean()}).strict().parse(await c.req.json());
       const listening = new ChatListeningStore(db);
       const chat = listening.forSession(agentId, sessionId);
@@ -159,9 +217,18 @@ export function createPlatformAgentRoutes(db: DrizzleDB, resumeChannels?: (job: 
       return c.json({selection});
     })
     .get("/:agentId/shadows", c => {
+      const accountId = actor(c), agentId = c.req.param("agentId");
+      const shadowUsers = new Map(loadDashboardUserRows(db, agentId).map(user => [user.id, user]));
+      if (store.accessOf(accountId, agentId) === "member") {
+        // Team members pick a Shadow to talk to; placement and model choices stay with the owner.
+        return c.json({shadows: db.select().from(agentShadows).where(and(eq(agentShadows.agentId, agentId), eq(agentShadows.status, "active")))
+          .orderBy(asc(agentShadows.createdAt), asc(agentShadows.id)).all()
+          .map(shadow => ({id: shadow.id, agentId: shadow.agentId, name: shadow.name, status: shadow.status, replyUserId: shadow.replyUserId,
+            createdAt: shadow.createdAt, updatedAt: shadow.updatedAt, avatarUrl: shadowUsers.get(shadow.replyUserId)?.avatarUrl ?? null,
+            placement: null, modelSelection: null}))});
+      }
       const placements = new PlacementStore(db);
-      const shadowUsers = new Map(loadDashboardUserRows(db, c.req.param("agentId")).map(user => [user.id, user]));
-      return c.json({shadows: store.listShadows(actor(c), c.req.param("agentId")).map(shadow => ({
+      return c.json({shadows: store.listShadows(accountId, agentId).map(shadow => ({
         ...shadow,
         avatarUrl: shadowUsers.get(shadow.replyUserId)?.avatarUrl ?? null,
         placement: placements.openForShadow(shadow.id) ?? null,
@@ -174,12 +241,12 @@ export function createPlatformAgentRoutes(db: DrizzleDB, resumeChannels?: (job: 
     })
     .get("/:agentId/authorization-rules", c => {
       const agentId = c.req.param("agentId");
-      store.requireOwner(actor(c), agentId);
+      store.requirePermission(actor(c), agentId, "channels_access");
       return c.json({grants: new AuthorizationRuleStore(db, {kind: "agent", agentId}).listGrants()});
     })
     .post("/:agentId/authorization-rules", async c => {
       const agentId = c.req.param("agentId");
-      store.requireOwner(actor(c), agentId);
+      store.requirePermission(actor(c), agentId, "channels_access");
       const input = grantInput.parse(await c.req.json());
       if (input.target === "system.admin" || input.target.startsWith("system.")) throw new AgentError("platform_operation_requires_platform_scope", 403);
       const {expiresAt, ...rule} = input;
@@ -188,7 +255,7 @@ export function createPlatformAgentRoutes(db: DrizzleDB, resumeChannels?: (job: 
     })
     .delete("/:agentId/authorization-rules/:ruleId", c => {
       const agentId = c.req.param("agentId");
-      store.requireOwner(actor(c), agentId);
+      store.requirePermission(actor(c), agentId, "channels_access");
       const grant = new AuthorizationRuleStore(db, {kind: "agent", agentId}).deleteGrant(c.req.param("ruleId"));
       if (!grant) throw new AgentError("authorization_rule_not_found", 404);
       return c.json({grant});

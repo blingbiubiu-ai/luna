@@ -11,6 +11,10 @@ export {
 export { operationsRoutes, createOperationsRoutes } from "./operations";
 export { createTasksRoutes, tasksRoutes } from "./tasks";
 export { createSessionsRoutes, sessionsRoutes } from "./sessions";
+export {
+  createPublicWebhookRoutes,
+  createSessionWebhookAdminRoutes,
+} from "./session-webhooks";
 export { createGroupsRoutes, groupsRoutes } from "./groups";
 export { healthRoutes } from "./health";
 export { runtimeRoutes } from "./runtime";

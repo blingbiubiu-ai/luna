@@ -1,6 +1,6 @@
 import { apiFetch } from "@/lib/api/client";
 
-export type WorkerManagerKind = "account" | "platform";
+export type WorkerManagerKind = "account" | "platform" | "team";
 export type PlacementStatus = "pending" | "active" | "releasing" | "released" | "rejected";
 
 export interface WorkerIsolation {
@@ -135,6 +135,9 @@ export interface DiskLimitIneffective {
 
 export interface ShadowPlacementResponse {
   placement: PlacementInfo | null;
+  /** Whose Workers the Agent may be pinned to: the owner's account, or its team. */
+  workerManager?: "account" | "team";
+  teamId?: string | null;
   workers: WorkerInfo[];
   specs: WorkerSpec[];
   diskLimitIneffective: DiskLimitIneffective | null;
@@ -167,7 +170,7 @@ export const IN_PROGRESS_UPGRADE_STATES = new Set<WorkerUpgradeStatus["state"]>(
 ]);
 
 // Query keys
-export const workersQueryKey = (manager: WorkerManagerKind) => ["luna", "workers", manager] as const;
+export const workersQueryKey = (manager: WorkerManagerKind, teamId?: string) => ["luna", "workers", manager, teamId ?? ""] as const;
 export const workerSpecsQueryKey = (includeDisabled = false) =>
   ["luna", "worker-specs", includeDisabled ? "all" : "active"] as const;
 export const placementsQueryKey = (filter?: { manager?: WorkerManagerKind; status?: string }) =>
@@ -177,14 +180,16 @@ export const shadowPlacementQueryKey = (agentId: string, shadowId: string) =>
 export const releaseManifestQueryKey = ["/worker/release/manifest.json"] as const;
 
 // Worker API
-export function listWorkers(manager: WorkerManagerKind, signal?: AbortSignal) {
-  return apiFetch<{ workers: WorkerInfo[] }>(`/workers?manager=${encodeURIComponent(manager)}`, { signal });
+export function listWorkers(manager: WorkerManagerKind, signal?: AbortSignal, teamId?: string) {
+  const team = manager === "team" && teamId ? `&teamId=${encodeURIComponent(teamId)}` : "";
+  return apiFetch<{ workers: WorkerInfo[] }>(`/workers?manager=${encodeURIComponent(manager)}${team}`, { signal });
 }
 
-export function createBindingCode(manager: WorkerManagerKind) {
+/** A ten-minute code that pairs a Worker with the account, the platform, or a team (`teamId`). */
+export function createBindingCode(manager: WorkerManagerKind, teamId?: string) {
   return apiFetch<BindingCodeResponse>("/workers/binding-code", {
     method: "POST",
-    body: JSON.stringify({ manager }),
+    body: JSON.stringify(manager === "team" ? { manager, teamId } : { manager }),
   });
 }
 

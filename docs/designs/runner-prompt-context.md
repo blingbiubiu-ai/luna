@@ -166,7 +166,7 @@ src/prompts/
 | `luna-topics-groups` | 话题创建与交接五步、建群三步、拉人 | 7KB |
 | `luna-schedules` | 单次、间隔、日历重复 | 3KB |
 | `luna-users` | 查人、查群、首次私聊、@ 规则 | 3KB |
-| `luna-status-card` | 进度卡片、native/card 样式 | 2.5KB |
+| `luna-status-card` | 飞书原生进度卡片 | 2.5KB |
 | `luna-memory` | 记忆写入细则（类型、core、persona、时间线） | 4KB |
 
 ### 4.3 每轮输入
@@ -250,6 +250,15 @@ Main，私聊，会话首轮：
 ```
 
 对比抓包：同样一句 “hi”，现在的首轮约 4KB，其中约 2.3KB 是每轮重复的模板。
+
+## Team Agents
+
+A team Agent's `<soul>` includes `team: {id, name}`, and senders in `<events>`
+carry `team: "owner" | "admin" | "member"` when their user belongs to an account still
+in the team. For a team Agent the `<soul>` text also tells the Runner (kept out of the
+instruction files, whose size Codex bounds) that a team role marks
+a colleague and grants nothing: approvals still go to `owner`, and permissions come
+from `owner` and the rules. See [Teams](teams.md).
 
 ## 5. 影响面
 

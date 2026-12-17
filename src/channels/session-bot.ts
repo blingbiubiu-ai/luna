@@ -7,7 +7,7 @@ import type { ChannelIdentity, ChannelRef } from "./types";
 export function bindSessionBot(db: DrizzleDB, sessionId: string, channel: ChannelRef, identity: ChannelIdentity | undefined): void {
   const store = new SessionStore(db), session = store.getById(sessionId);
   if (!session) throw new Error("Session is unavailable");
-  if (channel.type !== "dashboard") {
+  if (channel.type !== "dashboard" && channel.type !== "webhook") {
     store.requireChannelScope(session,channel.id);
     if (identity) store.bindBotUser(sessionId,recordShadowBotIdentity(db,channel.id,identity));
   }

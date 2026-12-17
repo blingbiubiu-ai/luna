@@ -10,7 +10,7 @@ import {
   type PlacementStatus,
   type WorkerManagerKind,
 } from "@/data/schema";
-import { AgentError, AgentStore, type AgentScope } from "@/agents/agent-store";
+import { AgentError, AgentStore, type AgentRecord, type AgentScope } from "@/agents/agent-store";
 import { policyFor } from "./manager-policy";
 import { WorkerSpecStore, type WorkerSpec } from "./spec-store";
 import { WorkerSelector, type WorkerLiveStateProvider } from "./worker-selector";
@@ -27,7 +27,7 @@ export const CustomLimitsInput = z.object({
 }).strict();
 
 export const PlacementRequestInput = z.object({
-  manager: z.enum(["account", "platform"]),
+  manager: z.enum(["account", "platform", "team"]),
   workerId: z.string().min(1).nullable().optional(),
   specId: z.string().min(1).nullable().optional(),
   limits: CustomLimitsInput.nullable().optional(),
@@ -198,7 +198,13 @@ export class PlacementStore {
       throw new AgentError("invalid_placement_input", 400);
     }
     return this.db.transaction(() => {
-      const ownerAccountId = this.authorizeOwner(actor, scope);
+      const agent = this.authorizeOwner(actor, scope);
+      const ownerAccountId = agent.ownerAccountId;
+      // A team Agent runs on its team's Workers or the platform's, never on a person's; a personal
+      // Agent never on a team's.
+      if (input.manager !== "platform" && input.manager !== (agent.teamId ? "team" : "account")) {
+        throw new AgentError(agent.teamId ? "team_agent_requires_team_worker" : "placement_manager_invalid", 409);
+      }
       const policy = policyFor(input.manager);
       const existing = this.openForShadow(scope.shadowId);
 
@@ -215,16 +221,20 @@ export class PlacementStore {
 
       if (policy.autoApprove) {
         // Account-managed placement
-        if (existing && existing.managerKind !== "account") {
+        if (existing && existing.managerKind !== input.manager) {
           throw new AgentError("placement_exists", 409);
         }
 
         const workerId = input.workerId ?? null;
         let workerHasCapacity = false;
         if (workerId) {
-          this.workers.requireWorkerAccess(actor, workerId);
-          if (!this.workers.ownsAccountWorker(ownerAccountId, workerId)) {
-            throw new AgentError("worker_not_found", 409);
+          if (agent.teamId) {
+            if (!this.workers.ownsTeamWorker(agent.teamId, workerId)) throw new AgentError("worker_not_found", 409);
+          } else {
+            this.workers.requireWorkerAccess(actor, workerId);
+            if (!this.workers.ownsAccountWorker(ownerAccountId, workerId)) {
+              throw new AgentError("worker_not_found", 409);
+            }
           }
           const worker = this.workers.require(workerId);
           workerHasCapacity = worker.cpus !== null && worker.memoryMib !== null && worker.diskGib !== null;
@@ -266,7 +276,7 @@ export class PlacementStore {
           id: randomUUID(),
           agentId: scope.agentId,
           shadowId: scope.shadowId,
-          managerKind: "account",
+          managerKind: input.manager,
           workerId,
           specId: snapshot.specId,
           cpus: snapshot.cpus,
@@ -582,12 +592,12 @@ export class PlacementStore {
     }
   }
 
-  private authorizeOwner(actor: string, scope: AgentScope): string {
+  private authorizeOwner(actor: string, scope: AgentScope): AgentRecord {
     const agents = new AgentStore(this.db);
-    agents.requireOwner(actor, scope.agentId);
+    agents.requirePermission(actor, scope.agentId, "container_ops");
     const shadow = agents.shadow(scope.shadowId);
     if (shadow.agentId !== scope.agentId) throw new AgentError("scope_mismatch", 409);
     if (shadow.status === "deleted") throw new AgentError("shadow_deleted", 409);
-    return agents.get(scope.agentId).ownerAccountId;
+    return agents.get(scope.agentId);
   }
 }

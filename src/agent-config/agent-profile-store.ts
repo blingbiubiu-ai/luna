@@ -1,6 +1,6 @@
 import {runnerInvocations} from "@/data/schema";
 import { ModelProviderReference } from "@luna/runner-protocol";
-import {AgentError, AgentStore} from "@/agents/agent-store";
+import {AgentError, AgentStore, resourceOwnerKey, resourceOwnerOf, type ResourceOwner} from "@/agents/agent-store";
 import { createHash } from "node:crypto";
 import { and, desc, eq, isNull, ne } from "drizzle-orm";
 
@@ -15,6 +15,7 @@ import {
   agentTaskRoles,
   lunaAgents,
   shadowModelSelections,
+  spaceDefaultModels,
 } from "@/data/schema";
 import { uuid } from "@/shared";
 import { validateAgentProfileInput } from "./profile-validation";
@@ -52,7 +53,10 @@ export interface AgentProfileRevisionView {
 
 export interface AgentProfileView {
   readonly id: string;
+  /** For a personal profile, its owner; for a team profile, the account that created it. */
   readonly accountId: string;
+  /** Set for a profile of a team's library. */
+  readonly teamId: string | null;
   readonly name: string;
   readonly agentType: AgentType;
   readonly deletedAt: number | null;
@@ -71,37 +75,64 @@ interface CreateRevisionInput extends Omit<AgentProfileInput, "agentType"> {
   readonly actorId?: string;
 }
 
-/** The model profile library of one account; any Agent the account owns can activate its revisions. */
+/**
+ * One model profile library: an account's personal library, used by the account's personal Agents,
+ * or a team's library, used by the team's Agents. Callers authorize who may read or change it.
+ */
 export class AgentProfileStore {
+  readonly owner: ResourceOwner;
   constructor(
     private readonly db: DrizzleDB,
     private readonly cipher: AgentSecretCipher | undefined,
-    readonly accountId: string,
-  ) {}
+    owner: string | ResourceOwner,
+  ) {
+    this.owner = typeof owner === "string" ? {kind: "account", id: owner} : owner;
+  }
 
-  /** The active profile of one of this account's Agents. */
-  status(agentId: string): { status: "setup_required"; active: null } | { status: "ready"; active: AgentProfileView; revision: AgentProfileRevisionView } {
-    new AgentStore(this.db).requireOwner(this.accountId, agentId);
-    const active = this.db.select().from(activeAgentConfig).where(eq(activeAgentConfig.agent_id, agentId)).get();
-    if (active === undefined || !isAgentType(active.agent_type)) {
+  /** Profiles of this library. */
+  private inLibrary() {
+    return this.owner.kind === "team"
+      ? eq(agentProfiles.team_id, this.owner.id)
+      : and(eq(agentProfiles.account_id, this.owner.id), isNull(agentProfiles.team_id));
+  }
+
+  /** The space-level default model of this library (personal account or team). */
+  spaceStatus(): { status: "setup_required"; active: null } | { status: "ready"; active: AgentProfileView; revision: AgentProfileRevisionView; source: "space" } {
+    const spaceDefault = this.db.select().from(spaceDefaultModels)
+      .where(eq(spaceDefaultModels.owner_key, resourceOwnerKey(this.owner))).get();
+    if (spaceDefault === undefined || !isAgentType(spaceDefault.agent_type)) {
       return { status: "setup_required", active: null };
     }
-    const profile = this.getProfile(active.profile_id);
+    const profile = this.getProfile(spaceDefault.profile_id);
     if (profile === undefined) return { status: "setup_required", active: null };
-    const revision = this.getRevision(active.revision_id);
-    if (!revision) return {status: "setup_required", active:null};
-    return { status: "ready", active: profile, revision };
+    const revision = this.getRevision(spaceDefault.revision_id);
+    if (!revision) return { status: "setup_required", active: null };
+    return { status: "ready", active: profile, revision, source: "space" };
+  }
+
+  /** The effective default model of an Agent (per-Agent override, falling back to space default). */
+  status(agentId: string): { status: "setup_required"; active: null } | { status: "ready"; active: AgentProfileView; revision: AgentProfileRevisionView; source: "agent" | "space" } {
+    const agent = new AgentStore(this.db).get(agentId);
+    const owner = resourceOwnerOf(agent);
+    if (agent.status === "deleted" || owner.kind !== this.owner.kind || owner.id !== this.owner.id) throw new AgentError("agent_access_denied", 403);
+    const active = this.db.select().from(activeAgentConfig).where(eq(activeAgentConfig.agent_id, agentId)).get();
+    if (active !== undefined && isAgentType(active.agent_type)) {
+      const profile = this.getProfile(active.profile_id);
+      const revision = profile ? this.getRevision(active.revision_id) : undefined;
+      if (profile && revision) return { status: "ready", active: profile, revision, source: "agent" };
+    }
+    return this.spaceStatus();
   }
 
   listProfiles(): AgentProfileView[] {
     return this.db.select().from(agentProfiles)
-      .where(and(eq(agentProfiles.account_id, this.accountId), isNull(agentProfiles.deleted_at))).all()
+      .where(and(this.inLibrary(), isNull(agentProfiles.deleted_at))).all()
       .map((profile) => this.profileView(profile));
   }
 
   getProfile(profileId: string): AgentProfileView | undefined {
     const row = this.db.select().from(agentProfiles)
-      .where(and(eq(agentProfiles.id, profileId), eq(agentProfiles.account_id, this.accountId))).get();
+      .where(and(eq(agentProfiles.id, profileId), this.inLibrary())).get();
     return row === undefined ? undefined : this.profileView(row);
   }
 
@@ -111,9 +142,15 @@ export class AgentProfileStore {
     if (name.length === 0) throw new Error("Agent profile name is required");
     const profileId = uuid();
     const now = Date.now();
+    const creator = this.owner.kind === "account" ? this.owner.id : input.actorId;
+    if (!creator) throw new AgentError("actor_required", 400);
+    const conflict = this.db.select({ id: agentProfiles.id }).from(agentProfiles)
+      .where(and(this.inLibrary(), eq(agentProfiles.agent_type, validated.agentType), eq(agentProfiles.name, name))).get();
+    if (conflict) throw new AgentError("agent_profile_name_taken", 409);
     const profile = {
       id: profileId,
-      account_id: this.accountId,
+      account_id: creator,
+      team_id: this.owner.kind === "team" ? this.owner.id : null,
       name,
       agent_type: validated.agentType,
       deleted_at: null,
@@ -130,7 +167,7 @@ export class AgentProfileStore {
 
   createRevision(profileId: string, input: CreateRevisionInput): AgentProfileRevisionView {
     const profile = this.db.select().from(agentProfiles)
-      .where(and(eq(agentProfiles.id, profileId), eq(agentProfiles.account_id, this.accountId), isNull(agentProfiles.deleted_at))).get();
+      .where(and(eq(agentProfiles.id, profileId), this.inLibrary(), isNull(agentProfiles.deleted_at))).get();
     if (profile === undefined) throw new Error(`Agent profile not found: ${profileId}`);
     const latest = this.latestRevisionRow(profileId);
     if (latest === undefined) throw new Error(`Agent profile has no revision: ${profileId}`);
@@ -141,7 +178,7 @@ export class AgentProfileStore {
       if (nextName !== profile.name) {
         const conflict = this.db.select({ id: agentProfiles.id }).from(agentProfiles)
           .where(and(
-            eq(agentProfiles.account_id, this.accountId),
+            this.inLibrary(),
             eq(agentProfiles.agent_type, profile.agent_type),
             eq(agentProfiles.name, nextName),
             ne(agentProfiles.id, profileId),
@@ -192,9 +229,13 @@ export class AgentProfileStore {
 
   deleteProfile(profileId: string, _actorId?: string): void {
     if (!this.getProfile(profileId)) throw new Error(`Agent profile not found: ${profileId}`);
-    const active = this.db.select().from(activeAgentConfig)
-      .where(eq(activeAgentConfig.profile_id, profileId)).get();
+    const active = this.db.select({ agentId: activeAgentConfig.agent_id }).from(activeAgentConfig)
+      .innerJoin(lunaAgents, eq(lunaAgents.id, activeAgentConfig.agent_id))
+      .where(and(eq(activeAgentConfig.profile_id, profileId), ne(lunaAgents.status, "deleted"))).get();
     if (active !== undefined) throw new Error("Cannot delete the active Agent profile");
+    const spaceDefault = this.db.select().from(spaceDefaultModels)
+      .where(eq(spaceDefaultModels.profile_id, profileId)).get();
+    if (spaceDefault !== undefined) throw new Error("Cannot delete the active Agent profile");
     const selected=this.db.select({id:shadowModelSelections.shadowId}).from(shadowModelSelections)
       .innerJoin(agentShadows,eq(agentShadows.id,shadowModelSelections.shadowId))
       .where(and(eq(shadowModelSelections.profileId,profileId),ne(agentShadows.status,"deleted"))).get();
@@ -220,6 +261,7 @@ export class AgentProfileStore {
     return {
       id: profile.id,
       accountId: profile.account_id,
+      teamId: profile.team_id,
       name: profile.name,
       agentType: profile.agent_type as AgentType,
       deletedAt: profile.deleted_at,
@@ -275,7 +317,10 @@ export class AgentProfileStore {
       : db.select().from(agentProfileSecrets)
         .where(eq(agentProfileSecrets.revision_id, previous.id)).all();
     const plaintextSecrets = this.resolveSecrets(profile.id, previous, previousSecrets, input.secrets);
-    if(input.modelProvider && plaintextSecrets.OPENAI_API_KEY)throw new Error("Worker plugin models cannot retain a gateway API key; clear it explicitly");
+    if (input.modelProvider && (
+      (input.agentType === "codex" && plaintextSecrets.OPENAI_API_KEY)
+      || (input.agentType === "claude" && (plaintextSecrets.ANTHROPIC_API_KEY || plaintextSecrets.ANTHROPIC_AUTH_TOKEN))
+    )) throw new Error("Worker plugin models cannot retain a gateway API key; clear it explicitly");
     if (
       input.agentType === "codex" && input.env.CODEX_PROVIDER_MODE === "gateway" &&
       !plaintextSecrets.OPENAI_API_KEY?.trim()

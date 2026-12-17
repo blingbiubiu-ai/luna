@@ -3,8 +3,8 @@ export function operationDispatchStatus(errorCode: string): 400 | 403 | 404 | 40
   switch (errorCode) {
     case "operation_not_found":
     case "plugin_not_enabled":
+    case "plugin_not_installed":
       return 404;
-    case "agent_plugin_disabled":
     case "plugin_scope_invalid":
     case "scope_mismatch":
     case "agent_access_denied":
@@ -14,7 +14,6 @@ export function operationDispatchStatus(errorCode: string): 400 | 403 | 404 | 40
     case "token_inactive":
       return 403;
     case "plugin_scope_unsupported":
-    case "plugin_config_changed":
     case "agent_disabled":
     case "shadow_disabled":
     case "invocation_inactive":

@@ -28,9 +28,12 @@ export class ModelAccountStore {
   }
   token(identity: unknown): string { return createHmac("sha256", this.key).update(JSON.stringify(identity)).digest("base64url"); }
   current(ownerId: string, pluginId: string, providerId: string): ModelAccountSummary | null {
-    const row = this.db.prepare("SELECT a.summary FROM model_current c JOIN model_accounts a ON a.revision=c.revision WHERE c.owner_id=? AND c.plugin_id=? AND c.provider_id=?")
-      .get(ownerId, pluginId, providerId) as { summary: string } | undefined;
-    return row ? this.summary(ModelAccountSummary.parse(JSON.parse(row.summary)).credentialRevision) : null;
+    const row = this.db.prepare("SELECT a.summary,c.enabled FROM model_current c JOIN model_accounts a ON a.revision=c.revision WHERE c.owner_id=? AND c.plugin_id=? AND c.provider_id=?")
+      .get(ownerId, pluginId, providerId) as { summary: string; enabled: number } | undefined;
+    if (!row) return null;
+    const summary = this.summary(ModelAccountSummary.parse(JSON.parse(row.summary)).credentialRevision);
+    // A signed-out login keeps its revision so the next sign-in replaces it, but cannot be used.
+    return row.enabled ? summary : { ...summary, state: "signed_out" };
   }
   requireEnabled(ownerId: string, pluginId: string, providerId: string): void {
     const row = this.db.prepare("SELECT enabled FROM model_current WHERE owner_id=? AND plugin_id=? AND provider_id=?")
@@ -39,6 +42,14 @@ export class ModelAccountStore {
   }
   setEnabled(ownerId: string, pluginId: string, enabled: boolean): void {
     this.db.prepare("UPDATE model_current SET enabled=? WHERE owner_id=? AND plugin_id=?").run(Number(enabled), ownerId, pluginId);
+  }
+  /** Disables every owner's login of a plugin the platform no longer provides; a new login enables it again. */
+  disablePlugin(pluginId: string): void {
+    this.db.prepare("UPDATE model_current SET enabled=0 WHERE plugin_id=?").run(pluginId);
+  }
+  /** Plugins with at least one enabled login. */
+  enabledPluginIds(): string[] {
+    return (this.db.prepare("SELECT DISTINCT plugin_id FROM model_current WHERE enabled=1 ORDER BY plugin_id").all() as { plugin_id: string }[]).map(row => row.plugin_id);
   }
   imported(requestId: string, identity: unknown): ModelAccountSummary | null {
     const row = this.db.prepare("SELECT hash,revision FROM model_imports WHERE request_id=?").get(requestId) as { hash: string; revision: string } | undefined;
@@ -88,7 +99,7 @@ export class ModelAccountStore {
     const summary = this.summary(reference.credentialRevision);
     this.requireEnabled(ownerId, reference.pluginId, reference.providerId);
     if (summary.ownerId !== ownerId || summary.pluginId !== reference.pluginId || summary.providerId !== reference.providerId
-      || summary.accountId !== reference.accountId || summary.releaseSha256 !== reference.releaseSha256) {
+      || summary.accountId !== reference.accountId) {
       throw new ExecutionError(403, "model_account_scope_mismatch");
     }
     if (summary.state !== "ready") throw new ExecutionError(401, summary.state === "expired" ? "model_account_expired" : "model_account_unavailable");

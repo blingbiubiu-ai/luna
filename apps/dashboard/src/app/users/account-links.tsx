@@ -23,7 +23,7 @@ export function AccountLinks({ agentId }: { readonly agentId: string }) {
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="font-semibold">我的聊天身份</h2>
         <span className="text-xs text-muted-foreground">
-          在飞书里私聊本 Agent 的任一分身机器人发送 <code>#link</code>，把收到的令牌粘贴到这里。绑定后，你在飞书里的消息按所有者处理。
+          在飞书里私聊本智能体的任一分身机器人发送 <code>#link</code>，把收到的令牌粘贴到这里。绑定后，你在飞书里的消息按所有者处理。
         </span>
       </div>
       {links.list.data && links.list.data.length > 0 ? (

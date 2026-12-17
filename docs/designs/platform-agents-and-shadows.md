@@ -20,6 +20,10 @@ Schema changes must retain `DEFERRABLE INITIALLY DEFERRED` in the SQL baseline.
 Creation receipts are scoped by actor and operation. Reusing a key with different
 input fails; identical input returns the existing entity.
 
+An Agent may belong to a team (`luna_agents.team_id`). Its owner still manages it,
+but its models and Workers are the team's, team members may use it, and it can be
+transferred to another member. See [Teams](teams.md).
+
 ## Model selection
 
 `ShadowModelSelectionStore` and `shadow_model_selections` store each Shadow's
@@ -64,6 +68,10 @@ Lists return only the signed-in owner's Agents. Memory and knowledge are Agent
 scoped; a Shadow's persona is a set of Shadow-private memory entries. Updates
 use revisions to reject stale writes. Shared memory is entry-level and written
 by Shadows as they work; see [Agent memory](agent-memory.md).
+
+Team members of a team Agent reach it through `AgentStore.accessOf` and
+`actorFor(..., {allow: "member"})` on the routes reviewed for them; every other route
+keeps requiring the owner ([Teams](teams.md)).
 
 ## Channel bindings and replies
 

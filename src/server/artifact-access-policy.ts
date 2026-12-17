@@ -31,7 +31,7 @@ export function createArtifactAccessPolicy(input:ArtifactAccessPolicyInput){
     return input.db.select({agent_id:table.agent_id,shadow_id:table.shadow_id})
       .from(table).where(eq(table.id,id)).get();
   };
-  const canRead=(artifact:ManagedArtifactRow,readHistory=false):boolean=>{
+  const canRead=(artifact:ManagedArtifactRow,readHistory=false,ownerOnly=false):boolean=>{
     const account=input.requesterAccountId,runnerUser=claims?.source==="runner"?claims.actorUserId:undefined;
     if((!account&&!runnerUser)||artifact.status!=="active"||artifact.deleted_at!==null)return false;
     try{
@@ -50,8 +50,9 @@ export function createArtifactAccessPolicy(input:ArtifactAccessPolicyInput){
         return allowlist.has(artifact.id)||(artifact.scope_type===scope.scopeType&&artifact.scope_id===scope.scopeId);
       }
       if(!account)return false;
-      agents.requireOwner(account, resource.agent_id, {includeDeleted: options.readHistory});
-      const actor=agents.ownerUserId(resource.agent_id);
+      // A team member reads artifacts of conversations and tasks they can see; only the owner manages them.
+      const {userId:actor,access}=agents.conversationUser(account, resource.agent_id, {includeDeleted: options.readHistory});
+      if(ownerOnly&&access!=="owner")return false;
       agents.requireScope(actor,{agentId:resource.agent_id,shadowId:resource.shadow_id},options);
       if(artifact.scope_type==="session")new SessionAccessPolicy(input.db).requireAccess(actor,artifact.scope_id,options);
       else new TaskAccessPolicy(input.db).requireAccess(actor,artifact.scope_id,options);
@@ -59,7 +60,7 @@ export function createArtifactAccessPolicy(input:ArtifactAccessPolicyInput){
     }catch(error){if(error instanceof AgentError)return false;throw error;}
   };
   const canManage=(artifact:ManagedArtifactRow)=>{
-    return claims?.source!=="runner" && canRead(artifact);
+    return claims?.source!=="runner" && canRead(artifact,false,true);
   };
   return {
     canReadMetadata:(artifact:ManagedArtifactRow)=>canRead(artifact,true),

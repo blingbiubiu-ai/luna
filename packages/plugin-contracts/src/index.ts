@@ -96,12 +96,14 @@ export interface PluginManifest {
   readonly workerModelProviders?: readonly WorkerModelProviderContribution[];
 }
 
+export type WorkerModelProtocol = "responses" | "anthropic";
+
 export interface WorkerModelProviderContribution {
   readonly login?:{readonly type:"oauth";readonly label:string;readonly callbackPath?:string};
   readonly id: string;
   readonly displayName: string;
   readonly entrypoint: string;
-  readonly protocols: readonly "responses"[];
+  readonly protocols: readonly WorkerModelProtocol[];
 }
 
 export interface WorkerModel {
@@ -123,7 +125,10 @@ export interface WorkerModelAdapter {
     credential: unknown; name: string; expiresAt: number | null; models: readonly WorkerModel[];
   }>;
   models(credential: unknown, signal: AbortSignal): Promise<readonly WorkerModel[]>;
-  respond(credential: unknown, request: Request, context: {
+  respond?(credential: unknown, request: Request, context: {
+    sessionId: string; signal: AbortSignal;
+  }): Promise<Response>;
+  messages?(credential: unknown, request: Request, context: {
     sessionId: string; signal: AbortSignal;
   }): Promise<Response>;
 }

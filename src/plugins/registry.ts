@@ -272,7 +272,9 @@ function validateManifestShape(manifest: PluginManifest): void {
         || typeof provider.displayName !== "string" || !provider.displayName.trim()
         || typeof provider.entrypoint !== "string" || !/^[A-Za-z0-9_./-]+$/.test(provider.entrypoint)
         || provider.entrypoint.startsWith("/") || provider.entrypoint.split("/").some((p: string) => p === ".." || !p)
-        || !Array.isArray(provider.protocols) || provider.protocols.length !== 1 || provider.protocols[0] !== "responses") {
+        || !Array.isArray(provider.protocols) || provider.protocols.length === 0
+        || new Set(provider.protocols).size !== provider.protocols.length
+        || !provider.protocols.every((proto: unknown) => proto === "responses" || proto === "anthropic")) {
         throw new PluginManifestValidationError("Invalid Worker model provider contribution.");
       }
       ids.add(provider.id);

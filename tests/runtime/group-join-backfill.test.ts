@@ -397,6 +397,209 @@ describe("GroupJoinBackfillService", () => {
       { kind: "message", messageId: "om_thread_reply" },
     ]);
   });
+
+  test("backfillOnBotAddedToGroup imports post topic starters and replies while ignoring system thread_ids", async () => {
+    const connection = openFreshDatabase();
+    const fetchedThreadIds: string[] = [];
+    const postStarter = {
+      message_id: "om_post_starter",
+      chat_id: "oc_topic_group",
+      msg_type: "post",
+      create_time: "1720000000010",
+      thread_id: "omt_post_1",
+      body: {
+        content: JSON.stringify({
+          title: "",
+          content: [
+            [
+              { tag: "at", user_id: "@_all", user_name: "所有人", style: [] },
+              { tag: "text", text: " 请查看 ", style: [] },
+              { tag: "a", href: "https://example.test/doc", text: "评审文档", style: [] },
+            ],
+            [
+              { tag: "code_block", language: "TYPESCRIPT", text: "const x = 1;" },
+            ],
+          ],
+        }),
+      },
+      sender: {
+        id: "ou_reporter",
+        id_type: "open_id",
+        sender_type: "user",
+        tenant_key: "tenant-1",
+      },
+    };
+    const unsupportedStarter = {
+      message_id: "om_image_starter",
+      chat_id: "oc_topic_group",
+      msg_type: "image",
+      create_time: "1720000000020",
+      thread_id: "omt_image_2",
+      body: { content: JSON.stringify({ image_key: "img_v3_123" }) },
+      sender: {
+        id: "ou_reporter",
+        id_type: "open_id",
+        sender_type: "user",
+      },
+    };
+    const service = new GroupJoinBackfillService({
+      identityScope: {environment: "feishu", appId},
+      db: connection.db,
+      listChatHistory: async () => ({
+        hasMore: false,
+        items: [
+          {
+            message_id: "om_system_join",
+            chat_id: "oc_topic_group",
+            msg_type: "system",
+            create_time: "1720000000030",
+            thread_id: "omt_system_ignored",
+            body: { content: JSON.stringify({ template: "{from_user} invited {to_chatters}" }) },
+            sender: { id: "", id_type: "", sender_type: "" },
+          },
+          unsupportedStarter,
+          postStarter,
+        ],
+      }),
+      listThreadHistory: async ({ threadId }) => {
+        fetchedThreadIds.push(threadId);
+        if (threadId === "omt_post_1") {
+          return {
+            hasMore: false,
+            items: [
+              {
+                message_id: "om_post_reply",
+                chat_id: "oc_topic_group",
+                msg_type: "text",
+                create_time: "1720000000015",
+                thread_id: "omt_post_1",
+                root_id: "om_post_starter",
+                parent_id: "om_post_starter",
+                body: { content: JSON.stringify({ text: "收到，马上看" }) },
+                sender: { id: "ou_reviewer", id_type: "open_id", sender_type: "user" },
+              },
+              postStarter,
+            ],
+          };
+        }
+        if (threadId === "omt_image_2") {
+          return {
+            hasMore: false,
+            items: [
+              {
+                message_id: "om_image_reply",
+                chat_id: "oc_topic_group",
+                msg_type: "text",
+                create_time: "1720000000025",
+                thread_id: "omt_image_2",
+                root_id: "om_image_starter",
+                parent_id: "om_image_starter",
+                body: { content: JSON.stringify({ text: "截图里这里有问题" }) },
+                sender: { id: "ou_reviewer", id_type: "open_id", sender_type: "user" },
+              },
+              unsupportedStarter,
+            ],
+          };
+        }
+        return { hasMore: false, items: [] };
+      },
+    });
+
+    const result = await service.backfillOnBotAddedToGroup({
+      eventId: "evt_bot_added_topic_post",
+      channelType: "feishu",
+      channelId: "feishu-main",
+      chatId: "oc_topic_group",
+      occurredAt: 1_720_000_100_000,
+    });
+
+    expect(fetchedThreadIds).toEqual(["omt_post_1", "omt_image_2"]);
+    expect(result).toEqual({ importedCount: 3, skippedCount: 2 });
+
+    const postThreadSession = connection.db
+      .select()
+      .from(sessions)
+      .all()
+      .find((row) => row.group_id === "oc_topic_group" && row.thread_key === "omt_post_1");
+    expect(postThreadSession).toBeDefined();
+    const postThreadTimeline = new SessionTimelineReader(connection.db)
+      .listForSession(postThreadSession!.id);
+    expect(postThreadTimeline.map((item) => item.message.externalMessageId)).toEqual([
+      "om_post_starter",
+      "om_post_reply",
+    ]);
+
+    const imageThreadSession = connection.db
+      .select()
+      .from(sessions)
+      .all()
+      .find((row) => row.group_id === "oc_topic_group" && row.thread_key === "omt_image_2");
+    expect(imageThreadSession).toBeDefined();
+    const imageThreadTimeline = new SessionTimelineReader(connection.db)
+      .listForSession(imageThreadSession!.id);
+    expect(imageThreadTimeline.map((item) => item.message.externalMessageId)).toEqual([
+      "om_image_reply",
+    ]);
+  });
+
+  test("backfillOnBotAddedToGroup delegates importable types to parseMessageContent when configured", async () => {
+    const connection = openFreshDatabase();
+    const parsedTypes: string[] = [];
+    const service = new GroupJoinBackfillService({
+      identityScope: {environment: "feishu", appId},
+      db: connection.db,
+      listChatHistory: async () => ({
+        hasMore: false,
+        items: [
+          {
+            message_id: "om_audio_skip",
+            chat_id: "oc_group_unified",
+            msg_type: "audio",
+            create_time: "1720000000003",
+            body: { content: "{}" },
+            sender: { id: "ou_reporter", id_type: "open_id", sender_type: "user" },
+          },
+          {
+            message_id: "om_image_import",
+            chat_id: "oc_group_unified",
+            msg_type: "image",
+            create_time: "1720000000002",
+            body: { content: JSON.stringify({ image_key: "img_v3_999" }) },
+            sender: { id: "ou_reporter", id_type: "open_id", sender_type: "user" },
+          },
+        ],
+      }),
+      parseMessageContent: async ({ msgType }) => {
+        parsedTypes.push(msgType);
+        return {
+          text: "![user_uploaded_image](/tmp/img.png)",
+          contentBlocks: [{ type: "image", fileId: "img_v3_999", url: "/tmp/img.png", alt: "user_uploaded_image" }],
+          contentKind: "image",
+          presentationKind: "image_gallery",
+          providerMessageType: "image",
+        };
+      },
+    });
+
+    const result = await service.backfillOnBotAddedToGroup({
+      eventId: "evt_bot_added_unified",
+      channelType: "feishu",
+      channelId: "feishu-main",
+      chatId: "oc_group_unified",
+      occurredAt: 1_720_000_100_000,
+    });
+
+    expect(parsedTypes).toEqual(["image"]);
+    expect(result).toEqual({ importedCount: 1, skippedCount: 1 });
+    expect(connection.db.select().from(messages).all()).toEqual([
+      expect.objectContaining({
+        externalMessageId: "om_image_import",
+        contentKind: "image",
+        presentationKind: "image_gallery",
+        providerMessageType: "image",
+      }),
+    ]);
+  });
 });
 
 describe("normalizeFeishuHistoryMessage", () => {
@@ -566,6 +769,50 @@ describe("normalizeFeishuHistoryMessage", () => {
       presentation: {
         kind: "rich_markdown_card",
       },
+    });
+  });
+
+  test("normalizes post history records into rich_text messages", () => {
+    const normalized = normalizeFeishuHistoryMessage({
+      identityScope: {environment: "feishu", appId: "test-app"},
+      channel: { type: "feishu", id: "feishu-main" },
+      event: {
+        message_id: "om_history_post",
+        chat_id: "oc_group_4",
+        msg_type: "post",
+        thread_id: "omt_post_1",
+        create_time: "1720000000000",
+        body: {
+          content: JSON.stringify({
+            title: "评审记录",
+            content: [
+              [
+                { tag: "text", text: "需求：", style: ["bold"] },
+                { tag: "text", text: "修复回填", style: [] },
+              ],
+              [
+                { tag: "md", text: "- 检查富文本" },
+              ],
+            ],
+          }),
+        },
+        sender: {
+          id: "ou_reporter",
+          id_type: "open_id",
+          sender_type: "user",
+          tenant_key: "tenant-1",
+          sender_name: "Reporter",
+        },
+      },
+    });
+
+    expect(normalized).toMatchObject({
+      id: "om_history_post",
+      thread: { externalId: "omt_post_1" },
+      text: "# 评审记录\n\n**需求：**修复回填\n- 检查富文本",
+      contentKind: "rich_text",
+      presentationKind: "rich_markdown",
+      providerMessageType: "post",
     });
   });
 

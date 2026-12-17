@@ -137,6 +137,10 @@ An active Main may create current-session or cross-session schedules without an
 extra grant. The worker rechecks actor and target availability at execution.
 Administrative endpoints manage schedules, occurrences and command retries.
 
+Transferring a team Agent to a new owner rewrites `session_schedules.actor_user_id`
+and pending `session_commands.actor_user_id` from the former owner's user to the new
+owner's, because firing re-authorizes the stored actor ([Teams](teams.md)).
+
 ## Interfaces
 
 Runner endpoints:

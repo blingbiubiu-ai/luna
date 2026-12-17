@@ -104,9 +104,9 @@ describe("Main Runner instruction policy", () => {
   });
 
   test("preserves addressing, artifact and memory boundaries", () => {
-    for (const rule of ["activationSource", "strong relation", "another person/bot", "luna artifacts register workspace/<file> --json", "internal protocol details", "luna memory get <id>", "Read the `luna-memory` skill before writing", "30-60s", "blocking", "assumptions"])
+    for (const rule of ["activationSource", "strong relation", "another person/bot", "luna artifacts register workspace/<file> --json", "internal protocol details", "luna memory get <id>", "Read the `luna-memory` skill before writing", "even if it looks quick", "blocking", "assumptions"])
       expect(prompt).toContain(rule);
-    expect(prompt).toContain("unrelated chat never update a bound Task");
+    expect(prompt).toContain("greetings or unrelated chat never update it");
   });
 
   test("renders explicit non-Luna mention signals for activation follow-ups", () => {

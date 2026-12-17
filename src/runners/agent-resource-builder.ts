@@ -2,7 +2,7 @@ import {dirname,resolve} from "node:path";
 import type {DrizzleDB} from "@/data";
 import {TaskScopeResolver} from "@/agents/task-scope";
 import {AgentStore,type AgentScope} from "@/agents/agent-store";
-import {AccountPluginStore} from "@/plugins/account-plugin-store";
+import {platformPluginResources} from "@/plugins/platform-plugins";
 import type {PluginRegistry} from "@/plugins/registry";
 import {resolveBundledSkillsRoot} from "./runner-root-layout";
 import {resolvePromptAssetsRoot} from "./runner-prompts";
@@ -24,11 +24,11 @@ export class AgentResourceBuilder {
   return this.db.transaction(()=>{
    new AgentStore(this.db).requireScope(actorUserId,scope);
    new TaskScopeResolver(this.db).active(scope);
-   const plugins=new AccountPluginStore(this.db,this.registry).enabledResources(scope.agentId);
+   const plugins=platformPluginResources(this.db,this.registry,scope.agentId);
    const files=new ResourceFiles();
    files.tree(this.sources.bundledSkillsDirectory,"public/skills");
    files.tree(this.sources.promptAssetsDirectory,"public/prompts");
-   const catalog=plugins.map(({manifest,configRevision})=>{
+   const catalog=plugins.map(({manifest,releaseRevision})=>{
     for(const skill of manifest.skills??[]){
      const id=directoryName(skill.id);
      if(files.files.some(file=>file.path.toLowerCase().startsWith(`public/skills/${id.toLowerCase()}/`)))throw new Error("Duplicate bundled/plugin skill");
@@ -46,8 +46,8 @@ export class AgentResourceBuilder {
      files.file(resolve(this.sources.repoRoot,command.shimScript),`agent/tools/commands/${binary}`,0o755);
      if(command.runtimeDirectory!==undefined) files.tree(resolve(this.sources.repoRoot,command.runtimeDirectory),`agent/tools/commands/.runtime/${binary}`);
     }
-    // Whitelist metadata: neither installation config nor Agent secrets/config are serialized.
-    return {id:manifest.id,version:manifest.version,configRevision,tools:manifest.tools??[],commands:manifest.commands??[],
+    // Whitelist metadata only; plugins carry no stored configuration or secrets.
+    return {id:manifest.id,version:manifest.version,configRevision:releaseRevision,tools:manifest.tools??[],commands:manifest.commands??[],
      skills:(manifest.skills??[]).map(skill=>({id:skill.id,title:skill.title,description:skill.description})),
      binaries:(manifest.containerCommands??[]).map(command=>command.binary)};
    });

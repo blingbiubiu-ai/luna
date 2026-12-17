@@ -240,6 +240,8 @@ as its final reply or with `luna say --purpose answer`; terminal Main output is 
 The result publisher correlates this command with its notification attempt and
 avoids duplicate delivery during recovery.
 
+During a `task_result` turn, `RunnerOperationService` permits task mutations (`task.create`, `task.update`, `task.restart`, `task.cancel`, `task.transfer`, `task.watch`, `task.unwatch`, `task.status_card`) while keeping session-control operations (`session.*`) disallowed (`409 unsupported_source`). To prevent automatic retry loops, `task_result`-originated `task.restart`/`task.update` (combined per task) and fallback `task.create` (per session) are capped at 2 applied operations per 30-minute window (`409 task_result_retry_limit_exceeded`). Upstream login-expiry errors (e.g. `no longer signed in` / `sign in again` wrapped in HTTP 502) are classified by `apps/executor/src/providers/failure-normalizer.ts`, `src/runners/runner-output.ts`, and `TaskRunSupervisor` as non-retryable `authentication_failed` failures so neither Executor/transport retry nor Main blindly retries an expired role.
+
 If Main fails before submitting an answer, the result notification remains failed
 for recovery; Runtime does not publish the Task report as a fallback user reply.
 
@@ -287,20 +289,51 @@ Once accepted, a report survives later process errors and startup recovery
 completes the run from its durable receipt. A superseded run cannot publish over
 the current run.
 
-### Quiet runs and results without a reply
+### Quiet runs, 1-card-per-task lifecycle, and results without a reply
 
-`luna task update` and `luna task restart` accept `quiet: true` for a background
-check nobody is waiting on. It is stored in the run's input snapshot and does
-not affect the progress card, which `sendStatusCard` controls separately.
+`luna tasks create`, `update` and `restart` accept `quiet: true` for a background
+check nobody is waiting on. It is stored in the run's input snapshot.
+
+Task progress cards are stored in `task_status_cards` (scoped to
+`(task_id, subscription_id)`, with a partial unique index enforcing at most one
+`state = 'active'` card per subscription). The consolidated `0003_luna_v3.sql`
+backfills active legacy cards and then drops `task_run_notifications`. It retains
+the former `0006` timestamp so databases that already completed v3 skip replay.
+Runtime recovery, task/session deletion and process-data retention use only
+`task_status_cards`. Back up v2 databases before upgrading; reverting to a release
+that queries the legacy table requires restoring that backup. The Agent setting
+`main.taskProgressCard.sendOnQuietRuns` defaults to `false`:
+
+- **Default (`sendOnQuietRuns = false`, 1 card per task)**:
+  - Task creation optionally creates a card (`sendStatusCard`); if omitted or
+    enabled later via `luna tasks status-card`, that single active card is
+    reused across subsequent runs (`update`, `restart`, `waiting` resume).
+  - Entering `waiting` updates the active card with the pause reason while
+    keeping `state = 'active'` so the next run continues appending to the same
+    card. If upstream Feishu `message_cot` rejects an update on an expired or
+    already-terminal bubble, `TaskRunNotificationService` automatically rolls
+    over to a new active card.
+  - On `task.transfer` (whether the task is running or waiting), if the old
+    session had an active progress card, Runtime closes the old card and opens
+    a fresh active card in the target session.
+- **Per-run mode (`sendOnQuietRuns = true`)**:
+  - Each run opens its own progress card (closing any previous active card on
+    the subscription and closing the card when entering `waiting`), restoring the
+    per-run card behavior for quiet/woken runs.
 
 A task-result turn normally has to produce an answer message; a turn that ends
 without one fails its delivery and is retried on recovery. Two cases settle
-without a message (`TaskResultEventPublisher._mayEndSilently`): the run was
-quiet, or during that turn Main applied a `task.update`, `task.restart` or
-`task.cancel` for the same Task, so the work continues there. The notification
-attempt is then marked `skipped`, a terminal state recovery does not retry.
-Whether a quiet check found something worth saying is Main's judgment; the
-instructions tell it to reply whenever it did.
+without a message: the run was quiet, or during that turn Main applied a
+`task.update`, `task.restart` or `task.cancel` for the same Task, so the work
+continues there. A quiet run sets `turn.allowSilent` (`resolveMainAllowSilent`);
+the second case is known only after the turn, so `turn.allowSilent` stays
+`false` and `mainSentTaskOnInTurn` decides it afterwards. Both checks on the way
+out use the same two conditions: `MainRunner.run` lets `finalizeRunnerReply`
+accept `LUNA_NOTHING_TO_SEND`, and `TaskResultEventPublisher._mayEndSilently`
+marks the notification attempt `skipped`, a terminal state recovery does not
+retry. Whether to speak in either case is Main's judgment: the instructions tell
+it to reply when a quiet check found something, and to stay silent after sending
+a Task on only when nobody needs word of it yet.
 
 
 ## Explicit topic binding and optional status cards
@@ -374,13 +407,14 @@ status and run-scoped progress. Completed/failed/cancelled runs get terminal
 cards. After delivery, the notification points at the returned card and the
 subscription switches to `major_updates`, enabling future automatic updates.
 
-Manual and automatic card delivery share a per-run execution lane. A replacement
-therefore cannot race an older progress/terminal update. Automatic update keys
-include the bound card identity. The manual command's outbound payload is
-persisted before delivery, so retry uses the same content and provider key even
-when progress changes. After replay it refreshes newer state if necessary.
-Pointer replacement, local card persistence and delivery receipt commit together.
-An older failed command cannot overwrite a subsequently replaced card.
+Manual and automatic card delivery share a per-task execution lane. A replacement
+or session transfer therefore cannot race an older progress/terminal update.
+Automatic update keys include the bound card identity (`task_status_cards.id`).
+The manual command's outbound payload is persisted before delivery, so retry uses
+the same content and provider key even when progress changes. After replay it
+refreshes newer state if necessary. Pointer replacement, local card persistence
+and delivery receipt commit together. An older failed command cannot overwrite a
+subsequently replaced card.
 
 The operation remains prepared on delivery failure and is recoverable on startup.
 `luna task status COMMAND_ID` exposes its receipt. Applied receipts include
@@ -393,15 +427,13 @@ Current incremental updates, durable tool rows, adapter projections and Native
 delivery budgets are defined in [Progress notifications](progress-notifications.md).
 Tools and public text share the Task timeline; each tool updates one row.
 
-Task creation accepts `sendStatusCard` (true by default) and
-`statusCardStyle: "card" | "native"` (default native for new tasks; existing subscriptions retain their style). `tasks status-card` accepts
-`--style card|native` / JSON `style`. Omitting style retains the current choice;
-switching an existing message requires `--resend`. Subscriptions persist the
-preference for subsequent runs; each run notification snapshots it. Replacement
-closes an active native bubble before binding its successor. Task results and
-Runner command/sentinel contracts are unchanged.
+Task creation accepts `sendStatusCard` (true by default). Feishu progress cards
+always use the native execution bubble (`message_cot`); custom status-step cards
+have been removed. Replacement (`tasks status-card --resend`) closes an active
+native bubble before binding its successor. Task results and Runner
+command/sentinel contracts are unchanged.
 
-Both styles use the same notification lane, session delivery fanout, command
+Progress delivery uses the notification lane, session delivery fanout, command
 receipts and terminal transitions. The Feishu adapter translates native snapshots
 into `message_cot` create/append/complete requests. A separate
 `native_progress_deliveries` provider checkpoint stores channel/message/cot IDs,
@@ -410,7 +442,7 @@ service restart. Create/append requests with unknown network outcomes are not
 blindly retried (the API has no documented idempotency facility); commands report
 the ambiguity and a new request with `--resend` can replace the display. A known
 bubble can still be closed after an ambiguous append. Delivery failures never
-change Task execution outcomes. There is no silent style fallback.
+change Task execution outcomes.
 
 Native entries contain only public assistant text and tool names with stable
 call IDs. Thinking blocks, full tool argument objects and raw tool results are excluded.

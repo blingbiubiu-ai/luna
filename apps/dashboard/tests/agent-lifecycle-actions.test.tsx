@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { DeleteWarning } from "../src/app/agents/agent-lifecycle-actions";
 
 const warning = (wholeAgent: boolean) => renderToStaticMarkup(createElement(DeleteWarning, {
-  name: "桑果", entity: wholeAgent ? "Agent" : "分身", wholeAgent, confirmName: "", onConfirmName: () => {},
+  name: "桑果", entity: wholeAgent ? "智能体" : "分身", wholeAgent, confirmName: "", onConfirmName: () => {},
 }));
 
 test("Shadow deletion warns that Worker data is removed for good and history stays", () => {
@@ -19,5 +19,5 @@ test("Shadow deletion warns that Worker data is removed for good and history sta
 });
 
 test("Agent deletion warns about every Shadow's data", () => {
-  expect(warning(true)).toContain("该 Agent 所有分身在 Worker 上的数据");
+  expect(warning(true)).toContain("该智能体所有分身在 Worker 上的数据");
 });

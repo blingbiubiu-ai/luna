@@ -6,7 +6,7 @@ import {
   agentProfiles,
   agentTaskRoles,
 } from "@/data/schema";
-import { AgentError, AgentStore } from "./agent-store";
+import {AgentError, AgentStore, profileServesAgent, type AgentRecord} from "./agent-store";
 
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const MAX_NAME_LENGTH = 80;
@@ -97,7 +97,7 @@ export class AgentTaskRoleStore {
   }
 
   listForOwner(actorAccountId: string, agentId: string): AgentTaskRoleView[] {
-    new AgentStore(this.db).requireOwner(actorAccountId, agentId);
+    new AgentStore(this.db).requirePermission(actorAccountId, agentId, "settings");
     return this.list(agentId);
   }
 
@@ -133,7 +133,7 @@ export class AgentTaskRoleStore {
   create(actorAccountId: string, agentId: string, input: CreateAgentTaskRoleInput): AgentTaskRoleView {
     return this.db.transaction(() => {
       const agents = new AgentStore(this.db);
-      const agent = agents.requireOwner(actorAccountId, agentId);
+      const agent = agents.requirePermission(actorAccountId, agentId, "settings");
       const slug = normalizeSlug(input.slug);
       const name = normalizeRequiredText(input.name, MAX_NAME_LENGTH, "invalid_task_role_name");
       const description = normalizeRequiredText(
@@ -150,7 +150,7 @@ export class AgentTaskRoleStore {
       if (existing) throw new AgentError("task_role_slug_conflict", 409);
 
       const { profileId, revisionId } = this.requireValidatedRevision(
-        agent.ownerAccountId,
+        agent,
         input.revisionId,
       );
       const now = Date.now();
@@ -185,7 +185,7 @@ export class AgentTaskRoleStore {
   ): AgentTaskRoleView {
     return this.db.transaction(() => {
       const agents = new AgentStore(this.db);
-      const agent = agents.requireOwner(actorAccountId, agentId);
+      const agent = agents.requirePermission(actorAccountId, agentId, "settings");
       const current = this.db
         .select()
         .from(agentTaskRoles)
@@ -225,7 +225,7 @@ export class AgentTaskRoleStore {
       let profileId = current.profileId;
       let revisionId = current.revisionId;
       if (input.revisionId !== undefined && input.revisionId !== current.revisionId) {
-        const resolved = this.requireValidatedRevision(agent.ownerAccountId, input.revisionId);
+        const resolved = this.requireValidatedRevision(agent, input.revisionId);
         profileId = resolved.profileId;
         revisionId = resolved.revisionId;
       }
@@ -258,7 +258,7 @@ export class AgentTaskRoleStore {
 
   delete(actorAccountId: string, agentId: string, roleId: string): void {
     this.db.transaction(() => {
-      new AgentStore(this.db).requireOwner(actorAccountId, agentId);
+      new AgentStore(this.db).requirePermission(actorAccountId, agentId, "settings");
       const current = this.db
         .select({ id: agentTaskRoles.id })
         .from(agentTaskRoles)
@@ -273,7 +273,7 @@ export class AgentTaskRoleStore {
   }
 
   private requireValidatedRevision(
-    ownerAccountId: string,
+    agent: Pick<AgentRecord, "ownerAccountId" | "teamId">,
     revisionId: string,
   ): { readonly profileId: string; readonly revisionId: string } {
     const revision = this.db
@@ -288,7 +288,7 @@ export class AgentTaskRoleStore {
           .where(eq(agentProfiles.id, revision.profile_id))
           .get()
       : undefined;
-    if (!revision || !profile || profile.account_id !== ownerAccountId || profile.deleted_at !== null) {
+    if (!revision || !profile || !profileServesAgent(profile, agent) || profile.deleted_at !== null) {
       throw new AgentError("task_role_model_unavailable", 409);
     }
     if (revision.validation_state !== "validated") {

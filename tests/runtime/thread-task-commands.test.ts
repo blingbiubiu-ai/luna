@@ -75,7 +75,7 @@ test("explicit thread command references anchor/history once; task binds it and 
   const cards=f.channel.outbound.filter(o=>o.statusCard && o.replyMode!=="update_status_card");
   expect(cards).toHaveLength(1);
   expect(cards[0]).toMatchObject({replyMode:"reply_in_thread",targetMessageId:"om_anchor",sessionId:thread.targetSessionId});
-  expect(f.db.select().from(schema.taskRunNotifications).all()[0]?.status_message_id).toBeTruthy();
+  expect(f.db.select().from(schema.taskStatusCards).all()[0]?.status_message_id).toBeTruthy();
   expect(packs.listTaskSourceItems().filter(item=>item.taskId===created.taskIds[0]).map(i=>i.sourceMessageId)).toContain(f.history.id);
   const restarted=await f.service.execute(f.claims,"task.restart","retry",{taskId:created.taskIds[0]});
   await f.supervisor.waitForIdle();
@@ -83,16 +83,16 @@ test("explicit thread command references anchor/history once; task binds it and 
   expect(f.db.select().from(schema.taskSubscriptions).all()).toHaveLength(1);
   expect(f.reports).toHaveLength(2);
 });
-test("a task the Runner leaves unstyled follows the Agent's settings; the Runner's own choice wins",async()=>{
+test("a task the Runner leaves unspecified follows the Agent's settings; the Runner's own choice wins",async()=>{
   const f=fixture();
   const owner=f.db.select().from(schema.lunaAgents).where(eq(schema.lunaAgents.id,f.session.agent_id)).get()!.ownerAccountId;
-  new AgentSettingsStore(f.db).save(owner,f.session.agent_id,{main:{taskProgressCard:{send:false,style:"card"}}});
+  new AgentSettingsStore(f.db).save(owner,f.session.agent_id,{main:{taskProgressCard:{send:false}}});
   await f.service.execute(f.claims,"task.create","by-agent",{title:"Agent default",summary:"Execute",facts:[]});
-  await f.service.execute(f.claims,"task.create","by-runner",{title:"Runner choice",summary:"Execute",facts:[],sendStatusCard:true,statusCardStyle:"native"});
+  await f.service.execute(f.claims,"task.create","by-runner",{title:"Runner choice",summary:"Execute",facts:[],sendStatusCard:true});
   await f.supervisor.waitForIdle();
   const subscriptions=f.db.select().from(schema.taskSubscriptions).all();
   const byTitle=(title:string)=>subscriptions.find(row=>f.db.select().from(schema.tasks).where(eq(schema.tasks.id,row.task_id)).get()?.title===title)!;
-  expect([byTitle("Agent default").status_card_style,byTitle("Agent default").notification_level]).toEqual(["card","none"]);
+  expect([byTitle("Agent default").status_card_style,byTitle("Agent default").notification_level]).toEqual(["native","none"]);
   expect([byTitle("Runner choice").status_card_style,byTitle("Runner choice").notification_level]).toEqual(["native","major_updates"]);
 });
 
@@ -103,7 +103,7 @@ test("task creation can explicitly disable cards while still reporting to Main",
   expect(result.taskSessionId).toBe(f.session.id);
   expect(f.db.select().from(schema.taskSubscriptions).all()[0]?.status_card_style).toBe("native");
   expect(f.db.select().from(schema.sessions).all()).toHaveLength(1);
-  expect(f.db.select().from(schema.taskRunNotifications).all()).toHaveLength(0);
+  expect(f.db.select().from(schema.taskStatusCards).all()).toHaveLength(0);
   expect(f.db.select().from(schema.taskSubscriptions).all()[0]?.notification_level).toBe("none");
   expect(f.channel.outbound).toHaveLength(0);
   expect(f.reports).toHaveLength(1);
@@ -149,7 +149,7 @@ test("failed historical card recovery does not abort service startup",async()=>{
   const {TaskRunNotificationRecovery}=await import("../../src/tasks/task-run-notification-recovery");
   const recovery=new TaskRunNotificationRecovery({db:f.db,channelForNotification:()=>f.channel});
   expect(await recovery.recoverPending()).toBe(0);
-  expect(f.db.select().from(schema.taskRunNotifications).all()[0]?.status_message_id).toBeNull();
+  expect(f.db.select().from(schema.taskStatusCards).all()[0]?.status_message_id).toBeNull();
 });
 test("status-card fills a missing terminal card, refreshes it, and resends idempotently without another run",async()=>{
   const f=fixture();
@@ -170,7 +170,7 @@ test("status-card fills a missing terminal card, refreshes it, and resends idemp
   expect(await f.service.execute(f.claims,"task.status_card","resend",{taskId,resend:true})).toEqual(resend);
   expect(f.channel.outbound).toHaveLength(count);
   expect(f.db.select().from(schema.taskRuns).all()).toHaveLength(1);
-  expect(f.db.select().from(schema.taskRunNotifications).all()[0]).toMatchObject({status_message_id:resend.statusMessageId,state:"terminal"});
+  expect(f.db.select().from(schema.taskStatusCards).all()[0]).toMatchObject({status_message_id:resend.statusMessageId,state:"terminal"});
   expect(f.db.select().from(schema.taskSubscriptions).all()[0]?.notification_level).toBe("major_updates");
   await expect(f.service.execute(f.claims,"task.status_card","resend",{taskId,resend:false})).rejects.toThrow("different operation");
 });
@@ -190,7 +190,7 @@ test("running-task progress and completion follow the replacement card",async()=
     const before=f.channel.outbound.length;
     finish();await f.supervisor.waitForIdle();
     expect(f.channel.outbound.length).toBeGreaterThan(before);
-    expect(f.db.select().from(schema.taskRunNotifications).all()[0]).toMatchObject({status_message_id:replacement.statusMessageId,state:"terminal"});
+    expect(f.db.select().from(schema.taskStatusCards).all()[0]).toMatchObject({status_message_id:replacement.statusMessageId,state:"terminal"});
     // Session dispatcher translates logical card IDs to the newest provider card.
     const creations=f.channel.outbound.filter(o=>o.replyMode!=="update_status_card");
     expect(creations).toHaveLength(2);
@@ -216,7 +216,7 @@ test("ambiguous card delivery replays its frozen payload and catches up progress
     const receipt=await f.service.execute(f.claims,"task.status_card","retry",{taskId:task.taskIds[0]});
     expect(receipt.status).toBe("applied");
     expect(f.channel.outbound.filter(o=>o.replyMode!=="update_status_card")).toHaveLength(1);
-    expect(f.channel.outbound.at(-1)?.statusCardSteps?.some(step=>JSON.stringify(step).includes("More progress"))).toBe(true);
+    expect(f.channel.outbound.at(-1)?.progressUpdate?.entries.some(entry=>entry.text.includes("More progress"))).toBe(true);
   } finally {finish();await f.supervisor.waitForIdle();}
 });
 test("status-card CLI supports task-id and resend flags",async()=>{
@@ -228,7 +228,7 @@ test("status-card CLI supports task-id and resend flags",async()=>{
   app.route("/api/runner",createRunnerOperationRoutes(f.service));
   const server=Bun.serve({port:0,fetch:req=>app.fetch(req)});
   try {
-    const response=await runTasksCli(["status-card","--task-id",task.taskIds[0]!,"--resend","--style","native"],{LUNA_SERVICE_URL:`http://127.0.0.1:${server.port}`,LUNA_ACCESS_TOKEN:"test",LUNA_INVOCATION_ID:"invocation"});
+    const response=await runTasksCli(["status-card","--task-id",task.taskIds[0]!,"--resend"],{LUNA_SERVICE_URL:`http://127.0.0.1:${server.port}`,LUNA_ACCESS_TOKEN:"test",LUNA_INVOCATION_ID:"invocation"});
     expect(response.status).toBe("ok");
     expect(JSON.parse(response.output!)).toMatchObject({status:"applied",statusMessageId:expect.any(String)});
     expect(f.channel.outbound.at(-1)?.statusCardStyle).toBe("native");
@@ -278,24 +278,23 @@ test("pending card commands recover without a live Main and unrelated task reque
   expect(f.db.select().from(schema.taskRuns).all()).toHaveLength(1);
 });
 
-test("native preference survives runs; switching requires replacement and closes the prior native bubble",async()=>{
+test("resending a native progress card closes the prior native bubble before creating its replacement",async()=>{
   let finish!:()=>void;
   const f=fixture(new Promise<void>(resolve=>{finish=resolve;}));
   try {
-    const task=await f.service.execute(f.claims,"task.create","native-create",{title:"Native task",summary:"Work",facts:[],sendStatusCard:true,statusCardStyle:"native"});
+    const task=await f.service.execute(f.claims,"task.create","native-create",{title:"Native task",summary:"Work",facts:[],sendStatusCard:true});
     expect(f.channel.outbound[0]?.statusCardStyle).toBe("native");
     expect(f.db.select().from(schema.taskSubscriptions).all()[0]?.status_card_style).toBe("native");
-    await expect(f.service.execute(f.claims,"task.status_card","switch-bad",{taskId:task.taskIds[0],style:"card"})).rejects.toThrow("requires --resend");
-    const switched=await f.service.execute(f.claims,"task.status_card","switch",{taskId:task.taskIds[0],style:"card",resend:true});
-    expect(switched.status).toBe("applied");
+    const resent=await f.service.execute(f.claims,"task.status_card","resend",{taskId:task.taskIds[0],resend:true});
+    expect(resent.status).toBe("applied");
     expect(f.channel.outbound.at(-2)).toMatchObject({statusCardStyle:"native",statusCardState:"terminal"});
-    expect(f.channel.outbound.at(-1)).toMatchObject({statusCardStyle:"card",statusCardState:"active"});
-    expect(f.db.select().from(schema.taskSubscriptions).all()[0]?.status_card_style).toBe("card");
+    expect(f.channel.outbound.at(-1)).toMatchObject({statusCardStyle:"native",statusCardState:"active"});
+    expect(f.db.select().from(schema.taskSubscriptions).all()[0]?.status_card_style).toBe("native");
   }finally{finish();await f.supervisor.waitForIdle();}
 });
 test("silent native preference can be enabled later and retained on restart",async()=>{
   const f=fixture();
-  const task=await f.service.execute(f.claims,"task.create","silent-native",{title:"Native task",summary:"Work",facts:[],sendStatusCard:false,statusCardStyle:"native"});
+  const task=await f.service.execute(f.claims,"task.create","silent-native",{title:"Native task",summary:"Work",facts:[],sendStatusCard:false});
   await f.supervisor.waitForIdle();
   expect(f.channel.outbound).toHaveLength(0);
   await f.service.execute(f.claims,"task.status_card","enable",{taskId:task.taskIds[0]});
@@ -303,19 +302,15 @@ test("silent native preference can be enabled later and retained on restart",asy
   await f.service.execute(f.claims,"task.restart","restart-native",{taskId:task.taskIds[0]});
   await f.supervisor.waitForIdle();
   expect(f.channel.outbound.every(o=>o.statusCardStyle==="native")).toBe(true);
-  expect(f.db.select().from(schema.taskRunNotifications).all().every(n=>n.status_card_style==="native")).toBe(true);
+  expect(f.db.select().from(schema.taskStatusCards).all().every(n=>n.status_card_style==="native")).toBe(true);
 });
 
-test("new tasks default to sending native progress and explicit card style is retained",async()=>{
+test("new tasks always send native progress",async()=>{
   const f=fixture();
   await f.service.execute(f.claims,"task.create","default-native",{title:"Default progress",summary:"Execute",facts:[]});
   await f.supervisor.waitForIdle();
   expect(f.channel.outbound[0]).toMatchObject({statusCardStyle:"native",statusCardState:"active"});
   expect(f.db.select().from(schema.taskSubscriptions).all()[0]).toMatchObject({status_card_style:"native",notification_level:"major_updates"});
-  const offset=f.channel.outbound.length;
-  await f.service.execute(f.claims,"task.create","explicit-card",{title:"Custom card",summary:"Execute",facts:[],statusCardStyle:"card"});
-  await f.supervisor.waitForIdle();
-  expect(f.channel.outbound[offset]?.statusCardStyle).toBe("card");
 });
 
 test("cancel CLI stops one run, closes its card, and replay cannot cancel a later explicit restart", async () => {
@@ -326,7 +321,7 @@ test("cancel CLI stops one run, closes its card, and replay cannot cancel a late
   app.route("/api/runner", createRunnerOperationRoutes(f.service));
   const server = Bun.serve({port: 0, fetch: req => app.fetch(req)});
   try {
-    const created = await f.service.execute(f.claims, "task.create", "create-cancel", {title: "Cancellable", summary: "Wait", facts: [], statusCardStyle: "card"});
+    const created = await f.service.execute(f.claims, "task.create", "create-cancel", {title: "Cancellable", summary: "Wait", facts: []});
     const taskId = created.taskIds[0]!;
     const body = {taskId, reason: "用户取消天气查询"};
     const env = {LUNA_SERVICE_URL: `http://127.0.0.1:${server.port}`, LUNA_ACCESS_TOKEN: "test", LUNA_INVOCATION_ID: "invocation"};
@@ -500,6 +495,39 @@ test("several commands from one message each take effect, and a retried command 
   expect((await f.service.execute(f.claims,"task.update","update-1",{taskId,updateSummary:"Only Android"})).runId).toBe(first.runId);
   expect(f.db.select().from(schema.taskRuns).where(eq(schema.taskRuns.task_id,taskId)).all().length).toBe(runs);
   await f.supervisor.waitForIdle();
+});
+
+test("create marks its first run quiet only when asked",async()=>{
+  const f=fixture();
+  const snapshot=(runId:string)=>f.db.select().from(schema.taskRuns).where(eq(schema.taskRuns.id,runId)).get()!.input_snapshot as {quiet?:boolean};
+  const check=await f.service.execute(f.claims,"task.create","quiet-create",{title:"Watch the review",summary:"Background check",facts:[],quiet:true});
+  await f.supervisor.waitForIdle();
+  expect(snapshot(check.runId!).quiet).toBe(true);
+  const work=await f.service.execute(f.claims,"task.create","plain-create",{title:"Deliver",summary:"Deliver",facts:[]});
+  await f.supervisor.waitForIdle();
+  expect(snapshot(work.runId!).quiet).toBeUndefined();
+});
+
+test("a quiet create skips cards by default (1-card-per-task) and gets a card when sendOnQuietRuns is enabled",async()=>{
+  const f=fixture();
+  const newCards=()=>f.channel.outbound.filter(o=>o.statusCard && o.replyMode!=="update_status_card").length;
+  const owner=f.db.select().from(schema.lunaAgents).where(eq(schema.lunaAgents.id,f.session.agent_id)).get()!.ownerAccountId;
+  // Default sendOnQuietRuns=false: quiet create skips creating a card.
+  await f.service.execute(f.claims,"task.create","quiet-no-card",{title:"Watch the build",summary:"Background check",facts:[],quiet:true});
+  await f.supervisor.waitForIdle();
+  expect(newCards()).toBe(0);
+  // Ordinary initial work gets its card, and restarting the same task reuses that card (still 1 card created).
+  const plain=await f.service.execute(f.claims,"task.create","plain-card",{title:"Deliver",summary:"Deliver",facts:[]});
+  await f.supervisor.waitForIdle();
+  expect(newCards()).toBe(1);
+  // Enabling sendOnQuietRuns switches to per-run cards (including quiet creates).
+  new AgentSettingsStore(f.db).save(owner,f.session.agent_id,{main:{taskProgressCard:{send:true,sendOnQuietRuns:true}}});
+  await f.service.execute(f.claims,"task.create","quiet-card",{title:"Watch the review",summary:"Background check",facts:[],quiet:true});
+  await f.supervisor.waitForIdle();
+  expect(newCards()).toBe(2);
+  await f.service.execute(f.claims,"task.restart","plain-restart",{taskId:plain.taskIds[0]!});
+  await f.supervisor.waitForIdle();
+  expect(newCards()).toBe(3);
 });
 
 test("update and restart switch the progress card on request and mark quiet runs",async()=>{

@@ -16,6 +16,7 @@ export type {
   AppConfig,
   GroupActivationFollowupSenders,
   LoggingConfig,
+  ModelGatewayConfig,
   PathsConfig,
   SandboxConfig,
   ServiceConfig,

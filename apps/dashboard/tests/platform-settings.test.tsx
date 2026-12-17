@@ -22,6 +22,7 @@ test("platform settings forms render all migrated sections and honor read-only s
     createElement(GeneralSettingsForm, {
       settings: {
         publicBaseUrl: "http://10.37.108.127:8090",
+        modelGatewayPublicUrl: "http://10.37.108.127:8095",
         timezone: "Asia/Singapore",
         artifactSignedUrlTtlMs: 24 * 3_600_000,
       },
@@ -34,6 +35,8 @@ test("platform settings forms render all migrated sections and honor read-only s
   );
   expect(generalHtml).toContain("常规与对外访问");
   expect(generalHtml).toContain("http://10.37.108.127:8090");
+  expect(generalHtml).toContain("模型网关对外地址");
+  expect(generalHtml).toContain("http://10.37.108.127:8095");
   expect(generalHtml).toContain("Asia/Singapore");
   expect(generalHtml).toContain("产物签名链接有效期（小时）");
   expect(generalHtml).toContain('value="24"');

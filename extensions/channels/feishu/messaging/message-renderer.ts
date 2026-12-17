@@ -165,117 +165,6 @@ export async function renderBatchSummaryCard(
   };
 }
 
-export async function renderStatusCard(
-  input: {
-    readonly title?: string;
-    readonly summary?: string;
-    readonly status?: string;
-    readonly state?: "active" | "terminal";
-    readonly hideHeader?: boolean;
-    readonly content: string;
-    readonly steps?: readonly string[];
-  },
-  { uploadImage, resolveImagePath, maxVisibleSteps }: {
-    // eslint-disable-next-line no-unused-vars
-    uploadImage: (path: string) => Promise<string>;
-    resolveImagePath?: (path: string) => string | undefined;
-    maxVisibleSteps?: number;
-  },
-): Promise<Card> {
-  const active = input.state === "active";
-  const renderedContent = await _renderMarkdownContent(
-    input.content,
-    imageUploadOptions({ uploadImage, resolveImagePath }),
-  );
-  const stepPanel = _renderStatusCardStepPanel(input.steps ?? [], active, maxVisibleSteps);
-  const renderedSummary = _cardSummary(renderedContent.summaryContent);
-  const card: Card = {
-    schema: "2.0",
-    config: {
-      streaming_mode: active,
-      enable_forward: true,
-      enable_forward_interaction: true,
-      update_multi: true,
-      width_mode: "fill",
-      summary: {
-        content:
-          renderedSummary ||
-          stepPanel?.header.title.content ||
-          _cardSummary(input.summary ?? input.title ?? ""),
-      },
-    },
-    body: {
-      elements: [
-        ...(stepPanel === undefined ? [] : [stepPanel]),
-        ...renderedContent.elements,
-      ],
-    },
-  };
-  if (input.hideHeader !== true) {
-    card.header = {
-      title: {
-        tag: "plain_text",
-        content: input.title ?? "Task 状态",
-      },
-      ..._cardHeaderSubtitle(input),
-      template: _statusCardTemplate(input.status, input.state),
-    };
-  }
-  return card;
-}
-
-function _renderStatusCardStepPanel(
-  steps: readonly string[],
-  active: boolean,
-  maxVisibleSteps: number = 32,
-): CollapsiblePanel | undefined {
-  if (steps.length === 0) {
-    return undefined;
-  }
-  const visibleSteps = steps.slice(-maxVisibleSteps);
-  const omittedStepCount = steps.length - visibleSteps.length;
-  const renderedSteps = renderStatusCardSteps(visibleSteps);
-  if (omittedStepCount > 0) {
-    renderedSteps.unshift(
-      _renderStep(`... ${omittedStepCount} earlier steps omitted`, "more_outlined"),
-    );
-  }
-  const stepCountText = `${steps.length} ${steps.length === 1 ? "step" : "steps"}`;
-  const isTruncated = omittedStepCount > 0;
-  const progressSummary = isTruncated
-    ? `${stepCountText} · showing latest ${visibleSteps.length}`
-    : stepCountText;
-  return {
-    tag: "collapsible_panel",
-    expanded: active,
-    border: {
-      color: "grey-300",
-      corner_radius: "6px",
-    },
-    vertical_spacing: "2px",
-    header: {
-      title: {
-        tag: "plain_text",
-        text_color: "grey",
-        text_size: "notation",
-        content: active
-          ? `Working on it (${progressSummary})`
-          : isTruncated
-            ? `Show latest ${visibleSteps.length} of ${stepCountText}`
-            : `Show ${stepCountText}`,
-      },
-      icon: {
-        tag: "standard_icon",
-        token: "right_outlined",
-        color: "grey",
-      },
-      icon_position: "right",
-      icon_expanded_angle: 90,
-    },
-    elements: renderedSteps,
-  };
-}
-
 export async function renderMessageCard(
   messageContent: AssistantMessage["content"],
   {
@@ -687,22 +576,6 @@ function _renderStep(text: string, iconToken: string): DivElement {
   };
 }
 
-function _statusCardTemplate(
-  status: string | undefined,
-  state: "active" | "terminal" | undefined,
-): Exclude<NonNullable<Card["header"]>["template"], undefined> {
-  switch (status) {
-    case "completed":
-      return "green";
-    case "failed":
-      return "red";
-    case "cancelled":
-      return "grey";
-    default:
-      return state === "terminal" ? "green" : "blue";
-  }
-}
-
 function _taskResultTemplate(
   status: string | undefined,
 ): Exclude<NonNullable<Card["header"]>["template"], undefined> {
@@ -819,10 +692,4 @@ export function splitMarkdownByTables(
 }
 
 
-/**
- * Renders status card step strings (with embedded icons like ✅🔄⏸⛔)
- * into Feishu card DivElement array for display in a collapsible step panel.
- */
-export function renderStatusCardSteps(steps: readonly string[]): DivElement[] {
-  return steps.map((step) => _renderStep(step, "robot_outlined"));
-}
+

@@ -16,17 +16,27 @@ export function setEnvValue(text: string, key: string, value: string) { const li
 export function buildProfileRevision(draft: ProfileDraft): Omit<CreateAgentProfileInput, "name" | "agentType"> {
   const env = parsePairs(draft.envText);
   if (!draft.model.trim()) throw new Error("请选择或填写模型。");
-  if (draft.workerMode && (draft.agentType !== "codex" || !draft.source)) throw new Error("请选择已登录的 Worker 账号和模型。");
+  if (draft.workerMode && !draft.source) throw new Error("请选择已登录的 Worker 账号和模型。");
   if (draft.agentType === "codex") { if (!draft.workerMode) env.CODEX_PROVIDER_MODE = "gateway"; else delete env.CODEX_PROVIDER_MODE; }
-  if (draft.workerMode) delete env.OPENAI_BASE_URL;
+  if (draft.workerMode) {
+    delete env.OPENAI_BASE_URL;
+    delete env.ANTHROPIC_BASE_URL;
+  }
   const values: Record<string, string> = { ...draft.replacements };
   for (const secret of draft.newSecrets) { const key = secret.key.trim(); if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error("Each new secret needs a valid environment variable name."); if (draft.configuredKeys.includes(key) || Object.hasOwn(values, key)) throw new Error(`Secret ${key} already exists. Use Replace to update it.`); values[key] = secret.value; }
   if (Object.values(values).some(value => !value.trim())) throw new Error("Enter a value for each new or replacement secret, or cancel that change.");
-  const secrets: CreateAgentProfileInput["secrets"] = Object.fromEntries(Object.entries(values).filter(([key]) => !draft.workerMode || key !== "OPENAI_API_KEY").map(([key, value]) => [key, { set: value }]));
+  const managedSecretKeys = draft.agentType === "claude"
+    ? new Set(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"])
+    : new Set(["OPENAI_API_KEY"]);
+  const secrets: CreateAgentProfileInput["secrets"] = Object.fromEntries(Object.entries(values).filter(([key]) => !draft.workerMode || !managedSecretKeys.has(key)).map(([key, value]) => [key, { set: value }]));
   for (const key of draft.clearedSecrets ?? []) {
     if (!Object.hasOwn(secrets, key)) secrets[key] = { clear: true };
   }
-  if (draft.workerMode && draft.configuredKeys.includes("OPENAI_API_KEY")) secrets.OPENAI_API_KEY = { clear: true };
+  if (draft.workerMode) {
+    for (const key of managedSecretKeys) {
+      if (draft.configuredKeys.includes(key)) secrets[key] = { clear: true };
+    }
+  }
   const configFiles: Record<string, string> = {};
   for (const file of draft.configFiles ?? []) {
     const filePath = file.path.trim();

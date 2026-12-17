@@ -175,7 +175,7 @@ export function InheritedMemoryPanel({ agentId }: { readonly agentId: string }) 
               </div>
               <h2 className="text-lg font-semibold tracking-tight">接入团队经验，跳过冷启动</h2>
               <p className="text-xs leading-relaxed text-muted-foreground">
-                订阅共享记忆后，当前 Agent 会在对话中按需召回共享经验，无需重复教导流程规范与排障经验，同时保持个人记忆完全私密。
+                订阅共享记忆后，当前智能体会在对话中按需召回共享经验，无需重复教导流程规范与排障经验，同时保持个人记忆完全私密。
               </p>
             </div>
 
@@ -222,7 +222,7 @@ export function InheritedMemoryPanel({ agentId }: { readonly agentId: string }) 
               <div className="space-y-1">
                 <h3 className="text-sm font-semibold">通过邀请链接订阅共享</h3>
                 <p className="text-xs text-muted-foreground">
-                  粘贴共享维护方分享的完整链接（<code>/invite/...</code>）或邀请口令，预览信息后即可挂载到当前 Agent。
+                  粘贴共享维护方分享的完整链接（<code>/invite/...</code>）或邀请口令，预览信息后即可挂载到当前智能体。
                 </p>
               </div>
               <div className="space-y-1.5">
@@ -314,7 +314,7 @@ export function InheritedMemoryPanel({ agentId }: { readonly agentId: string }) 
                   {data.subscription.status === "active" ? "已订阅" : "待批准"}
                 </Badge>
               </div>
-              <p className="truncate text-xs text-muted-foreground">来源 Agent：{data.sourceAgentName}</p>
+              <p className="truncate text-xs text-muted-foreground">来源智能体：{data.sourceAgentName}</p>
             </div>
             <Button
               size="sm"
@@ -749,9 +749,9 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
                   <Link2 className="size-3.5" />
                 </span>
                 <div className="space-y-0.5">
-                  <div className="text-xs font-medium">邀请链接一键创建 Agent</div>
+                  <div className="text-xs font-medium">邀请链接一键创建智能体</div>
                   <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    生成可控有效期的邀请链接，新成员点击即可创建带共享记忆的专属 Agent。
+                    生成可控有效期的邀请链接，新成员点击即可创建带共享记忆的专属智能体。
                   </p>
                 </div>
               </div>
@@ -803,15 +803,15 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
                   className="text-xs leading-relaxed"
                 />
                 <p className="text-[11px] text-muted-foreground">
-                  用于指导订阅成员的 Agent 在记忆整理时自动筛选可共享经验。
+                  用于指导订阅成员的智能体在记忆整理时自动筛选可共享经验。
                 </p>
               </div>
 
               <ToggleSwitch
                 checked={allowAncestorLookup}
                 onChange={setAllowAncestorLookup}
-                label="允许 Agent 按需向上查找本共享记忆"
-                description="当订阅成员向下继续共享时，允许下游 Agent 在需要时按需向上检索本共享条目。"
+                label="允许智能体按需向上查找本共享记忆"
+                description="当订阅成员向下继续共享时，允许下游智能体在需要时按需向上检索本共享条目。"
               />
             </div>
 
@@ -1088,7 +1088,7 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
             )
           ) : subTab === "invites" ? (
             <li className="space-y-2 p-2 text-xs text-muted-foreground">
-              <p>在右侧生成邀请链接，管理已订阅共享的成员 Agent。</p>
+              <p>在右侧生成邀请链接，管理已订阅共享的成员智能体。</p>
               <div className="rounded-xl border border-border bg-card p-3.5">
                 <div className="flex items-center justify-between">
                   <span>活跃成员</span>
@@ -1298,7 +1298,7 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
               <div className={`${sageCardClass} space-y-4 p-6`}>
                 <div className="space-y-1">
                   <h3 className="text-sm font-semibold">生成共享邀请链接</h3>
-                  <p className="text-xs text-muted-foreground">受邀成员点击链接后可一键创建新 Agent 或挂载到已有 Agent。</p>
+                  <p className="text-xs text-muted-foreground">受邀成员点击链接后可一键创建新智能体或挂载到已有智能体。</p>
                 </div>
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1391,7 +1391,7 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
               <div className={`${cardClass} space-y-3 p-6`}>
                 <div className="flex items-center gap-2">
                   <Users className="size-4 text-muted-foreground" />
-                  <h3 className="text-sm font-semibold">已订阅共享的成员 Agent</h3>
+                  <h3 className="text-sm font-semibold">已订阅共享的成员智能体</h3>
                 </div>
                 {(lin.members.data?.members ?? []).length === 0 ? (
                   <p className="text-xs text-muted-foreground">暂无成员订阅。</p>
@@ -1445,8 +1445,8 @@ export function MyLineagePanel({ agentId, agentName }: { readonly agentId: strin
                   <ToggleSwitch
                     checked={allowAncestorLookup}
                     onChange={setAllowAncestorLookup}
-                    label="允许 Agent 按需向上查找本共享记忆"
-                    description="当订阅成员向下继续共享时，允许下游 Agent 在需要时按需向上检索本共享条目。"
+                    label="允许智能体按需向上查找本共享记忆"
+                    description="当订阅成员向下继续共享时，允许下游智能体在需要时按需向上检索本共享条目。"
                   />
                 </div>
                 <div className="flex justify-end border-t border-border pt-4">

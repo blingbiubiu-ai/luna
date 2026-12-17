@@ -2,15 +2,17 @@ import { sql } from "drizzle-orm";
 import { check, foreignKey, index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { accounts } from "./accounts";
 import { agentShadows, lunaAgents } from "./luna-agents";
+import { teams } from "./teams";
 
-export type WorkerManagerKind = "account" | "platform";
+export type WorkerManagerKind = "account" | "platform" | "team";
 export type PlacementStatus = "pending" | "active" | "releasing" | "released" | "rejected";
 
 /** Unified Workers table: personal (account-managed) and platform-managed Workers. */
 export const workers = sqliteTable("workers", {
   workerId: text("worker_id").primaryKey(),
-  managerKind: text("manager_kind", { enum: ["account", "platform"] }).notNull(),
+  managerKind: text("manager_kind", { enum: ["account", "platform", "team"] }).notNull(),
   managerAccountId: text("manager_account_id").references(() => accounts.id),
+  managerTeamId: text("manager_team_id").references(() => teams.id),
   paused: integer("paused", { mode: "boolean" }).notNull().default(false),
   cpus: real("cpus"),
   memoryMib: integer("memory_mib"),
@@ -20,6 +22,7 @@ export const workers = sqliteTable("workers", {
 }, table => [
   index("workers_manager").on(table.managerKind, table.managerAccountId),
   check("workers_manager_account_check", sql`(${table.managerKind}='account') = (${table.managerAccountId} IS NOT NULL)`),
+  check("workers_manager_team_check", sql`(${table.managerKind}='team') = (${table.managerTeamId} IS NOT NULL)`),
   check("workers_capacity_all_or_none", sql`(${table.cpus} IS NULL) = (${table.memoryMib} IS NULL) AND (${table.cpus} IS NULL) = (${table.diskGib} IS NULL)`),
 ]);
 
@@ -43,7 +46,7 @@ export const shadowPlacements = sqliteTable("shadow_placements", {
   id: text("id").primaryKey(),
   agentId: text("agent_id").notNull().references(() => lunaAgents.id),
   shadowId: text("shadow_id").notNull(),
-  managerKind: text("manager_kind", { enum: ["account", "platform"] }).notNull(),
+  managerKind: text("manager_kind", { enum: ["account", "platform", "team"] }).notNull(),
   workerId: text("worker_id").references(() => workers.workerId, { onDelete: "set null" }),
   specId: text("spec_id").references(() => workerSpecs.id),
   cpus: real("cpus"),

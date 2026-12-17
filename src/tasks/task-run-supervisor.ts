@@ -3,6 +3,7 @@ import type { NativeProgressEntry } from "@/channels/outbound";
 import type { TaskStatusCardStepEvent } from "@/messaging/notifications/task-status-card-updater";
 import { InvocationService } from "@/runners/invocation-service";
 import { RuntimeDetachedError } from "@/runners/runtime-detach";
+import { isUpstreamAuthExpiredError, _runnerFailure } from "@/runners/runner-output";
 import { InvocationStore } from "@/runners/invocation-store";
 import { taskReportForRun } from "./task-report-store";
 import { setTimeout as delay } from "node:timers/promises";
@@ -493,17 +494,24 @@ export class TaskRunSupervisor {
         return;
       }
       const message = err instanceof Error ? err.message : String(err);
+      const authExpired = isUpstreamAuthExpiredError(err);
+      const failureKind = authExpired ? "authentication_failed" : _runnerFailure(err)?.kind;
+      const failureSummary = authExpired
+        ? `Task runner failed [authentication_failed, non-retryable]: 上游模型/角色登录态已失效，重试同一角色仍会失败（需在模型网关重新登录，或改用默认角色重建任务）。原始错误: ${_failureHeadline(message)}`
+        : `Task runner failed: ${_failureHeadline(message)}`;
       logger.warn(
-        { err, task_id: input.run.taskId, task_run_id: input.run.id },
+        { err, task_id: input.run.taskId, task_run_id: input.run.id, failure_kind: failureKind },
         "Task Run failed",
       );
       this._timeline.append({
         taskId: input.run.taskId,
         type: "runner.failed",
-        summary: `Task runner failed: ${_failureHeadline(message)}`,
+        summary: failureSummary,
         data: {
           ..._runMetadata(input.run),
           error: message,
+          ...(failureKind ? { failureKind } : {}),
+          ...(authExpired ? { retryable: false } : {}),
         },
       });
       let failedRun!: TaskRun;
@@ -516,12 +524,12 @@ export class TaskRunSupervisor {
         input.run.taskId,
         "failed",
         {
-          failureMessage: `Task runner failed: ${_failureHeadline(message)}`,
+          failureMessage: failureSummary,
           taskRunId: input.run.id,
           runIndex: input.run.runIndex,
         },
       );
-      await this._notifyRunFailed(failedRun, message);
+      await this._notifyRunFailed(failedRun, authExpired ? failureSummary : message);
       await this._notifyTaskResult(() => failureResult);
     } finally {
       this._controllers.delete(input.run.id);

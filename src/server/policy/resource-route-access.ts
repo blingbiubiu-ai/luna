@@ -54,6 +54,48 @@ export class ResourceRouteAccess {
     if(isGuardResponse(auth))throw new HTTPException(401,{message:"authentication required"});
     return auth;
   }
+  private policyOptions(
+    actorInfo: ReturnType<typeof actorFor>,
+    agentId: string,
+    options: { readHistory?: boolean },
+  ) {
+    const agents = new AgentStore(this.db);
+    const auditGroupSessions =
+      !actorInfo.runner &&
+      actorInfo.accountId !== undefined &&
+      actorInfo.access === "admin" &&
+      agents.hasPermission(actorInfo.accountId, agentId, "sessions_audit");
+    return auditGroupSessions ? { ...options, auditGroupSessions: true } : options;
+  }
+
+  /**
+   * Computes which sessions and tasks a Dashboard account may inspect on `agentId`.
+   * Owners see everything; admins see group sessions/tasks (when granted `sessions_audit`)
+   * plus their own conversations, never other users' 1-on-1 direct/private chats.
+   */
+  visibleScopeForAccount(
+    accountId: string,
+    agentId: string,
+    options: { readHistory?: boolean } = { readHistory: true },
+  ): { allowAll: true } | { allowAll: false; allowedSessionIds: Set<string>; allowedTaskIds: Set<string> } {
+    const agents = new AgentStore(this.db);
+    if (agents.accessOf(accountId, agentId) === "owner") return { allowAll: true };
+    const userId = agents.accountUserId(accountId, agentId);
+    const auditGroupSessions = agents.hasPermission(accountId, agentId, "sessions_audit");
+    const policyOpts = { ...options, ...(auditGroupSessions ? { auditGroupSessions: true } : {}) };
+    const allowedSessionIds = new Set(
+      this.db.select({ id: sessions.id }).from(sessions)
+        .where(new SessionAccessPolicy(this.db).listPredicate(userId, agentId, policyOpts))
+        .all().map(row => row.id),
+    );
+    const allowedTaskIds = new Set(
+      this.db.select({ id: tasks.id }).from(tasks)
+        .where(new TaskAccessPolicy(this.db).listPredicate(userId, agentId, policyOpts))
+        .all().map(row => row.id),
+    );
+    return { allowAll: false, allowedSessionIds, allowedTaskIds };
+  }
+
   require(c:Context,type:ResourceType,id:string){
     const auth=this.actor(c);
     if(auth.authKind==="luna-access-token"&&auth.token.source==="runner"){
@@ -61,10 +103,13 @@ export class ResourceRouteAccess {
     }
     const options = {readHistory: auth.authKind === "dashboard-cookie" && c.req.method === "GET"};
     const agentId = this.agentOf(type, id);
-    const {userId} = actorFor(auth, this.db, agentId, {includeDeleted: options.readHistory});
+    // Team members reach the sessions and tasks they created or took part in;
+    // delegated admins with `sessions_audit` additionally see group sessions/tasks, never others' 1-on-1 chats.
+    const actorInfo = actorFor(auth, this.db, agentId, {includeDeleted: options.readHistory, allow: "member"});
+    const policyOptions = this.policyOptions(actorInfo, agentId, options);
     const row = type === "session"
-      ? new SessionAccessPolicy(this.db).requireAccess(userId, id, options)
-      : new TaskAccessPolicy(this.db).requireAccess(userId, id, options);
+      ? new SessionAccessPolicy(this.db).requireAccess(actorInfo.userId, id, policyOptions)
+      : new TaskAccessPolicy(this.db).requireAccess(actorInfo.userId, id, policyOptions);
     this.requireAgentMatch(c, type, row.agent_id);
     return row;
   }
@@ -79,7 +124,16 @@ export class ResourceRouteAccess {
     const agentId = row?.agentId ?? this.db.all<{ agentId: string | null }>(tombstone)[0]?.agentId;
     if (!agentId) throw new AgentError(type === "session" ? "session_not_found" : "task_not_found", 404);
     this.requireAgentMatch(c, type, agentId);
-    new AgentStore(this.db).requireOwner(auth.account.id, agentId);
+    const agents = new AgentStore(this.db);
+    agents.requirePermission(auth.account.id, agentId, "sessions_audit");
+    if (agents.accessOf(auth.account.id, agentId) === "admin" && row) {
+      const userId = agents.accountUserId(auth.account.id, agentId);
+      if (type === "session") {
+        new SessionAccessPolicy(this.db).requireAccess(userId, id, { auditGroupSessions: true });
+      } else {
+        new TaskAccessPolicy(this.db).requireAccess(userId, id, { auditGroupSessions: true });
+      }
+    }
   }
   /** The Agent of a session or task; a missing one is reported as not found. */
   private agentOf(type: ResourceType, id: string): string {
@@ -103,10 +157,11 @@ export class ResourceRouteAccess {
     const auth=this.actor(c),agentId=c.req.query("agentId");
     if(!agentId)throw new AgentError("agent_scope_required",400);
     const options = {readHistory: auth.authKind === "dashboard-cookie"};
-    const {userId}=actorFor(auth,this.db,agentId,{includeDeleted: options.readHistory});
-    const predicate=type==="session"?new SessionAccessPolicy(this.db).listPredicate(userId,agentId,options):new TaskAccessPolicy(this.db).listPredicate(userId,agentId,options);
+    const actorInfo = actorFor(auth,this.db,agentId,{includeDeleted: options.readHistory, allow: "member"});
+    const policyOptions = this.policyOptions(actorInfo, agentId, options);
+    const predicate=type==="session"?new SessionAccessPolicy(this.db).listPredicate(actorInfo.userId,agentId,policyOptions):new TaskAccessPolicy(this.db).listPredicate(actorInfo.userId,agentId,policyOptions);
     const shadowId=c.req.query("shadowId");
-    if(shadowId)new AgentStore(this.db).requireScope(userId,{agentId,shadowId},options);
+    if(shadowId)new AgentStore(this.db).requireScope(actorInfo.userId,{agentId,shadowId},policyOptions);
     let runnerId:string|undefined,runnerSession:string|undefined,routineShadowId:string|undefined;
     const routineScope = auth.authKind==="luna-access-token"&&auth.token.source==="runner"
       ? activeShadowRoutineScope(this.db, auth.token)

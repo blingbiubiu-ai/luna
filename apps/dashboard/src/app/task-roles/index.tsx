@@ -221,8 +221,8 @@ function TaskRolesPage() {
 
   const defaultModelOptions = useMemo(() => {
     const inheritLabel = activeDefault
-      ? `跟随分身 / Agent 默认 · ${activeDefault.name} (${activeDefault.model})`
-      : "跟随分身 / Agent 默认";
+      ? `跟随分身 / 智能体默认 · ${activeDefault.name} (${activeDefault.model})`
+      : "跟随分身 / 智能体默认";
     const options: { value: string; label: string; disabled?: boolean }[] = [
       { value: "inherit", label: inheritLabel },
     ];
@@ -410,7 +410,7 @@ function TaskRolesPage() {
                 )
               ) : (
                 <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
-                  跟随分身 / Agent 默认
+                  跟随分身 / 智能体默认
                 </span>
               )}
               {counts.enabled > 0 ? (
@@ -452,7 +452,7 @@ function TaskRolesPage() {
           </p>
         )}
         <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-border/60 pt-3 text-xs text-muted-foreground">
-          <span>解析优先级：任务指定角色 → Task 默认模型 → 分身固定模型 → Agent 默认模型</span>
+          <span>解析优先级：任务指定角色 → Task 默认模型 → 分身固定模型 → 智能体默认模型</span>
           <span>未配置或全部停用时零额外上下文开销</span>
         </div>
       </section>
@@ -651,7 +651,7 @@ function TaskRolesPage() {
           <SheetHeader className="border-b px-6 py-4">
             <SheetTitle>{editingRole ? "编辑任务角色" : "新增任务角色"}</SheetTitle>
             <SheetDescription>
-              定义角色定位与底层模型。建议每个 Agent 保持 3～5 个职责清晰的角色，便于主会话精准路由。
+              定义角色定位与底层模型。建议每个智能体保持 3～5 个职责清晰的角色，便于主会话精准路由。
             </SheetDescription>
           </SheetHeader>
 

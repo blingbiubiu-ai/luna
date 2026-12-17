@@ -1,18 +1,18 @@
-import { asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 
 import { createLogger } from "@/shared";
 import type { DrizzleDB } from "@/data";
 import {
   notificationAttempts,
-  taskRunNotifications,
   taskRuns,
+  taskStatusCards,
 } from "@/data/schema";
 import type { ReplyChannel } from "@/channels/outbound";
 
 import {
-  TaskRunNotificationStore,
-  type TaskRunNotification,
-} from "./task-run-notification-store";
+  TaskStatusCardStore,
+  type TaskStatusCard,
+} from "./task-status-card-store";
 import { TaskRunNotificationService } from "./task-run-notification-service";
 
 const logger = createLogger("task-run-notification-recovery");
@@ -20,19 +20,19 @@ const logger = createLogger("task-run-notification-recovery");
 export interface TaskRunNotificationRecoveryOptions {
   readonly db: DrizzleDB;
   readonly channelForNotification: (
-    notification: TaskRunNotification,
+    notification: TaskStatusCard,
   ) => ReplyChannel | undefined;
 }
 
 /**
- * Recovers run-level status-card notification state after process restart.
+ * Recovers task status-card state after process restart.
  */
 export class TaskRunNotificationRecovery {
-  private readonly _store: TaskRunNotificationStore;
+  private readonly _store: TaskStatusCardStore;
   private readonly _service: TaskRunNotificationService;
 
   constructor(private readonly _options: TaskRunNotificationRecoveryOptions) {
-    this._store = new TaskRunNotificationStore(_options.db);
+    this._store = new TaskStatusCardStore(_options.db);
     this._service = new TaskRunNotificationService(_options);
   }
 
@@ -47,9 +47,9 @@ export class TaskRunNotificationRecovery {
   private _backfillSentCreates(): number {
     const rows = this._options.db
       .select()
-      .from(taskRunNotifications)
-      .where(isNull(taskRunNotifications.status_message_id))
-      .orderBy(asc(taskRunNotifications.created_at), asc(taskRunNotifications.id))
+      .from(taskStatusCards)
+      .where(isNull(taskStatusCards.status_message_id))
+      .orderBy(asc(taskStatusCards.created_at), asc(taskStatusCards.id))
       .all();
     let count = 0;
     for (const row of rows) {
@@ -61,7 +61,7 @@ export class TaskRunNotificationRecovery {
             notificationAttempts.idempotency_key,
             JSON.stringify([
               "task-run-notification",
-              row.task_run_id,
+              row.current_run_id,
               row.subscription_id,
               "create_status_card",
             ]),
@@ -83,16 +83,16 @@ export class TaskRunNotificationRecovery {
   private async _retryUnsentCreates(): Promise<number> {
     const rows = this._options.db
       .select({
-        notificationId: taskRunNotifications.id,
-        taskId: taskRunNotifications.task_id,
+        notificationId: taskStatusCards.id,
+        taskId: taskStatusCards.task_id,
         runId: taskRuns.id,
         runReason: taskRuns.reason,
         sourceMessageId: taskRuns.source_message_id,
       })
-      .from(taskRunNotifications)
-      .innerJoin(taskRuns, eq(taskRuns.id, taskRunNotifications.task_run_id))
-      .where(isNull(taskRunNotifications.status_message_id))
-      .orderBy(asc(taskRunNotifications.created_at), asc(taskRunNotifications.id))
+      .from(taskStatusCards)
+      .innerJoin(taskRuns, eq(taskRuns.id, taskStatusCards.current_run_id))
+      .where(and(isNull(taskStatusCards.status_message_id), eq(taskStatusCards.state, "active")))
+      .orderBy(asc(taskStatusCards.created_at), asc(taskStatusCards.id))
       .all();
 
     let count = 0;
@@ -111,7 +111,7 @@ export class TaskRunNotificationRecovery {
           count += 1;
         }
       } catch (err) {
-        logger.warn({err, notificationId: row.notificationId}, "Status card creation remains pending recovery");
+        logger.warn({ err, notificationId: row.notificationId }, "Status card creation remains pending recovery");
       }
     }
     return count;
@@ -120,15 +120,15 @@ export class TaskRunNotificationRecovery {
   private async _recoverTerminalUpdates(): Promise<number> {
     const rows = this._options.db
       .select({
-        notificationId: taskRunNotifications.id,
+        notificationId: taskStatusCards.id,
         runId: taskRuns.id,
         status: taskRuns.status,
         error: taskRuns.error,
       })
-      .from(taskRunNotifications)
-      .innerJoin(taskRuns, eq(taskRuns.id, taskRunNotifications.task_run_id))
-      .where(eq(taskRunNotifications.state, "active"))
-      .orderBy(asc(taskRunNotifications.created_at), asc(taskRunNotifications.id))
+      .from(taskStatusCards)
+      .innerJoin(taskRuns, eq(taskRuns.id, taskStatusCards.current_run_id))
+      .where(eq(taskStatusCards.state, "active"))
+      .orderBy(asc(taskStatusCards.created_at), asc(taskStatusCards.id))
       .all();
 
     let count = 0;
@@ -151,7 +151,7 @@ export class TaskRunNotificationRecovery {
           count += 1;
         }
       } catch (err) {
-        logger.warn({err, notificationId: row.notificationId}, "Status card update remains pending recovery");
+        logger.warn({ err, notificationId: row.notificationId }, "Status card update remains pending recovery");
       }
     }
     return count;

@@ -4,9 +4,7 @@ import {and, eq, inArray, sql} from "drizzle-orm";
 import {z} from "zod";
 import type {DrizzleDB} from "@/data";
 import {
-  accountPluginConfigs,
   accounts,
-  activeAgentConfig,
   agentShadows,
   channelConfigs,
   lineageMemories,
@@ -18,6 +16,7 @@ import {
   LINEAGE_MEMORY_TYPES,
   LINEAGE_STATUSES,
 } from "@/data/schema";
+import {agentHasDefaultModel} from "@/agent-config";
 import {AgentError, AgentStore} from "@/agents/agent-store";
 import {AgentMemoryStore} from "@/agents/agent-memory-store";
 import {agentHasWorker, onboardingScopeKey} from "@/agents/lineage-onboarding-routine";
@@ -184,7 +183,7 @@ export function createAgentLineageRoutes(db: DrizzleDB) {
       const agentId = c.req.param("agentId");
       const lineage = store.getByAgent(agentId);
       if (!lineage) {
-        agentStore.requireOwner(accountId, agentId);
+        agentStore.requirePermission(accountId, agentId, "memory");
         return c.json({lineage: null});
       }
       store.requireManager(accountId, lineage.id, "reviewer");
@@ -378,20 +377,16 @@ export function createAgentLineageRoutes(db: DrizzleDB) {
     .get("/:agentId/onboarding", c => {
       const accountId = requireAccount(c);
       const agentId = c.req.param("agentId");
-      const agent = agentStore.requireOwner(accountId, agentId);
+      const agent = agentStore.requirePermission(accountId, agentId, "memory");
       const current = store.getActiveSubscription(agentId);
       const memoryCount = current?.lineage
         ? (db.select({n: sql<number>`count(*)`}).from(lineageMemories)
             .where(and(eq(lineageMemories.lineageId, current.lineage.id), eq(lineageMemories.status, "active"))).get()?.n ?? 0)
         : 0;
-      const hasModel = Boolean(db.select({agentId: activeAgentConfig.agent_id}).from(activeAgentConfig)
-        .where(eq(activeAgentConfig.agent_id, agentId)).get());
+      const hasModel = agentHasDefaultModel(db, agentId);
       const hasWorker = agentHasWorker(db, agentId);
       const hasChannel = Boolean(db.select({id: channelConfigs.id}).from(channelConfigs)
         .where(and(eq(channelConfigs.agentId, agentId), eq(channelConfigs.enabled, true))).get());
-      const enabledPlugins = db.select({pluginId: accountPluginConfigs.pluginId}).from(accountPluginConfigs)
-        .where(and(eq(accountPluginConfigs.accountId, agent.ownerAccountId), eq(accountPluginConfigs.enabled, true))).all()
-        .map(row => row.pluginId);
       const activeShadows = db.select().from(agentShadows)
         .where(and(eq(agentShadows.agentId, agentId), eq(agentShadows.status, "active"))).all();
       const scopeKey = onboardingScopeKey(current?.subscription?.id);
@@ -410,7 +405,6 @@ export function createAgentLineageRoutes(db: DrizzleDB) {
           hasModel,
           hasWorker,
           hasChannel,
-          enabledPlugins,
         },
         shadowOnboardings: activeShadows.map(shadow => {
           const record = shadowOnboardingMap.get(shadow.id);
@@ -429,7 +423,7 @@ export function createAgentLineageRoutes(db: DrizzleDB) {
     .get("/:agentId/subscription", c => {
       const accountId = requireAccount(c);
       const agentId = c.req.param("agentId");
-      agentStore.requireOwner(accountId, agentId);
+      agentStore.requirePermission(accountId, agentId, "memory");
       const current = store.getActiveSubscription(agentId);
       const chain = store.resolveLineageChain(agentId);
       return c.json({
@@ -453,7 +447,7 @@ export function createAgentLineageRoutes(db: DrizzleDB) {
     .get("/:agentId/subscription/memories", c => {
       const accountId = requireAccount(c);
       const agentId = c.req.param("agentId");
-      agentStore.requireOwner(accountId, agentId);
+      agentStore.requirePermission(accountId, agentId, "memory");
       const current = store.getActiveSubscription(agentId);
       if (!current || current.subscription.status !== "active") {
         return c.json({memories: [], total: 0, overrides: []});
@@ -497,14 +491,14 @@ export function createAgentLineageRoutes(db: DrizzleDB) {
     .get("/:agentId/contributions", c => {
       const accountId = requireAccount(c);
       const agentId = c.req.param("agentId");
-      agentStore.requireOwner(accountId, agentId);
+      agentStore.requirePermission(accountId, agentId, "memory");
       const status = z.enum(LINEAGE_CONTRIBUTION_STATUSES).optional().parse(c.req.query("status"));
       return c.json({contributions: store.listAgentContributions(agentId, status)});
     })
     .post("/:agentId/contributions", async c => {
       const accountId = requireAccount(c);
       const agentId = c.req.param("agentId");
-      agentStore.requireOwner(accountId, agentId);
+      agentStore.requirePermission(accountId, agentId, "memory");
       const input = manualContributionBody.parse(await c.req.json());
       const contribution = store.createContribution({
         sourceAgentId: agentId,
@@ -550,8 +544,7 @@ export function createLineageInvitePublicRoutes(db: DrizzleDB) {
           ? {mode: "create_agent", agentName: input.agentName, idempotencyKey: c.req.header("Idempotency-Key") ?? undefined}
           : {mode: "attach_agent", agentId: input.agentId},
       );
-      const hasModel = Boolean(db.select({agentId: activeAgentConfig.agent_id}).from(activeAgentConfig)
-        .where(eq(activeAgentConfig.agent_id, result.agentId)).get());
+      const hasModel = agentHasDefaultModel(db, result.agentId);
       const hasWorker = agentHasWorker(db, result.agentId);
       const hasChannel = Boolean(db.select({id: channelConfigs.id}).from(channelConfigs)
         .where(and(eq(channelConfigs.agentId, result.agentId), eq(channelConfigs.enabled, true))).get());

@@ -317,6 +317,7 @@ export class ExecutorProcesses {
         const { host, turnEnv } = await this.ptyPool.acquire({
           context,
           runnerType: job.input.runnerType,
+          runnerKind: job.runnerKind,
           model: job.input.model,
           sessionId: resumeSid,
           forceReset: retry.sessionReset === true || (retry.attempt === 1 && !job.input.sessionId),

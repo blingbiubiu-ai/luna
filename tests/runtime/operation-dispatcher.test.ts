@@ -1,5 +1,4 @@
 import {fixtureOwnerUserId, fixtureScope} from "../helpers/platform-fixtures";
-import {AccountPluginStore} from "../../src/plugins/account-plugin-store";
 import { registerFixtureOperations } from "../helpers/operation-fixtures";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -168,7 +167,7 @@ describe("OperationDispatcher", () => {
     expect(audit?.error_code).toBe("host_permission_denied");
   });
 
-  test("runtime context exposes plugin config logger and temp workspace APIs", async () => {
+  test("runtime context exposes empty plugin config, logger and temp workspace APIs", async () => {
     let observedConfig: unknown;
     let observedTempFile: string | undefined;
     const registry = alphaRegistry(
@@ -203,7 +202,8 @@ describe("OperationDispatcher", () => {
     });
 
     expect(result.status).toBe("success");
-    expect(observedConfig).toEqual({ flag: true });
+    // Plugins have no stored configuration; installation config never reaches the runtime context.
+    expect(observedConfig).toEqual({});
     expect(observedTempFile).toContain(
       join("plugins", "workspaces", "alpha", "cinv_runtime_context"),
     );
@@ -277,7 +277,6 @@ function twoCapRegistry(
     {},
   );
   fixtureScope(database.db,"user_1");
-  new AccountPluginStore(database.db,registry).put("user_1","alpha",{expectedRevision:null,enabled:true,config:{}});
   return registry;
 }
 
@@ -314,7 +313,6 @@ function alphaRegistry(
     pluginConfig,
   );
   fixtureScope(database.db,"user_1");
-  new AccountPluginStore(database.db,registry).put("user_1","alpha",{expectedRevision:null,enabled:true,config:pluginConfig as Record<string,string|number|boolean|null>});
   return registry;
 }
 

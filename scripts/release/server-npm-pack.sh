@@ -18,6 +18,8 @@ echo "Building Luna Service..."
 cd "$ROOT"
 bun build src/index.ts --outdir dist --target bun --minify
 bun build src/cli/server-main.ts --outfile dist/luna-service.js --target bun --minify
+bun run --cwd apps/model-gateway build
+cp apps/model-gateway/dist/luna-model-gateway.js dist/luna-model-gateway.js
 bun run --cwd apps/dashboard build
 
 echo "Preparing npm package $PACKAGE_NAME@$VERSION..."
@@ -30,11 +32,12 @@ mkdir -p \
 
 cp "$ROOT/dist/index.js" "$STAGING/dist/index.js"
 cp "$ROOT/dist/luna-service.js" "$STAGING/dist/luna-service.js"
+cp "$ROOT/dist/luna-model-gateway.js" "$STAGING/dist/luna-model-gateway.js"
 cp -R "$ROOT/apps/dashboard/dist" "$STAGING/apps/dashboard/dist"
 cp -R "$ROOT/skills" "$STAGING/skills"
 cp -R "$ROOT/src/data/drizzle" "$STAGING/src/data/drizzle"
 cp -R "$ROOT/src/prompts" "$STAGING/src/prompts"
-chmod +x "$STAGING/dist/luna-service.js"
+chmod +x "$STAGING/dist/luna-service.js" "$STAGING/dist/luna-model-gateway.js"
 
 cat > "$STAGING/README.md" <<EOF
 # $PACKAGE_NAME
@@ -68,11 +71,13 @@ cat > "$STAGING/package.json" <<JSON
   "description": "Luna Service runtime",
   "type": "module",
   "bin": {
-    "luna-service": "dist/luna-service.js"
+    "luna-service": "dist/luna-service.js",
+    "luna-model-gateway": "dist/luna-model-gateway.js"
   },
   "files": [
     "dist/index.js",
     "dist/luna-service.js",
+    "dist/luna-model-gateway.js",
     "apps/dashboard/dist/**",
     "skills/**",
     "src/data/drizzle/**",

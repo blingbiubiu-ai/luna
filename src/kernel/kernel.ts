@@ -1,6 +1,7 @@
 import { AgentMemoryStore } from "@/agents/agent-memory-store";
 import {InvocationResources} from "@/runners/invocation-resources";
 import {ModelJobGrants} from "@/model-providers/job-grants";
+import {ModelProviderService} from "@/model-providers/service";
 import {PlacementStore, ServicePlacementResolver} from "@/workers";
 import {AgentResourceBuilder} from "@/runners/agent-resource-builder";
 import {InvocationStore} from "@/runners/invocation-store";
@@ -19,6 +20,8 @@ import { RunnerOperationService } from "@/runners/operation-service";
 import { ChannelConfigStore } from "@/channels/config-store";
 import { SessionReplyDispatcher } from "@/messaging/session-reply-dispatcher";
 import { DashboardChannel, DASHBOARD_CHANNEL_ID } from "@/channels/dashboard/dashboard-channel";
+import { WebhookChannel } from "@/channels/webhook/webhook-channel";
+import { WEBHOOK_CHANNEL_ID } from "@/webhooks/session-webhook-service";
 import { SessionCommandService, registerSessionCommands } from "@/messaging/session-command-service";
 import { createSessionTriggerExecutor } from "@/sessions/trigger-executor";
 import { createScheduledTaskRunExecutor } from "@/tasks/scheduled-task-executor";
@@ -32,7 +35,7 @@ import {
 import {
   TaskRunNotificationRecovery,
 } from "@/tasks/task-run-notification-recovery";
-import type { TaskRunNotification } from "@/tasks/task-run-notification-store";
+import type { TaskStatusCard } from "@/tasks/task-status-card-store";
 import {
   ChannelAdapterRegistry,
   type ChannelAdapter,
@@ -140,6 +143,12 @@ class Kernel {
   dashboardChannel(): DashboardChannel {
     const channel = this._lunaChannels.get(DASHBOARD_CHANNEL_ID);
     if (!(channel instanceof DashboardChannel)) throw new Error("Dashboard channel is not registered");
+    return channel;
+  }
+
+  webhookChannel(): WebhookChannel {
+    const channel = this._lunaChannels.get(WEBHOOK_CHANNEL_ID);
+    if (!(channel instanceof WebhookChannel)) throw new Error("Webhook channel is not registered");
     return channel;
   }
 
@@ -443,6 +452,9 @@ class Kernel {
 
   private async _registerConfiguredLunaChannels(): Promise<void> {
     await this.registerLunaInboundChannel(new DashboardChannel(this._database.db));
+    await this.registerLunaInboundChannel(
+      new WebhookChannel(this._database.db, (id) => this._lunaChannels.get(id)),
+    );
 
     const runtime = new ChannelConfigStore(this._database.db).runtimeChannels();
     for (const row of runtime.unreadable) {
@@ -535,7 +547,13 @@ class Kernel {
     // Keys of model Jobs that ended while Service was down; a stopped gateway is checked at its next use.
     void new ModelJobGrants(this._database.db).reconcile()
       .then(result => { if (result.revoked) this._logger.info({ revoked: result.revoked }, "revoked model keys of ended jobs"); })
-      .catch(error => this._logger.warn({ err: error }, "model gateway key reconciliation skipped"));
+      // Logins of provider plugins the platform no longer loads stop working for every owner.
+      .then(() => new ModelProviderService(this._database.db, this._pluginRegistry).reconcilePlugins())
+      .then(result => { if (result.disabled.length) this._logger.info({ pluginIds: result.disabled }, "disabled model logins of removed provider plugins"); })
+      .catch(error => this._logger.warn(
+        { err: error, adminUrl: config.modelGateway.adminUrl },
+        "model gateway unreachable at startup; plugin models will be unavailable until luna-model-gateway is started (systemctl start luna-model-gateway or `bun dist/luna-model-gateway.js start`)",
+      ));
   }
 
   private async _recoverExplicitTaskRuns(): Promise<void> {
@@ -611,7 +629,7 @@ class Kernel {
   }
 
   private _channelForTaskRunNotification(
-    notification: TaskRunNotification,
+    notification: TaskStatusCard,
   ): ReplyChannel | undefined {
     return this.replyChannel(notification.channelId);
   }

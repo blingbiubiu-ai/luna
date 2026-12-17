@@ -1,7 +1,7 @@
 import { ExecutionError } from "@luna/execution-store";
 import type { ResourceScope } from "@luna/host-runtime/scoped-runner-resources";
 import type { DrizzleDB } from "@/data";
-import { AgentError, AgentStore } from "@/agents/agent-store";
+import { AgentError, AgentStore, resourceOwnerOf } from "@/agents/agent-store";
 import { TaskScopeResolver } from "@/agents/task-scope";
 import type { PlacementResolver, ResourceLimits, WorkerBindTarget } from "@/runtime/placement-resolver";
 import { PlacementStore } from "./placement-store";
@@ -34,7 +34,7 @@ export class ServicePlacementResolver implements PlacementResolver {
     if (active?.workerId) {
       return [active.workerId];
     }
-    return this.workers.allowedForAccount(agent.ownerAccountId, options);
+    return this.workers.allowedFor(resourceOwnerOf(agent), options);
   }
 
   boundWorker(scope: ResourceScope): string | undefined {

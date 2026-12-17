@@ -13,5 +13,8 @@
     "./scoped-runner-resources": "./src/scoped-runner-resources.ts",
     "./scoped-resource-store": "./src/scoped-resource-store.ts",
     "./shadow-resource-mounts": "./src/shadow-resource-mounts.ts"
+  },
+  "dependencies": {
+    "@luna/runner-protocol": "workspace:*"
   }
 }

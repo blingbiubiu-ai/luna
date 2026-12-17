@@ -44,7 +44,7 @@ export function ModelSelectionField({
       </label>
       <p className="text-xs leading-5 text-muted-foreground">
         {value === "inherit"
-          ? "使用此 Agent 当前激活的模型配置。切换激活配置后，分身在下次执行时跟随切换。"
+          ? "使用此智能体当前激活的模型配置。切换激活配置后，分身在下次执行时跟随切换。"
           : "固定使用所选模型配置，不随激活配置变化。从下次会话或任务执行生效；配置修改后，可重新选择并保存。"}
       </p>
     </div>

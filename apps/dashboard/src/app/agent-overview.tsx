@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Navigate } from "@tanstack/react-router";
 import { useState } from "react";
 
 import { ShadowPicker, useShadowScope } from "@/components/shadow-picker";
@@ -15,7 +15,13 @@ import { useAgentOnboarding } from "@/lib/api/lineage";
 import { HomeOverview } from "./home-overview";
 import { AgentOnboardingView } from "./onboarding";
 
-export const Route = createFileRoute("/$agentId/")({ component: AgentOverview });
+export const Route = createFileRoute("/$agentId/")({ component: AgentHome });
+
+/** A team member's home in a team Agent is its conversations; the overview is the owner's. */
+function AgentHome() {
+  const agent = useRouteAgent();
+  return agent.access === "member" ? <Navigate to={`/${encodeURIComponent(agent.id)}/sessions`} replace /> : <AgentOverview />;
+}
 
 function AgentOverview() {
   const agent = useRouteAgent();

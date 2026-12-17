@@ -12,6 +12,7 @@ import {
 const ASK_USAGE = [
   "Usage:",
   "  luna ask --to <address|main> (--text <text> | --stdin) [--context <text>] [--options '<json-array>'] [--actor owner|user:<id>] [--expires-in <duration>] [--wait [<duration>]] [--repeat]",
+  "  Note: --actor on a group card only restricts who can click; the card stays visible to all group members. For private escalations or approvals, DM via --to user:<id> or --to owner.",
   "  luna ask reply <request-id> (--text <text> | --stdin) (--done | --progress | --declined) [--option <selected-option>]",
   "  luna ask message <request-id> (--text <text> | --stdin) [--repeat]",
   "  luna ask wait <request-id> [--timeout <duration>]",

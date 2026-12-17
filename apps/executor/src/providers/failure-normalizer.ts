@@ -19,9 +19,18 @@ export function normalizeProviderFailure(
   } else if (
     httpStatus === 401 ||
     normalized.includes("authentication failed") ||
+    normalized.includes("authentication_error") ||
     normalized.includes("unauthorized") ||
     normalized.includes("invalid api key") ||
-    normalized.includes("invalid auth token")
+    normalized.includes("invalid auth token") ||
+    normalized.includes("no longer signed in") ||
+    normalized.includes("sign in again") ||
+    normalized.includes("not signed in") ||
+    normalized.includes("not logged in") ||
+    normalized.includes("please log in") ||
+    /re-?authenticate/i.test(message) ||
+    /oauth token.*expired/i.test(message) ||
+    /login.*expired/i.test(message)
   ) {
     kind = "authentication_failed";
   } else if (

@@ -17,7 +17,8 @@ import {
   users,
 } from "@/data/schema";
 import { resolveSessionDisplayTitle } from "@/dashboard-api/session-display-title";
-import { AgentError, AgentStore } from "@/agents/agent-store";
+import { AgentError, AgentStore, resourceOwnerOf } from "@/agents/agent-store";
+import { ResourceRouteAccess } from "../policy/resource-route-access";
 import { ShadowRootAccessStore } from "@/agents/shadow-root-access-store";
 import type { AgentResourceBuilder } from "@/runners/agent-resource-builder";
 import { CONTAINER_STREAMS_CAPABILITY, HOME_UPLOAD_CAPABILITY, type WorkerGateway } from "@/runtime/worker-gateway";
@@ -79,12 +80,38 @@ export function createAgentContainerRoutes(
   const placementStore = new PlacementStore(db, { workerStore });
   /** The owner's personal Workers plus any Workers holding this Agent's active or releasing placements. */
   const assignedWorkers = (accountId: string, agentId: string) => {
-    agents.requireOwner(accountId, agentId);
+    agents.requirePermission(accountId, agentId, "container_ops");
     return new Set([
       ...workerStore.list({ manager: "account", accountId }).map(row => row.workerId),
       ...placementStore.agentWorkerIds(agentId),
     ]);
   };
+
+  const resourceAccess = new ResourceRouteAccess(db);
+  const requirePtyAccess = (accountId: string, agentId: string) => {
+    const access = agents.accessOf(accountId, agentId);
+    if (access === "owner") return agents.requireOwner(accountId, agentId);
+    if (
+      access === "admin" &&
+      (agents.hasPermission(accountId, agentId, "sessions_audit") ||
+        agents.hasPermission(accountId, agentId, "container_ops"))
+    ) {
+      return agents.get(agentId);
+    }
+    throw new AgentError("agent_access_denied", 403);
+  };
+  const canAccessPtyContext = (
+    ctx: { owner_type: string; owner_id: string } | undefined,
+    scope: ReturnType<ResourceRouteAccess["visibleScopeForAccount"]>,
+  ): boolean => {
+    if (scope.allowAll) return true;
+    if (!ctx) return false;
+    return ctx.owner_type === "task"
+      ? scope.allowedTaskIds.has(ctx.owner_id)
+      : scope.allowedSessionIds.has(ctx.owner_id);
+  };
+  const allowedPtyScope = (accountId: string, agentId: string) =>
+    resourceAccess.visibleScopeForAccount(accountId, agentId, { readHistory: true });
 
   return new Hono().onError((error, c) => {
     if (error instanceof AgentError) return c.json({ status: "error", code: error.code }, error.status);
@@ -92,7 +119,7 @@ export function createAgentContainerRoutes(
     throw error;
   }).get("/:agentId/containers", async c => {
     const auth = requireDashboardOnly(c); if (isGuardResponse(auth)) return auth;
-    const agent = agents.requireOwner(auth.account.id, c.req.param("agentId"));
+    const agent = agents.requirePermission(auth.account.id, c.req.param("agentId"), "container_ops");
     const gateway = getGateway();
     if (!gateway) return c.json({ status: "error", code: "runtime_not_ready" }, 503);
     const assigned = assignedWorkers(auth.account.id, agent.id);
@@ -117,7 +144,7 @@ export function createAgentContainerRoutes(
   }).post("/:agentId/containers", async c => {
     // Pre-create and start a Shadow's container before its first Job so the owner can log in or install packages.
     const auth = requireDashboardOnly(c); if (isGuardResponse(auth)) return auth;
-    const agent = agents.requireOwner(auth.account.id, c.req.param("agentId"));
+    const agent = agents.requirePermission(auth.account.id, c.req.param("agentId"), "container_ops");
     const { shadowId, workerId: requestedWorkerId } = ProvisionBody.parse(await c.req.json());
     const ownerUserId = agents.ownerUserId(agent.id);
     const shadow = agents.requireScope(ownerUserId, { agentId: agent.id, shadowId });
@@ -125,7 +152,7 @@ export function createAgentContainerRoutes(
     if (!gateway) return c.json({ status: "error", code: "runtime_not_ready" }, 503);
     const activePlacement = placementStore.activeForShadow(shadowId);
     const fixedWorkerId = activePlacement?.workerId ?? null;
-    const allowed = fixedWorkerId ? [fixedWorkerId] : workerStore.allowedForAccount(agent.ownerAccountId);
+    const allowed = fixedWorkerId ? [fixedWorkerId] : workerStore.allowedFor(resourceOwnerOf(agent));
     if (requestedWorkerId && !allowed.includes(requestedWorkerId)) throw new AgentError("worker_assignment_not_found", 404);
     try {
       const scope = { agentId: agent.id, shadowId };
@@ -166,7 +193,7 @@ export function createAgentContainerRoutes(
   }).post("/:agentId/containers/:workerId/:environmentId/reset", async c => {
     // Resetting removes the container's writable system layer (apt packages etc.); HOME stays.
     const auth = requireDashboardOnly(c); if (isGuardResponse(auth)) return auth;
-    const agent = agents.requireOwner(auth.account.id, c.req.param("agentId"));
+    const agent = agents.requirePermission(auth.account.id, c.req.param("agentId"), "container_ops");
     const workerId = Id.parse(c.req.param("workerId"));
     const environmentId = Id.parse(c.req.param("environmentId"));
     if (!assignedWorkers(auth.account.id, agent.id).has(workerId)) throw new AgentError("worker_assignment_not_found", 404);
@@ -185,7 +212,7 @@ export function createAgentContainerRoutes(
   }).post("/:agentId/containers/:workerId/:environmentId/upload", async c => {
     // A piece of a file the owner uploads into the Shadow's HOME; the container need not run.
     const auth = requireDashboardOnly(c); if (isGuardResponse(auth)) return auth;
-    const agent = agents.requireOwner(auth.account.id, c.req.param("agentId"));
+    const agent = agents.requirePermission(auth.account.id, c.req.param("agentId"), "container_ops");
     const workerId = Id.parse(c.req.param("workerId"));
     const environmentId = Id.parse(c.req.param("environmentId"));
     const query = UploadQuery.parse(c.req.query());
@@ -215,7 +242,7 @@ export function createAgentContainerRoutes(
     }
   }).post("/:agentId/containers/:workerId/:environmentId/desktop/stop", async c => {
     const auth = requireDashboardOnly(c); if (isGuardResponse(auth)) return auth;
-    const agent = agents.requireOwner(auth.account.id, c.req.param("agentId"));
+    const agent = agents.requirePermission(auth.account.id, c.req.param("agentId"), "container_ops");
     const workerId = Id.parse(c.req.param("workerId"));
     const environmentId = Id.parse(c.req.param("environmentId"));
     if (!assignedWorkers(auth.account.id, agent.id).has(workerId)) throw new AgentError("worker_assignment_not_found", 404);
@@ -232,10 +259,12 @@ export function createAgentContainerRoutes(
     return c.json({ ok: true });
   }).get("/:agentId/containers/:workerId/:environmentId/stream", async c => {
     const auth = requireDashboardOnly(c); if (isGuardResponse(auth)) return auth;
-    const agent = agents.requireOwner(auth.account.id, c.req.param("agentId"));
+    const query = StreamQuery.parse(c.req.query());
+    const agent = query.kind === "pty"
+      ? requirePtyAccess(auth.account.id, c.req.param("agentId"))
+      : agents.requirePermission(auth.account.id, c.req.param("agentId"), "container_ops");
     const workerId = Id.parse(c.req.param("workerId"));
     const environmentId = Id.parse(c.req.param("environmentId"));
-    const query = StreamQuery.parse(c.req.query());
     // Cookie-authenticated WebSockets must come from the Dashboard's own origin.
     const origin = c.req.header("origin");
     if (!origin || new URL(origin).host !== c.req.header("host")) return c.json({ status: "error", code: "origin_denied" }, 403);
@@ -251,6 +280,18 @@ export function createAgentContainerRoutes(
     if (!container) throw new AgentError("container_not_found", 404);
     if (query.kind === "pty" && !query.contextId) {
       return c.json({ status: "error", code: "invalid_request" }, 400);
+    }
+    if (query.kind === "pty" && query.contextId) {
+      const ptyScope = allowedPtyScope(auth.account.id, agent.id);
+      if (!ptyScope.allowAll) {
+        const ctxRow = db.select({ owner_type: runnerContexts.owner_type, owner_id: runnerContexts.owner_id })
+          .from(runnerContexts)
+          .where(and(eq(runnerContexts.id, query.contextId), eq(runnerContexts.agent_id, agent.id)))
+          .get();
+        if (!canAccessPtyContext(ctxRow, ptyScope)) {
+          return c.json({ status: "error", code: "session_access_denied" }, 403);
+        }
+      }
     }
     if (query.kind === "terminal" && query.user === "root" && !placementStore.allowsRoot(container.shadowId)) {
       return c.json({ status: "error", code: "hosted_root_not_allowed", message: "平台未允许此托管容器使用 Root" }, 403);
@@ -273,9 +314,11 @@ export function createAgentContainerRoutes(
     return new Response(null);
   }).get("/:agentId/pty-sessions", async c => {
     const auth = requireDashboardOnly(c); if (isGuardResponse(auth)) return auth;
-    const agent = agents.requireOwner(auth.account.id, c.req.param("agentId"));
+    const agent = requirePtyAccess(auth.account.id, c.req.param("agentId"));
     const gateway = getGateway();
     if (!gateway) return c.json({ status: "error", code: "runtime_not_ready" }, 503);
+
+    const ptyScope = allowedPtyScope(auth.account.id, agent.id);
 
     const assigned = assignedWorkers(auth.account.id, agent.id);
     const allShadows = agents.listShadows(auth.account.id, agent.id);
@@ -323,11 +366,13 @@ export function createAgentContainerRoutes(
       }
     }));
 
-    const rawLiveSessions = workerResultsRaw.flat();
+    const rawLiveSessions = workerResultsRaw.flat()
+      .filter(item => canAccessPtyContext(contextById.get(item.contextId), ptyScope));
     const liveContextIds = new Set(rawLiveSessions.map(item => item.contextId));
 
     const dormantContextRows = contextRows
       .filter(row => row.runner_session_id && !liveContextIds.has(row.id))
+      .filter(row => canAccessPtyContext(row, ptyScope))
       .filter(row => {
         if (row.owner_type === "task") {
           const task = taskById.get(row.owner_id);

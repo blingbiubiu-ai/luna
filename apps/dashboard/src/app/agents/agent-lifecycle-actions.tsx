@@ -57,7 +57,7 @@ export function AgentLifecycleActions({ agentId, shadowId, name, status, entityL
   const busy = disabled || change.isPending || pending;
   const next = status === "active" ? "disabled" : "active";
   const action = next === "disabled" ? "停用" : "恢复";
-  const entity = entityLabel ?? (shadowId ? "分身" : "Agent");
+  const entity = entityLabel ?? (shadowId ? "分身" : "智能体");
   const statusLabel = action + entity;
   const controlled = onRequestChange !== undefined;
   const dialog = (kind: Exclude<LifecycleRequest, null>, button: string) => controlled
@@ -88,7 +88,7 @@ export function DeleteWarning({ name, entity, wholeAgent, confirmName, onConfirm
     <div role="alert" className="space-y-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm">
       <p className="font-semibold text-destructive">此操作不可恢复。</p>
       <p>
-        将永久删除{wholeAgent ? "该 Agent 所有分身" : "该分身"}在 Worker 上的数据：容器、HOME 目录（登录态、git/ssh 配置、浏览器数据、文件等）、
+        将永久删除{wholeAgent ? "该智能体所有分身" : "该分身"}在 Worker 上的数据：容器、HOME 目录（登录态、git/ssh 配置、浏览器数据、文件等）、
         系统盘上安装的软件、资源快照和 /data 卷。
       </p>
       <p className="text-muted-foreground">会话、消息、任务和记忆等历史记录会保留。</p>

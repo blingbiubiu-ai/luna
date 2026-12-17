@@ -12,6 +12,7 @@
     "./providers/types": "./src/providers/types.ts",
     "./providers/claude": "./src/providers/claude.ts",
     "./providers/codex": "./src/providers/codex.ts",
+    "./providers/codex-gateway-catalog": "./src/providers/codex-gateway-catalog.ts",
     "./providers": "./src/providers/index.ts",
     "./providers/tool-progress": "./src/providers/tool-progress.ts",
     "./executor/schema": "./src/executor/schema.ts",

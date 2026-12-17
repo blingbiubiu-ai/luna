@@ -197,7 +197,7 @@ function senderAvatarUrl(
 }
 
 function compactStringRecord(
-  input: Record<string, string | undefined>,
+  input: Record<string, string | null | undefined>,
 ): Record<string, string> | undefined {
   const entries = Object.entries(input).filter(
     (entry): entry is [string, string] => nonEmptyString(entry[1]) !== undefined,
@@ -205,6 +205,7 @@ function compactStringRecord(
   return entries.length === 0 ? undefined : Object.fromEntries(entries);
 }
 
-function nonEmptyString(value: string | undefined): string | undefined {
-  return value === undefined || value.length === 0 ? undefined : value;
+// Feishu sends null (not an absent field) for ids the app lacks scope to read, e.g. user_id.
+function nonEmptyString(value: string | null | undefined): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
 }

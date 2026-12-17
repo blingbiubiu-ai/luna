@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import type { DrizzleDB } from "@/data";
 import { agentProfiles, agentProfileRevisions, shadowModelSelections } from "@/data/schema";
-import { AgentError, AgentStore, type AgentScope } from "./agent-store";
+import {AgentError, AgentStore, type AgentScope, profileServesAgent} from "./agent-store";
 
 export type ModelSelection = {mode:"inherit";profileId:null;revisionId:null} | {mode:"fixed";profileId:string;revisionId:string};
 
@@ -35,7 +35,7 @@ export class ShadowModelSelectionStore {
       if(input.mode==="fixed") {
         const revision=this.db.select().from(agentProfileRevisions).where(eq(agentProfileRevisions.id,input.revisionId)).get();
         const profile=revision ? this.db.select().from(agentProfiles).where(eq(agentProfiles.id,revision.profile_id)).get() : undefined;
-        if(!profile || !revision || profile.account_id!==agents.get(scope.agentId).ownerAccountId || profile.deleted_at!==null)throw new AgentError("shadow_model_unavailable",409);
+        if(!profile || !revision || !profileServesAgent(profile,agents.get(scope.agentId)) || profile.deleted_at!==null)throw new AgentError("shadow_model_unavailable",409);
         if(revision.validation_state!=="validated")throw new AgentError("shadow_model_not_validated",409);
         selection={mode:"fixed",profileId:profile.id,revisionId:revision.id};
       }
@@ -46,7 +46,7 @@ export class ShadowModelSelectionStore {
   }
 
   private authorize(actor:string,scope:AgentScope):void {
-    const agents=new AgentStore(this.db);agents.requireOwner(actor,scope.agentId);
+    const agents=new AgentStore(this.db);agents.requirePermission(actor,scope.agentId,"settings");
     const shadow=agents.shadow(scope.shadowId);
     if(shadow.agentId!==scope.agentId)throw new AgentError("scope_mismatch",409);
     if(shadow.status==="deleted")throw new AgentError("shadow_deleted",409);

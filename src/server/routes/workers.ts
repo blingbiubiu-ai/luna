@@ -1,3 +1,4 @@
+import { TeamStore } from "@/teams/team-store";
 import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
@@ -27,7 +28,8 @@ const upgradeBodySchema = z.object({
 }).strict();
 
 const bindingCodeBodySchema = z.object({
-  manager: z.enum(["account", "platform"]).default("account"),
+  manager: z.enum(["account", "platform", "team"]).default("account"),
+  teamId: z.string().min(1).max(128).optional(),
 }).strict();
 
 function onError(error: Error, c: any) {
@@ -127,26 +129,33 @@ export function createWorkerRoutes(db: DrizzleDB, getGateway: () => WorkerGatewa
     .onError(onError)
     .get("/", c => {
       const manager = (c.req.query("manager") ?? "account") as WorkerManagerKind;
-      if (manager !== "account" && manager !== "platform") {
+      if (manager !== "account" && manager !== "platform" && manager !== "team") {
         return c.json({ status: "error", code: "invalid_request" }, 400);
       }
       const auth = manager === "platform" ? requireAdmin(c) : requireDashboardOnly(c);
       if (isGuardResponse(auth)) return auth;
       const gateway = getGateway();
+      const teamId = c.req.query("teamId");
+      // A team's Workers are listed for its owners and admins.
+      if (manager === "team" && (!teamId || !new TeamStore(db).isManager(auth.account.id, teamId))) throw new AgentError("team_manager_required", 403);
       const rows = manager === "platform"
         ? workerStore.list({ manager: "platform" })
+        : manager === "team"
+        ? workerStore.list({ manager: "team", teamId: teamId! })
         : workerStore.list({ manager: "account", accountId: auth.account.id });
       return c.json({ workers: rows.map(row => enrichWorker(row, gateway)) });
     })
     .post("/binding-code", async c => {
       const rawText = await c.req.text();
-      const { manager } = bindingCodeBodySchema.parse(rawText.trim() ? JSON.parse(rawText) : {});
+      const { manager, teamId } = bindingCodeBodySchema.parse(rawText.trim() ? JSON.parse(rawText) : {});
       const auth = manager === "platform" ? requireAdmin(c) : requireDashboardOnly(c);
       if (isGuardResponse(auth)) return auth;
+      if (manager === "team" && (!teamId || !new TeamStore(db).isManager(auth.account.id, teamId))) throw new AgentError("team_manager_required", 403);
       const gateway = getGateway();
       if (!gateway) return c.json({ status: "error", code: "runtime_not_ready" }, 503);
       c.header("Cache-Control", "no-store");
-      return c.json({ ...gateway.createCode({ accountId: auth.account.id, manager }), manager });
+      const target = manager === "team" ? { accountId: auth.account.id, manager, teamId: teamId! } : { accountId: auth.account.id, manager };
+      return c.json({ ...gateway.createCode(target), manager, ...(manager === "team" ? { teamId } : {}) });
     })
     .patch("/:id", async c => {
       const auth = requireDashboardOnly(c);
@@ -285,7 +294,7 @@ export function createShadowPlacementRoutes(db: DrizzleDB, getGateway: () => Wor
       if (isGuardResponse(auth)) return auth;
       const scope = { agentId: c.req.param("agentId"), shadowId: c.req.param("shadowId") };
       const agents = new AgentStore(db);
-      agents.requireOwner(auth.account.id, scope.agentId);
+      const agent = agents.requirePermission(auth.account.id, scope.agentId, "container_ops");
       const shadow = agents.shadow(scope.shadowId);
       if (shadow.agentId !== scope.agentId) throw new AgentError("scope_mismatch", 409);
       if (shadow.status === "deleted") throw new AgentError("shadow_deleted", 409);
@@ -297,12 +306,15 @@ export function createShadowPlacementRoutes(db: DrizzleDB, getGateway: () => Wor
       const usageMap = open ? await fetchDiskUsageByShadow(gateway, [open]) : new Map<string, number>();
       const dataDiskUsedBytes = open?.workerId ? usageMap.get(`${open.workerId}:${open.shadowId}`) : undefined;
 
-      const ownerWorkers = workerStore.list({ manager: "account", accountId: auth.account.id }).map(w => enrichWorker(w, gateway));
+      // The Workers this Agent may be pinned to: its team's, or its owner's own.
+      const ownerWorkers = (agent.teamId
+        ? workerStore.list({ manager: "team", teamId: agent.teamId })
+        : workerStore.list({ manager: "account", accountId: auth.account.id })).map(w => enrichWorker(w, gateway));
       const specs = store.specsWithAvailability(false);
 
       // Compute disk-limit-ineffective notice for personal placements with disk limits on a Worker without quota support.
       let diskLimitIneffective: { dataDisk: boolean; systemDisk: boolean; reasons: string[] } | null = null;
-      if (open && open.managerKind === "account" && open.status === "active" && (open.dataDiskGib !== null || open.systemDiskGib !== null)) {
+      if (open && open.managerKind !== "platform" && open.status === "active" && (open.dataDiskGib !== null || open.systemDiskGib !== null)) {
         const effectiveWorkerId = open.workerId ?? gateway?.scheduler.placements.find(scope)?.workerId ?? null;
         if (effectiveWorkerId) {
           const live = gateway?.list().find(w => w.workerId === effectiveWorkerId && !w.revoked);
@@ -321,6 +333,8 @@ export function createShadowPlacementRoutes(db: DrizzleDB, getGateway: () => Wor
 
       return c.json({
         placement: open ? { ...open, spec, ...(dataDiskUsedBytes !== undefined ? { dataDiskUsedBytes } : {}) } : null,
+        workerManager: agent.teamId ? "team" : "account",
+        teamId: agent.teamId,
         workers: ownerWorkers,
         specs,
         diskLimitIneffective,

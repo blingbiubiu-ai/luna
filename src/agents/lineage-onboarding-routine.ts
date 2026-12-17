@@ -1,7 +1,6 @@
 import {and, eq} from "drizzle-orm";
 import type {DrizzleDB} from "@/data";
 import {
-  activeAgentConfig,
   agentLineages,
   agentShadows,
   channelConfigs,
@@ -10,17 +9,18 @@ import {
   shadowBotBindings,
   shadowOnboardings,
 } from "@/data/schema";
+import {agentHasDefaultModel} from "@/agent-config";
 import {resolveMessageTarget} from "@/messaging/delivery-target";
 import type {SessionCommandService} from "@/messaging/session-command-service";
 import {PlacementStore, WorkerStore} from "@/workers";
-import {AgentStore} from "./agent-store";
+import {AgentStore, resourceOwnerOf } from "./agent-store";
 import {SELF_ROUTINE_ORIGINS} from "./self-routines";
 
 /** Whether an Agent can run work: an unpaused Worker of its owner account, or a Shadow's active placement. */
 export function agentHasWorker(db: DrizzleDB, agentId: string): boolean {
   const agent = new AgentStore(db).get(agentId);
   if (agent.status !== "active") return false;
-  return new WorkerStore(db).allowedForAccount(agent.ownerAccountId).length > 0 || new PlacementStore(db).agentWorkerIds(agentId).length > 0;
+  return new WorkerStore(db).allowedFor(resourceOwnerOf(agent)).length > 0 || new PlacementStore(db).agentWorkerIds(agentId).length > 0;
 }
 
 export function onboardingScopeKey(subscriptionId?: string | null): string {
@@ -135,8 +135,7 @@ export function tryTriggerShadowFeishuOnboarding(
     .get();
   if (!shadow) return null;
 
-  const hasModel = Boolean(db.select({agentId: activeAgentConfig.agent_id}).from(activeAgentConfig)
-    .where(eq(activeAgentConfig.agent_id, input.agentId)).get());
+  const hasModel = agentHasDefaultModel(db, input.agentId);
   if (!hasModel || !agentHasWorker(db, input.agentId)) return null;
 
   const binding = db.select({channelId: shadowBotBindings.channelConfigId}).from(shadowBotBindings)

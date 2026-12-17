@@ -13,4 +13,3 @@ not send a reply. `pendingIntent` is `task` or `question`.
 If a group activation follow-up is addressed to somebody else, call
 `luna sessions release --json '{"reason":"用户转向其他人交流"}'`
 to stop automatic follow-up. An unrelated silent turn otherwise needs no command.
-Use `luna commands status <commandId>` to inspect any command receipt.

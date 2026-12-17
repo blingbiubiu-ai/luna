@@ -42,7 +42,7 @@ export function createAgentMemoryRoutes(db: DrizzleDB) {
     if (isGuardResponse(auth)) throw new HTTPException(auth.status as 401 | 403, {res: auth});
     const agentId = c.req.param("agentId")!;
     const agents = new AgentStore(db);
-    agents.requireOwner(auth.account.id, agentId);
+    agents.requirePermission(auth.account.id, agentId, "memory");
     const userId = agents.ownerUserId(agentId);
     agents.requireAccess(userId, agentId);
     return {viewer: {agentId, all: true}, writer: {agentId, kind: "owner", trusted: true, owner: true, userId, shadowId: null}};

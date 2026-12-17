@@ -49,7 +49,7 @@ const closeReasons: Record<string, string> = {
   worker_streams_unsupported: "该 Worker 版本不支持容器终端，请升级 Worker",
   environment_draining: "容器正在重建或回收，请稍后再试",
   system_disk_reset: "系统盘已重置，连接已断开",
-  environment_agent_mismatch: "容器不属于当前 Agent",
+  environment_agent_mismatch: "容器不属于当前智能体",
   home_requires_nosuid: "Worker 主机上分身 HOME 未以 nosuid 挂载，禁止开启 Root 终端",
   unsupported_host: "当前 Worker 主机平台不支持容器 Root",
   desktop_unavailable: "当前镜像不包含桌面组件，请升级 Runner 镜像",
@@ -117,13 +117,14 @@ function buildPtyMeta(session: LivePtySessionItem) {
  * A Shadow's containers and the unified console/TUI tabs opened on them. Opening a stopped or
  * not-yet-created container provisions it first, which also moves it to the current resource snapshot.
  */
-export function useContainerConsoles(agentId: string) {
+export function useContainerConsoles(agentId: string, enabled = true) {
   const path = `/agents/${encodeURIComponent(agentId)}/containers`;
   const client = useQueryClient();
   const query = useQuery({
     queryKey: [path],
     queryFn: ({ signal }) => apiFetch<ContainerList>(path, { signal }),
     refetchInterval: 5000,
+    enabled,
   });
   const [rawConsoles, setConsoles] = useState<OpenConsole[]>([]);
   const [active, setActive] = useState<string | null>(null);

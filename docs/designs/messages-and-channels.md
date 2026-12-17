@@ -294,6 +294,17 @@ A Runner can use a JSON `mention` block with the recipient’s Luna user ID in `
 
 For inline placement, `luna say --json --stdin` accepts a full `luna.reply` v1 JSON object with `message` presentation, optional `replyTo`, and ordered typed `text` / `mention` (`userId`: Luna user ID) blocks, and derives a deterministic idempotency key per invocation (`--repeat` opts into an intentional duplicate). Non-`luna.reply` or malformed `--json` payloads (including legacy shorthand arrays or `blocks` wrappers) are rejected locally by the CLI rather than downgraded to plain text; passive-turn terminal output parsing (`parseReply`) applies conservative normalization for envelope-free reply bodies so raw JSON is not leaked to chats. On acceptance, the service validates mention targets in the current group's sending channel, fills missing mention display labels from canonical user / channel identity records, persists `message_mentions` rows on the outbound message for Dashboard rendering, and resolves channel addresses again on delivery. Feishu renders these blocks as Markdown with native mentions at the specified positions.
 
+## Session Webhooks
+
+Luna provides channel-agnostic incoming HTTP webhooks bound to a single Shadow session (`session_webhooks`), managed under `/api/sessions/:id/webhooks` and invoked externally via `POST /api/webhooks/:token` without Dashboard cookies.
+
+- **Dedicated non-human identity**: Each webhook owns a dedicated `users` row (`kind = "bot"`, `display_name = "Webhook · <name>"`) and a `channel_identities` binding (`channel_type = "webhook"`, `channel_id = "luna-webhook"`). This prevents external payloads from impersonating human owners in prompt context, reuses standard `authorization_rules`, and keeps audit attribution and lifecycle isolated.
+- **Two delivery modes**:
+  - `notify`: persists the message into the session timeline via `MessageStore` and fans out to every external binding in `session_channel_bindings` via `SessionReplyDispatcher` with a subtle bottom `sourceFooter` (`来自 Webhook · <name>`) without waking the Main Runner. Sessions with zero external bindings succeed locally.
+  - `trigger`: feeds a normalized inbound message (`targetSessionId`, `channel.type = "webhook"`) into `LunaMessageIngress` through `WebhookChannel`, waking the Shadow's Main Runner so its reply follows normal session delivery.
+- **Composable security controls**: High-entropy URL token (stored as SHA-256 hash) plus optional combinable checks (AND across enabled rules): custom keywords (OR within list), IPv4/IPv6/CIDR allowlist, HMAC-SHA256 signature (`X-Luna-Timestamp` + `X-Luna-Signature` with a 5-minute replay window), `Idempotency-Key` deduplication, and per-webhook rate limiting.
+- **Lifecycle**: Revoking a webhook or deleting its session revokes the webhook and marks its dedicated user `removed`.
+
 ## Retired delivery records
 
 The old `outbound_delivery_records` Store and table are removed. Session deletion

@@ -1,6 +1,6 @@
 import {AgentError,AgentStore,type AgentScope} from "@/agents/agent-store";
 import {TaskScopeResolver} from "@/agents/task-scope";
-import {AccountPluginStore} from "./account-plugin-store";
+import {requirePlatformPlugin} from "./platform-plugins";
 import { GatewayError } from "@/server/gateway-error";
 import { realpathSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -101,8 +101,6 @@ export class OperationDispatcher {
     }
     if(!input.scope) return errorResult("agent_scope_required","Plugin invocation requires Agent/Shadow scope");
     const scope=input.scope;
-    let scopedConfig:ReturnType<AccountPluginStore["requireEnabled"]>;
-    const configurations=new AccountPluginStore(this._input.db,this._input.registry);
     const validateScope=()=>{
       input.validateInvocation?.();
       new AgentStore(this._input.db).requireScope(input.subject.userId!,scope);
@@ -115,7 +113,7 @@ export class OperationDispatcher {
         resolver.assertSame(scope,{agentId:context.agent_id,shadowId:context.shadow_id});
       }
     };
-    try {validateScope();scopedConfig=configurations.requireEnabled(scope.agentId,pluginId);}
+    try {validateScope();requirePlatformPlugin(this._input.db,this._input.registry,scope.agentId,pluginId);}
     catch(error){return errorResult(error instanceof AgentError || error instanceof GatewayError ? error.code : error instanceof RunnerRootError ? "runner_root_mismatch" : "plugin_scope_invalid",error instanceof Error ? error.message : "Plugin scope invalid");}
     let executing=true;
     let executionRoot: string | undefined;
@@ -124,7 +122,7 @@ export class OperationDispatcher {
       validateScope();
       if (resolvePluginExecutionRoot(this._input.db, input.runnerContextId) !== executionRoot)
         throw new PluginRunnerContextError("runner_root_mismatch", "Runner root changed during the operation");
-      if(configurations.requireEnabled(scope.agentId,pluginId).revision!==scopedConfig.revision) throw new AgentError("plugin_config_changed",409);
+      requirePlatformPlugin(this._input.db,this._input.registry,scope.agentId,pluginId);
       const decision=evaluateOperationPolicy({operation:operationPolicy(operation),grants:new AuthorizationRuleStore(this._input.db,{kind:"agent",agentId:scope.agentId}).getEffectiveGrantsForUser(input.subject.userId!)});
       if(decision.decision!=="allow")throw new AgentError("operation_not_granted",403);
     };
@@ -165,7 +163,7 @@ export class OperationDispatcher {
       );
       const runtime = plugin.createRuntime({
         manifest: plugin.manifest,
-        config: scopedConfig.config,
+        config: {},
       });
       const invocationInput = {
         operationId: operation.id,
@@ -176,10 +174,10 @@ export class OperationDispatcher {
           db: this._input.db,
           scope,validate,
           ...(input.runnerContextId ? {resourceOwner:(()=>{const ctx=new RunnerContextStore(this._input.db).getById(input.runnerContextId!)!;return {type:ctx.owner_type,id:ctx.owner_id};})()} : {}),
-          secret:key=>configurations.secret(scope.agentId,pluginId,scopedConfig.revision,key),
+          secret:()=>undefined,
           hostPermissions: plugin.manifest.requestedHostPermissions,
           manifest: plugin.manifest,
-          config: scopedConfig.config,
+          config: {},
           invocation: {
             pluginId,
             operationId: operation.id,

@@ -408,7 +408,7 @@ export function PlatformHostedPage() {
                 <Input
                   value={approvalSearch}
                   onChange={e => setApprovalSearch(e.target.value)}
-                  placeholder="搜索 Agent、分身、账号或规格…"
+                  placeholder="搜索智能体、分身、账号或规格…"
                   className="h-8 pl-8 text-xs"
                   aria-label="搜索审批记录"
                 />
@@ -432,7 +432,7 @@ export function PlatformHostedPage() {
                       <Table aria-label="待审批的托管容器">
                         <TableHeader className="bg-muted/40">
                           <TableRow>
-                            <TableHead>Agent / 分身</TableHead>
+                            <TableHead>智能体 / 分身</TableHead>
                             <TableHead>申请规格</TableHead>
                             <TableHead>申请时间</TableHead>
                             <TableHead>分配节点与权限</TableHead>
@@ -481,7 +481,7 @@ export function PlatformHostedPage() {
                 <Table aria-label="托管容器审批记录">
                   <TableHeader className="bg-muted/40">
                     <TableRow>
-                      <TableHead>Agent / 分身</TableHead>
+                      <TableHead>智能体 / 分身</TableHead>
                       <TableHead>申请规格</TableHead>
                       <TableHead>审批结果</TableHead>
                       <TableHead>分配节点</TableHead>
@@ -566,7 +566,7 @@ export function PlatformHostedPage() {
                   <Input
                     value={search}
                     onChange={e => setSearch(e.target.value)}
-                    placeholder="搜索 Agent、分身、账号或节点…"
+                    placeholder="搜索智能体、分身、账号或节点…"
                     className="h-8 pl-8 text-xs"
                     aria-label="搜索托管实例"
                   />
@@ -578,7 +578,7 @@ export function PlatformHostedPage() {
                   <Table aria-label="已开通的托管容器">
                     <TableHeader className="bg-muted/40">
                       <TableRow>
-                        <TableHead>Agent / 分身</TableHead>
+                        <TableHead>智能体 / 分身</TableHead>
                         <TableHead>规格 / 限额</TableHead>
                         <TableHead>数据盘已用</TableHead>
                         <TableHead>托管节点</TableHead>

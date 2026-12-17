@@ -1,7 +1,6 @@
 import {fixturePlatformAdmin, fixtureRunnerContext, fixtureScope} from "../helpers/platform-fixtures";
 import { registerTestRunnerJob } from "./support/runner-job";
 import { TaskRunStore } from "../../src/tasks/task-run-store";
-import { AccountPluginStore } from "../../src/plugins/account-plugin-store";
 import { InvocationStore } from "../../src/runners/invocation-store";
 import type { LunaAccessTokenClaims } from "../../src/server/auth/access-token-service";
 import { eq } from "drizzle-orm";
@@ -1041,9 +1040,8 @@ function scopedPath(path: string): string {
   return `${path}?agentId=${scope.agentId}&shadowId=${scope.shadowId}`;
 }
 
-function enableFixturePlugin(db: DataConnection<typeof schema>["db"], registry: PluginRegistry, id: string): void {
-  new AccountPluginStore(db, registry).put("user_1",id, {expectedRevision: null, enabled: true, config: {}});
-}
+/** Plugins are enabled on the platform only; a registered plugin is already usable. */
+function enableFixturePlugin(_db: DataConnection<typeof schema>["db"], _registry: PluginRegistry, _id: string): void {}
 
 function seedPluginTask(id: string): void {
   database.db.insert(schema.tasks).values({id, type: "task", title: "Plugin task", status: "new", creator_user_id: scope.ownerUserId,

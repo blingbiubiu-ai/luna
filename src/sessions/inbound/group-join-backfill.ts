@@ -5,6 +5,11 @@ import { normalizedRootMessageExternalId } from "@/channels/normalized-inbound";
 import type { DrizzleDB } from "@/data";
 import { ChannelMessageMarkerStore } from "@/messaging/channel-message-marker-store";
 import { SessionStore } from "@/sessions/session-store";
+import type {
+  MessageContentBlock,
+  MessageContentKind,
+  MessagePresentationKind,
+} from "@/sessions/types";
 import { createLogger, type Logger } from "@/shared";
 
 import {
@@ -12,6 +17,11 @@ import {
   createFeishuNormalizer,
 } from "../../../extensions/channels/feishu/messaging/feishu-normalizer";
 import { extractFeishuInteractiveMarkdown } from "../../../extensions/channels/feishu/messaging/interactive-card-content";
+import {
+  convertPostToMarkdownSync,
+  postHasMedia,
+  selectFeishuPostPayload,
+} from "../../../extensions/channels/feishu/messaging/utils";
 import {
   resolveFeishuSenderIdentity,
   resolveFeishuSurface,
@@ -37,6 +47,24 @@ export interface GroupJoinBackfillEvent {
   readonly occurredAt: number;
 }
 
+export interface ParsedHistoryMessageContent {
+  readonly text: string;
+  readonly contentBlocks?: readonly MessageContentBlock[];
+  readonly contentKind: MessageContentKind;
+  readonly presentationKind: MessagePresentationKind;
+  readonly providerMessageType?: string;
+  readonly presentation?: NormalizedInboundMessage["presentation"];
+}
+
+const IMPORTABLE_HISTORY_MSG_TYPES = new Set([
+  "text",
+  "post",
+  "interactive",
+  "image",
+  "file",
+  "merge_forward",
+]);
+
 export class GroupJoinBackfillService {
   constructor(
     private readonly _options: {
@@ -57,6 +85,11 @@ export class GroupJoinBackfillService {
         readonly items: readonly FeishuHistoryMessageRecord[];
         readonly hasMore: boolean;
       }>;
+      readonly parseMessageContent?: (input: {
+        readonly messageId: string;
+        readonly msgType: string;
+        readonly content: string;
+      }) => Promise<ParsedHistoryMessageContent | null>;
       readonly enrichMessage?: (input: {
         readonly event: GroupJoinBackfillEvent;
         readonly historyMessage: FeishuHistoryMessageRecord;
@@ -127,7 +160,11 @@ export class GroupJoinBackfillService {
       : this._options.identityScope;
     const importedThreadIds = new Set<string>();
     for (const item of [...history.items].reverse()) {
-      const normalized = normalizeFeishuHistoryMessage({
+      if (shouldBackfillThreadFromHistoryItem(item)) {
+        importedThreadIds.add(item.thread_id!);
+        continue;
+      }
+      const normalized = await this._normalizeHistoryItem({
         identityScope,
         channel: { type: input.channelType, id: input.channelId },
         event: item,
@@ -177,7 +214,7 @@ export class GroupJoinBackfillService {
       });
       binding.assertCurrent();
       for (const item of [...threadHistory.items].reverse()) {
-        const normalized = normalizeFeishuHistoryMessage({
+        const normalized = await this._normalizeHistoryItem({
           identityScope,
           channel: { type: input.channelType, id: input.channelId },
           event: item,
@@ -286,6 +323,37 @@ export class GroupJoinBackfillService {
     return this._options.listThreadHistory(input);
   }
 
+  private async _normalizeHistoryItem(input: {
+    readonly channel: ChannelRef;
+    readonly identityScope: FeishuIdentityScope;
+    readonly event: FeishuHistoryMessageRecord;
+  }): Promise<NormalizedInboundMessage | null> {
+    if (this._options.parseMessageContent === undefined) {
+      return normalizeFeishuHistoryMessage(input);
+    }
+    const senderId = extractValidHistorySenderId(input.event);
+    if (
+      senderId === null ||
+      !isNonEmptyString(input.event.msg_type) ||
+      !IMPORTABLE_HISTORY_MSG_TYPES.has(input.event.msg_type)
+    ) {
+      return null;
+    }
+    try {
+      const parsed = await this._options.parseMessageContent({
+        messageId: input.event.message_id!,
+        msgType: input.event.msg_type,
+        content: input.event.body!.content!,
+      });
+      if (parsed === null || !isNonEmptyString(parsed.text)) {
+        return null;
+      }
+      return normalizeFeishuHistoryParsedMessage(input, senderId, parsed);
+    } catch {
+      return null;
+    }
+  }
+
   private get _logger(): Logger {
     return this._options.logger ?? logger;
   }
@@ -319,23 +387,33 @@ function resolveBackfillSession(input: {
   });
 }
 
-export function normalizeFeishuHistoryMessage(input: {
-  readonly channel: ChannelRef;
-    readonly identityScope: FeishuIdentityScope;
-  readonly event: FeishuHistoryMessageRecord;
-}): NormalizedInboundMessage | null {
+function extractValidHistorySenderId(
+  event: FeishuHistoryMessageRecord,
+): {
+  readonly union_id?: string;
+  readonly user_id?: string;
+  readonly open_id?: string;
+  readonly app_id?: string;
+} | null {
   if (
-    input.event.deleted === true ||
-    !isNonEmptyString(input.event.message_id) ||
-    !isNonEmptyString(input.event.chat_id) ||
-    !isNonEmptyString(input.event.body?.content) ||
-    !isNonEmptyString(input.event.sender?.id) ||
-    !isSupportedHistorySenderType(input.event.sender?.sender_type)
+    event.deleted === true ||
+    !isNonEmptyString(event.message_id) ||
+    !isNonEmptyString(event.chat_id) ||
+    !isNonEmptyString(event.body?.content) ||
+    !isNonEmptyString(event.sender?.id) ||
+    !isSupportedHistorySenderType(event.sender?.sender_type)
   ) {
     return null;
   }
+  return feishuIdRecord(event.sender.id, event.sender.id_type);
+}
 
-  const senderId = feishuIdRecord(input.event.sender.id, input.event.sender.id_type);
+export function normalizeFeishuHistoryMessage(input: {
+  readonly channel: ChannelRef;
+  readonly identityScope: FeishuIdentityScope;
+  readonly event: FeishuHistoryMessageRecord;
+}): NormalizedInboundMessage | null {
+  const senderId = extractValidHistorySenderId(input.event);
   if (senderId === null) {
     return null;
   }
@@ -344,6 +422,9 @@ export function normalizeFeishuHistoryMessage(input: {
     if (input.event.msg_type === "text") {
       return normalizeFeishuHistoryTextMessage(input, senderId);
     }
+    if (input.event.msg_type === "post") {
+      return normalizeFeishuHistoryPostMessage(input, senderId);
+    }
     if (input.event.msg_type === "interactive") {
       return normalizeFeishuHistoryInteractiveMessage(input, senderId);
     }
@@ -351,6 +432,87 @@ export function normalizeFeishuHistoryMessage(input: {
   } catch {
     return null;
   }
+}
+
+function normalizeFeishuHistoryParsedMessage(
+  input: {
+    readonly channel: ChannelRef;
+    readonly identityScope: FeishuIdentityScope;
+    readonly event: FeishuHistoryMessageRecord;
+  },
+  senderId: {
+    readonly union_id?: string;
+    readonly user_id?: string;
+    readonly open_id?: string;
+    readonly app_id?: string;
+  },
+  parsed: ParsedHistoryMessageContent,
+): NormalizedInboundMessage {
+  const base = normalizeFeishuHistoryTextMessage(
+    {
+      ...input,
+      event: {
+        ...input.event,
+        body: { content: JSON.stringify({ text: parsed.text }) },
+      },
+    },
+    senderId,
+  );
+  return {
+    ...base,
+    ...(parsed.contentBlocks !== undefined && parsed.contentBlocks.length > 0
+      ? { contentBlocks: parsed.contentBlocks }
+      : {}),
+    contentKind: parsed.contentKind,
+    presentationKind: parsed.presentationKind,
+    ...(parsed.providerMessageType !== undefined
+      ? { providerMessageType: parsed.providerMessageType }
+      : {}),
+    ...(parsed.presentation !== undefined
+      ? { presentation: parsed.presentation }
+      : {}),
+    rawPayload:
+      typeof base.rawPayload === "object" && base.rawPayload !== null
+        ? {
+            ...(base.rawPayload as Record<string, unknown>),
+            message_type: input.event.msg_type,
+            content: input.event.body!.content!,
+          }
+        : base.rawPayload,
+  };
+}
+
+function normalizeFeishuHistoryPostMessage(
+  input: {
+    readonly channel: ChannelRef;
+    readonly identityScope: FeishuIdentityScope;
+    readonly event: FeishuHistoryMessageRecord;
+  },
+  senderId: {
+    readonly union_id?: string;
+    readonly user_id?: string;
+    readonly open_id?: string;
+    readonly app_id?: string;
+  },
+): NormalizedInboundMessage | null {
+  const parsed = JSON.parse(input.event.body!.content!) as unknown;
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+  const post = selectFeishuPostPayload(parsed as Record<string, unknown>);
+  const converted = convertPostToMarkdownSync(post);
+  if (!isNonEmptyString(converted.markdown)) {
+    return null;
+  }
+  return normalizeFeishuHistoryParsedMessage(input, senderId, {
+    text: converted.markdown,
+    ...(converted.contentBlocks.length > 0
+      ? { contentBlocks: converted.contentBlocks }
+      : {}),
+    contentKind: postHasMedia(post) ? "mixed" : "rich_text",
+    presentationKind: "rich_markdown",
+    providerMessageType: "post",
+  });
 }
 
 function normalizeFeishuHistoryTextMessage(
@@ -627,4 +789,15 @@ function isSupportedHistorySenderType(
   value: string | undefined,
 ): value is "user" | "bot" | "app" {
   return value === "user" || value === "bot" || value === "app";
+}
+
+function shouldBackfillThreadFromHistoryItem(
+  item: FeishuHistoryMessageRecord,
+): boolean {
+  return (
+    item.deleted !== true &&
+    item.msg_type !== "system" &&
+    isNonEmptyString(item.thread_id) &&
+    isSupportedHistorySenderType(item.sender?.sender_type)
+  );
 }

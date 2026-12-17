@@ -214,7 +214,7 @@ export class LineageMemoryStore {
       status?: LineageStatus | undefined;
     },
   ): LineageRecord {
-    new AgentStore(this.db).requireOwner(actorAccountId, sourceAgentId);
+    new AgentStore(this.db).requirePermission(actorAccountId, sourceAgentId, "memory");
     if (!canAccountPublishLineage(this.db, actorAccountId)) {
       throw new AgentError("lineage_publish_forbidden", 403);
     }
@@ -460,7 +460,7 @@ export class LineageMemoryStore {
           }
         }
       } else {
-        agentStore.requireOwner(accountId, input.agentId);
+        agentStore.requirePermission(accountId, input.agentId, "memory");
         targetAgentId = input.agentId;
       }
 
@@ -538,7 +538,7 @@ export class LineageMemoryStore {
   }
 
   leaveSubscription(ownerAccountId: string, agentId: string): LineageSubscriptionRecord {
-    new AgentStore(this.db).requireOwner(ownerAccountId, agentId);
+    new AgentStore(this.db).requirePermission(ownerAccountId, agentId, "memory");
     const sub = this.db.select().from(lineageSubscriptions)
       .where(and(eq(lineageSubscriptions.agentId, agentId), inArray(lineageSubscriptions.status, ["active", "pending_approval"])))
       .get();
@@ -736,7 +736,7 @@ export class LineageMemoryStore {
   }
 
   setMute(ownerAccountId: string, agentId: string, lineageMemoryId: string): LineageMemoryOverrideRecord {
-    new AgentStore(this.db).requireOwner(ownerAccountId, agentId);
+    new AgentStore(this.db).requirePermission(ownerAccountId, agentId, "memory");
     // Verify the memory belongs to the agent's active subscription.
     this.requireReadableMemory(agentId, lineageMemoryId, false);
     const now = Date.now();
@@ -754,7 +754,7 @@ export class LineageMemoryStore {
     edits?: Partial<{title: string; description: string; body: string}>,
   ): {override: LineageMemoryOverrideRecord; localMemoryId: string} {
     const agentStore = new AgentStore(this.db);
-    agentStore.requireOwner(ownerAccountId, agentId);
+    agentStore.requirePermission(ownerAccountId, agentId, "memory");
     const {memory} = this.requireReadableMemory(agentId, lineageMemoryId, false);
     const ownerUserId = agentStore.ownerUserId(agentId);
     const local = new AgentMemoryStore(this.db).add(
@@ -776,7 +776,7 @@ export class LineageMemoryStore {
   }
 
   clearOverride(ownerAccountId: string, agentId: string, lineageMemoryId: string): void {
-    new AgentStore(this.db).requireOwner(ownerAccountId, agentId);
+    new AgentStore(this.db).requirePermission(ownerAccountId, agentId, "memory");
     this.db.delete(lineageMemoryOverrides)
       .where(and(eq(lineageMemoryOverrides.agentId, agentId), eq(lineageMemoryOverrides.lineageMemoryId, lineageMemoryId)))
       .run();
@@ -1100,7 +1100,7 @@ export class LineageMemoryStore {
       rationale?: string | undefined;
     },
   ): LineageContributionRecord {
-    new AgentStore(this.db).requireOwner(ownerAccountId, agentId);
+    new AgentStore(this.db).requirePermission(ownerAccountId, agentId, "memory");
     const row = this.db.select().from(lineageContributions)
       .where(and(eq(lineageContributions.id, contributionId), eq(lineageContributions.sourceAgentId, agentId))).get();
     if (!row) throw new AgentError("contribution_not_found", 404);

@@ -9,7 +9,7 @@ const init = await new Response(Bun.stdin.stream()).text();
 const {token} = JSON.parse(init);
 const module = await import(process.argv[2]);
 const adapter = await (module.createModelAdapter ?? module.default)();
-const server = Bun.serve({hostname:"127.0.0.1",port:0, idleTimeout:0, maxRequestBodySize:16*1024*1024,
+const server = Bun.serve({hostname:"127.0.0.1",port:0, idleTimeout:0, maxRequestBodySize:Number.MAX_SAFE_INTEGER,
  async fetch(request) {
   if(request.headers.get("authorization")!=="Bearer "+token) return new Response("Unauthorized",{status:401});
   try {
@@ -25,8 +25,14 @@ const server = Bun.serve({hostname:"127.0.0.1",port:0, idleTimeout:0, maxRequest
    if(path==="/validate") return Response.json(await adapter.validateCredential(body.credential,signal));
    if(path==="/models") return Response.json(await adapter.models(body.credential,signal));
    if(path==="/respond") {
+    if(!adapter.respond)throw Object.assign(new Error(),{code:"model_protocol_unsupported",status:422});
     const upstream=new Request("http://adapter.invalid/v1/responses",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body.input),signal});
     return await adapter.respond(body.credential,upstream,{sessionId:body.sessionId,signal});
+   }
+   if(path==="/messages") {
+    if(!adapter.messages)throw Object.assign(new Error(),{code:"model_protocol_unsupported",status:422});
+    const upstream=new Request("http://adapter.invalid/v1/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body.input),signal});
+    return await adapter.messages(body.credential,upstream,{sessionId:body.sessionId,signal});
    }
    return new Response("Not found",{status:404});
   } catch(error) { const status=[401,404,409,422,429,503].includes(error?.status)?error.status:502;
@@ -46,7 +52,12 @@ export class ModelProviderProcess {
   private starting: Promise<void> | undefined;
   private readonly token = randomBytes(32).toString("base64url");
   private closed = false;
-  constructor(private dataRoot: string, private entrypoint: string, private home: string) {}
+  constructor(
+    private dataRoot: string,
+    private entrypoint: string,
+    private home: string,
+    readonly protocols: readonly ("responses" | "anthropic")[] = ["responses"],
+  ) {}
   private async start(): Promise<void> {
     if (this.closed) throw new ExecutionError(503, "model_provider_stopped");
     if (this.port) return;

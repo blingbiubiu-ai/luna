@@ -5,8 +5,8 @@ import { cn } from "@/lib/utils";
 
 interface RootSettings { shadowId: string; enabled: boolean }
 
-const ROOT_HINT = "开启后，受信用户触发的任务可在容器内使用 sudo，并由 Agent 判断是否为受信用户期望的操作。"
-  + "受信用户是 Agent 主人，以及在用户或用户组页被授予「Root 权限」（agent.root）的人。";
+const ROOT_HINT = "开启后，受信用户触发的任务可在容器内使用 sudo，并由智能体判断是否为受信用户期望的操作。"
+  + "受信用户是智能体主人，以及在用户或用户组页被授予「Root 权限」（agent.root）的人。";
 
 /**
  * Shadow root switch on the Shadow card. Saves immediately because turning it on or off

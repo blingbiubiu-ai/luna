@@ -104,6 +104,49 @@ describe("inner container provider adapters", () => {
     })).toThrow("OPENAI_API_KEY");
   });
 
+  test("disables native subagent and codex_tui thread tools for Main runners only", () => {
+    const codex = resolveContainerRunnerProvider("codex");
+    const codexMainArgs = codex.buildCliArgs({
+      prompt: "hello",
+      runnerType: "codex",
+      model: "gpt-5.5",
+      env: { LUNA_RUNNER_KIND: "main" },
+    });
+    expect(codexMainArgs.slice(1, codexMainArgs.indexOf("exec"))).toEqual(
+      expect.arrayContaining([
+        "features.multi_agent=false",
+        "features.multi_agent_v2=false",
+        'mcp_servers.codex_tui={command="true",enabled=false}',
+      ]),
+    );
+    const codexTaskArgs = codex.buildCliArgs({
+      prompt: "hello",
+      runnerType: "codex",
+      model: "gpt-5.5",
+      env: { LUNA_RUNNER_KIND: "task" },
+    });
+    expect(codexTaskArgs).not.toContain("features.multi_agent=false");
+    expect(codexTaskArgs).not.toContain('mcp_servers.codex_tui={command="true",enabled=false}');
+
+    const claude = resolveContainerRunnerProvider("claude");
+    const claudeMainArgs = claude.buildCliArgs({
+      prompt: "hello",
+      runnerType: "claude",
+      model: "claude-sonnet-4-6",
+      env: { LUNA_RUNNER_KIND: "main" },
+    });
+    expect(claudeMainArgs).toContain("--disallowed-tools");
+    expect(claudeMainArgs[claudeMainArgs.indexOf("--disallowed-tools") + 1]).toBe("Agent");
+
+    const claudeTaskArgs = claude.buildCliArgs({
+      prompt: "hello",
+      runnerType: "claude",
+      model: "claude-sonnet-4-6",
+      env: { LUNA_RUNNER_KIND: "task" },
+    });
+    expect(claudeTaskArgs).not.toContain("--disallowed-tools");
+  });
+
   test("providers parse init lines into provider session ids", () => {
     const claude = resolveContainerRunnerProvider("claude");
     const codex = resolveContainerRunnerProvider("codex");

@@ -117,11 +117,25 @@ function parseCodexStreamLine(line: string): ParsedRunnerLine | null {
  */
 export const CODEX_PROJECT_DOC_MAX_BYTES = 64 * 1024;
 
+/**
+ * Codex CLI config overrides that disable built-in subagents (`multi_agent` / `multi_agent_v2`)
+ * and the TUI thread-orchestration MCP tools (`mcp__codex_tui`, e.g. `create_thread` / `wait_threads`).
+ * Applied to Main so Main delegates asynchronously via Luna Tasks instead of blocking on native subagents.
+ */
+export const CODEX_MAIN_DISABLE_SUBAGENT_ARGS: readonly string[] = [
+  "-c", "features.multi_agent=false",
+  "-c", "features.multi_agent_v2=false",
+  "-c", 'mcp_servers.codex_tui={command="true",enabled=false}',
+];
+
 export const codexContainerRunnerProvider: ContainerRunnerProvider = {
   family: "codex",
   buildCliArgs(input: ContainerInput, sessionId?: string): string[] {
     // Avoid waiting for best-effort analytics uploads after the turn completes.
     const args = ["codex", "-c", "analytics.enabled=false", "-c", `project_doc_max_bytes=${CODEX_PROJECT_DOC_MAX_BYTES}`];
+    if (input.env?.LUNA_RUNNER_KIND === "main") {
+      args.push(...CODEX_MAIN_DISABLE_SUBAGENT_ARGS);
+    }
     if(input.env?.CODEX_WEB_SEARCH_MODE==="disabled")args.push("-c",'web_search="disabled"');
     if (input.env?.CODEX_PROVIDER_MODE === "gateway") {
       const baseUrl = input.env.OPENAI_BASE_URL;

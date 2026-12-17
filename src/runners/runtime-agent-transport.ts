@@ -165,6 +165,7 @@ export class RuntimeAgentTransport implements AgentAttemptTransport {
           try {
             modelEnv = await new ModelJobGrants(this.db).issue({ jobId: job.request.jobId, agentId: invocation.agentId,
               runnerContextId: options.runnerContextId, reference: modelProvider, model: invocation.agentConfig!.model,
+              agentType: invocation.agentConfig!.agentType,
               expiresAt: initialCredentials.expiresAt, prepared: this.client.preparedContext?.(options.runnerContextId) });
           } catch (error) {
             // Without a model key the submitted Job can never start, and this invocation is pinned to the

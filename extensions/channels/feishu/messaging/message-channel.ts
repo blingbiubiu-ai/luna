@@ -1,5 +1,5 @@
 import { scopeFeishuIdentity, type FeishuIdentityScope } from "@/identity/feishu-identity-scopes";
-import {OrdinaryProgress} from "./ordinary-progress";
+import { nativeEntries } from "@/messaging/notifications/progress-update";
 import { NativeTaskProgress } from "./native-task-progress";
 import { createHash } from "node:crypto";
 import { ProviderDeliveryRejected } from "@/messaging/provider-delivery-error";
@@ -73,7 +73,6 @@ import { extractFeishuStructuredCardMarkdown } from "./structured-card-content";
 import {
   renderBatchSummaryCard,
   renderTaskResultCard,
-  renderStatusCard,
   renderMessageCard,
   splitMarkdownByTables,
 } from "./message-renderer";
@@ -86,6 +85,8 @@ import type {
 } from "./types";
 import {
   convertPostToMarkdownAndMessageContentBlocks,
+  postHasMedia,
+  selectFeishuPostPayload,
 } from "./utils";
 
 function actionOptionVisualUnits(label: string): number {
@@ -504,6 +505,11 @@ export interface FeishuMessageChannelOptions {
   readonly groupBotAliases?: readonly string[] | (() => readonly string[]);
 }
 
+/** Seconds to wait for a pong/inbound frame after ping before terminating a stale WS to reconnect. */
+const FEISHU_WS_PING_TIMEOUT_SEC = 15;
+/** Milliseconds to wait for a WS handshake before aborting and retrying. */
+const FEISHU_WS_HANDSHAKE_TIMEOUT_MS = 15_000;
+
 /** Message channel implementation for Feishu (Lark) chat platform. */
 export class FeishuMessageChannel
   extends EventEmitter<MessageChannelEventTypes>
@@ -574,6 +580,8 @@ export class FeishuMessageChannel
     this._inboundClient = new WSClient({
       appId: this.config.appId,
       appSecret: this.config.appSecret,
+      handshakeTimeoutMs: FEISHU_WS_HANDSHAKE_TIMEOUT_MS,
+      wsConfig: { pingTimeout: FEISHU_WS_PING_TIMEOUT_SEC },
       onReady: () => this._markInboundConnected(),
       onReconnecting: () => this._markInboundReconnecting(),
       onReconnected: () => this._markInboundConnected(),
@@ -617,6 +625,8 @@ export class FeishuMessageChannel
             items: (response.data?.items ?? []) as FeishuHistoryMessageRecord[],
           };
         },
+        parseMessageContent: async ({ messageId, msgType, content }) =>
+          this._parseMessageContent(messageId, msgType, content),
         enrichMessage: async ({ historyMessage, normalizedMessage }) =>
           this._enrichHistoryBackfillMessage({
             historyMessage,
@@ -941,21 +951,23 @@ export class FeishuMessageChannel
     return scopeFeishuIdentity({ externalId: user.open_id ?? id, kind: "user", ...(user.name ? { displayName: user.name } : {}), providerIds }, this._identityScope);
   }
 
-  private _progressPresentation?: OrdinaryProgress;
-  private _prepareProgress(operation: Omit<OutboundChannelOperation,"id"|"channelId">) {
-    this._progressPresentation ??= new OrdinaryProgress(this.config.db,this.id);
-    return this._progressPresentation.prepare(operation,this._maxVisibleSteps);
+  private _isNativeProgressOperation(operation: Omit<OutboundChannelOperation,"id"|"channelId">): boolean {
+    return (
+      operation.statusCardStyle === "native" ||
+      operation.replyMode === "update_status_card" ||
+      operation.statusCard !== undefined ||
+      operation.statusCardState !== undefined
+    );
   }
   async sendTo(target: DeliveryTarget, operation: Omit<OutboundChannelOperation,"id"|"channelId">): Promise<OutboundChannelOperation> {
-    if(operation.statusCardStyle === "native" || operation.replyMode === "update_status_card") {
+    if (this._isNativeProgressOperation(operation)) {
       const inbound: NormalizedInboundMessage = {id: target.rootMessageId ?? operation.targetMessageId ?? "", channel: {id: target.channelId, type: "feishu"},
         surface: {externalId: target.surfaceId, kind: target.threadId ? "thread" : "group"},
         ...(target.threadId ? {thread: {externalId: target.threadId, rootMessageExternalId: target.rootMessageId!}} : {}),
         sender: {externalId: "luna", kind: "bot"}, text: "", mentions: [], addressing: {addressedToBot: false, reason: "silent_group"}};
       return this.send(inbound, operation);
     }
-    const prepared=this._prepareProgress(operation);
-    return this._progressPresentation!.remember(await this._sendTo(target,prepared));
+    return this._sendTo(target, operation);
   }
   private async _sendTo(target: DeliveryTarget, operation: Omit<OutboundChannelOperation, "id" | "channelId">): Promise<OutboundChannelOperation> {
     if (target.threadId) {
@@ -990,16 +1002,16 @@ export class FeishuMessageChannel
       }
     }
 
-    operation=this._prepareProgress(operation);
+    if (operation.progressUpdate) {
+      operation = { ...operation, nativeProgress: nativeEntries(operation.progressUpdate) };
+    }
 
     try {
-      const outbound = operation.statusCardStyle === "native"
+      const outbound = this._isNativeProgressOperation(operation)
         ? await this._sendNativeProgress(inbound, operation)
-        : operation.replyMode === "update_status_card"
-          ? await this._patchLunaMessage(inbound, operation)
-          : operation.replyMode === "channel_message"
-            ? await this._createLunaChannelMessage(inbound, operation)
-            : await this._replyLunaMessage(inbound, operation);
+        : operation.replyMode === "channel_message"
+          ? await this._createLunaChannelMessage(inbound, operation)
+          : await this._replyLunaMessage(inbound, operation);
 
       if (outbound.idempotencyKey !== undefined) {
         const cached =
@@ -1017,7 +1029,7 @@ export class FeishuMessageChannel
           }
         }
       }
-      return this._progressPresentation!.remember(outbound);
+      return outbound;
     } finally {
       await this._clearProcessingReaction(inbound.id);
     }
@@ -3243,34 +3255,17 @@ export class FeishuMessageChannel
       return this._withReplyThreadMetadata(inbound, operation, data, messageId);
     }
 
-    if (!this._isStatusCardOperation(operation)) {
-      if (this._operationHasMarkdownImage(operation)) {
-        const { data } = await this._client.im.message.reply({
-          path: {
-            message_id: replyTarget,
-          },
-          data: {
-            msg_type: "post",
-            content: await this._renderPostContentWithImages(
-              this._operationContent(operation),
-              operation.assetBasePath,
-            ),
-            reply_in_thread: true,
-          },
-        });
-        const messageId = data?.message_id;
-        if (!messageId) {
-          throw new Error("Failed to send Feishu Luna thread reply");
-        }
-        return this._withReplyThreadMetadata(inbound, operation, data, messageId);
-      }
+    if (this._operationHasMarkdownImage(operation)) {
       const { data } = await this._client.im.message.reply({
         path: {
           message_id: replyTarget,
         },
         data: {
           msg_type: "post",
-          content: markdownPostContent(this._operationContent(operation)),
+          content: await this._renderPostContentWithImages(
+            this._operationContent(operation),
+            operation.assetBasePath,
+          ),
           reply_in_thread: true,
         },
       });
@@ -3280,15 +3275,13 @@ export class FeishuMessageChannel
       }
       return this._withReplyThreadMetadata(inbound, operation, data, messageId);
     }
-
-    const card = await this._renderStatusOrMessageCard(operation);
     const { data } = await this._client.im.message.reply({
       path: {
         message_id: replyTarget,
       },
       data: {
-        msg_type: "interactive",
-        content: JSON.stringify(card),
+        msg_type: "post",
+        content: markdownPostContent(this._operationContent(operation)),
         reply_in_thread: true,
       },
     });
@@ -3319,45 +3312,6 @@ export class FeishuMessageChannel
     };
   }
 
-  private async _renderStatusOrMessageCard(
-    operation: Omit<OutboundChannelOperation, "id" | "channelId">,
-  ) {
-    if (
-      operation.statusCard !== undefined ||
-      this._isStatusCardOperation(operation)
-    ) {
-      return await renderStatusCard(
-        {
-          ...(operation.statusCard ?? { hideHeader: true }),
-          ...(operation.statusCardState !== undefined
-            ? { state: operation.statusCardState }
-            : {}),
-          content: this._operationContent(operation),
-          steps: operation.statusCardSteps ?? [],
-        },
-        this._imageRenderOptions(operation),
-      );
-    }
-
-    return await renderMessageCard([{
-      type: "text",
-      text: this._operationContent(operation),
-    }], {
-      streaming: false,
-      ...this._imageRenderOptions(operation),
-    });
-  }
-
-  private _isStatusCardOperation(
-    operation: Omit<OutboundChannelOperation, "id" | "channelId">,
-  ): boolean {
-    return (
-      operation.statusCard !== undefined ||
-      operation.statusCardState !== undefined ||
-      (operation.statusCardSteps?.length ?? 0) > 0
-    );
-  }
-
   private async _createLunaChannelMessage(
     inbound: NormalizedInboundMessage,
     operation: Omit<OutboundChannelOperation, "id" | "channelId">,
@@ -3366,25 +3320,17 @@ export class FeishuMessageChannel
     const batchCard = operation.batchSummaryCard
       ? await this._renderBatchSummaryCard(operation)
       : undefined;
-    const statusCard =
-      !batchCard && this._isStatusCardOperation(operation)
-        ? await this._renderStatusOrMessageCard(operation)
-        : undefined;
     const content = batchCard
       ? JSON.stringify(batchCard.card)
-      : statusCard
-        ? JSON.stringify(statusCard)
-        : this._operationHasMarkdownImage(operation)
-          ? await this._renderPostContentWithImages(
-              this._operationContent(operation),
-              operation.assetBasePath,
-            )
-          : markdownPostContent(this._operationContent(operation));
+      : this._operationHasMarkdownImage(operation)
+        ? await this._renderPostContentWithImages(
+            this._operationContent(operation),
+            operation.assetBasePath,
+          )
+        : markdownPostContent(this._operationContent(operation));
     const msgType = operation.batchSummaryCard
       ? "interactive"
-      : statusCard
-        ? "interactive"
-        : "post";
+      : "post";
     const replyTargetMessageId =
       testInjectReplyTargetMessageId(inbound) ??
       operation.targetMessageId ??
@@ -3418,46 +3364,6 @@ export class FeishuMessageChannel
     return {
       ...operation,
       id: messageId,
-      channelId: inbound.channel.id,
-      sender: this._outboundSender(),
-    };
-  }
-
-  private async _patchLunaMessage(
-    inbound: NormalizedInboundMessage,
-    operation: Omit<OutboundChannelOperation, "id" | "channelId">,
-  ): Promise<OutboundChannelOperation> {
-    const targetMessageId = operation.targetMessageId;
-    if (!targetMessageId) {
-      throw new Error("Feishu status card update requires targetMessageId.");
-    }
-    let card;
-    try {
-      card = await this._renderStatusOrMessageCard(operation);
-    } catch (err) {
-      if (!isTransientFeishuUploadError(err)) {
-        throw err;
-      }
-      this._logger.warn(
-        { err, message_id: targetMessageId },
-        "Feishu status card image upload retries exhausted; updating without inline images",
-      );
-      card = await this._renderStatusOrMessageCard({
-        ...operation,
-        content: withoutInlineMarkdownImages(operation.content),
-      });
-    }
-    await this._client.im.message.patch({
-      path: {
-        message_id: targetMessageId,
-      },
-      data: {
-        content: JSON.stringify(card),
-      },
-    });
-    return {
-      ...operation,
-      id: targetMessageId,
       channelId: inbound.channel.id,
       sender: this._outboundSender(),
     };
@@ -3570,6 +3476,14 @@ export class FeishuMessageChannel
             ...buildActionCardElements(actionButtons, stackActions),
           );
         }
+        if (operation.sourceFooter) {
+          card.body.elements.push({
+            tag: "markdown",
+            content: `> <font color='grey'>${operation.sourceFooter}</font>`,
+            text_size: "notation",
+            margin: "8px 0 0 0",
+          });
+        }
         return { msg_type: "interactive", content: JSON.stringify(card) };
       }
       const only = reply.content[0];
@@ -3578,9 +3492,12 @@ export class FeishuMessageChannel
         return { msg_type: "image", content: JSON.stringify({ image_key }) };
       }
     }
+    const postContent = operation.sourceFooter
+      ? `${this._operationContent(operation)}\n\n${operation.sourceFooter}`
+      : this._operationContent(operation);
     if (this._operationHasMarkdownImage(operation)) return { msg_type: "post",
-      content: await this._renderPostContentWithImages(this._operationContent(operation), operation.assetBasePath) };
-    return { msg_type: "post", content: markdownPostContent(this._operationContent(operation)) };
+      content: await this._renderPostContentWithImages(postContent, operation.assetBasePath) };
+    return { msg_type: "post", content: markdownPostContent(postContent) };
   }
 
   private _operationContent(
@@ -3922,11 +3839,12 @@ function normalizeSurfaceKind(
 }
 
 function compactStringRecord(
-  input: Record<string, string | undefined>,
+  input: Record<string, string | null | undefined>,
 ): Record<string, string> | undefined {
+  // Feishu sends null for ids the app lacks scope to read, e.g. user_id.
   const entries = Object.entries(input).filter(
     (entry): entry is [string, string] =>
-      entry[1] !== undefined && entry[1].length > 0,
+      typeof entry[1] === "string" && entry[1].length > 0,
   );
   return entries.length === 0 ? undefined : Object.fromEntries(entries);
 }
@@ -4302,39 +4220,6 @@ function parseFeishuContentRecord(content: unknown): {
       error: err instanceof Error ? err : new Error(String(err)),
     };
   }
-}
-
-function selectFeishuPostPayload(
-  content: Record<string, unknown>,
-): Record<string, unknown> {
-  if (Array.isArray(content.content)) {
-    return content;
-  }
-  for (const localeKey of ["zh_cn", "en_us", "ja_jp"]) {
-    const localized = content[localeKey];
-    if (isRecord(localized) && Array.isArray(localized.content)) {
-      return localized;
-    }
-  }
-  for (const value of Object.values(content)) {
-    if (isRecord(value) && Array.isArray(value.content)) {
-      return value;
-    }
-  }
-  return content;
-}
-
-function postHasMedia(post: Record<string, unknown>): boolean {
-  const content = post.content;
-  if (!Array.isArray(content)) {
-    return false;
-  }
-  return content.some((paragraph) =>
-    Array.isArray(paragraph) &&
-    paragraph.some((item) =>
-      isRecord(item) && (item.tag === "img" || item.tag === "media")
-    )
-  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

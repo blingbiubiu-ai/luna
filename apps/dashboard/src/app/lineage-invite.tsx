@@ -79,11 +79,11 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
           <h1 className="text-xl font-semibold">{invite.lineage.name}</h1>
           {invite.lineage.description && <p className="text-xs text-muted-foreground">{invite.lineage.description}</p>}
           <div className="flex flex-wrap gap-3 pt-1 text-xs text-muted-foreground">
-            <span>来源 Agent：{invite.lineage.sourceAgentName}</span>
+            <span>来源智能体：{invite.lineage.sourceAgentName}</span>
             <span>·</span>
             <span>共享条目：{invite.lineage.memoryCount} 条</span>
             <span>·</span>
-            <span>成员 Agent：{invite.lineage.memberCount} 个</span>
+            <span>成员智能体：{invite.lineage.memberCount} 个</span>
           </div>
           {invite.lineage.intakeGuidelines && (
             <div className="rounded-lg bg-muted/40 p-3 text-xs text-muted-foreground">
@@ -101,7 +101,7 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
               variant={mode === "attach_agent" ? "default" : "outline"}
               onClick={() => setUserMode("attach_agent")}
             >
-              挂载到已有 Agent
+              挂载到已有智能体
             </Button>
           )}
           <Button
@@ -110,13 +110,13 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
             variant={mode === "create_agent" ? "default" : "outline"}
             onClick={() => setUserMode("create_agent")}
           >
-            创建新 Agent 并订阅共享
+            创建新智能体并订阅共享
           </Button>
         </div>
 
         {mode === "create_agent" ? (
           <div className="space-y-2">
-            <label className="text-xs font-medium">为你的新 Agent 命名</label>
+            <label className="text-xs font-medium">为你的新智能体命名</label>
             <Input
               placeholder={invite.lineage.template.defaultAgentNamePrefix || `${invite.lineage.name}助手`}
               value={agentName}
@@ -126,9 +126,9 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
           </div>
         ) : (
           <div className="space-y-2">
-            <label className="text-xs font-medium">选择要挂载的已有 Agent</label>
+            <label className="text-xs font-medium">选择要挂载的已有智能体</label>
             <SelectField
-              aria-label="选择要挂载的已有 Agent"
+              aria-label="选择要挂载的已有智能体"
               fullWidth
               value={resolvedAgentId}
               onValueChange={setSelectedAgentId}
@@ -147,7 +147,7 @@ export function LineageInvitePage({ token }: { readonly token: string }) {
 
         {!canAttach && blockedAgents.length > 0 && (
           <div className="space-y-1 rounded-lg bg-muted/40 p-3 text-xs text-muted-foreground" data-testid="lineage-invite-blocked-agents">
-            <p>你现有的 Agent 都无法挂载这个共享，可以创建一个新 Agent 来订阅：</p>
+            <p>你现有的智能体都无法挂载这个共享，可以创建一个新智能体来订阅：</p>
             <ul className="list-disc pl-4">
               {blockedAgents.map(a => (
                 <li key={a.agentId}>

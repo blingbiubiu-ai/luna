@@ -73,29 +73,40 @@ function ShadowsPage() {
   return (
     auth.error ? <main className="mx-auto w-full max-w-5xl p-6"><p role="alert" className="text-destructive">无法加载登录用户。</p></main>
       : auth.isLoading ? <main className="mx-auto w-full max-w-5xl p-6"><p>正在加载…</p></main>
-      : auth.data?.account?.id === agent.ownerAccountId ? <AgentShadows key={agent.id} agent={agent} /> : null
+      : (auth.data?.account?.id === agent.ownerAccountId || agent.access === "owner" || agent.access === "admin")
+        ? <AgentShadows key={agent.id} agent={agent} />
+        : null
   );
 }
 
 function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
+  const isOwner = agent.access === "owner";
+  const perms = new Set(agent.permissions ?? []);
+  const canSettings = isOwner || perms.has("settings");
+  const canChannels = isOwner || perms.has("channels_access");
+  const canContainers = isOwner || perms.has("container_ops");
+  const canAudit = isOwner || perms.has("sessions_audit");
   const client = useQueryClient();
   const agentPath = encodeURIComponent(agent.id);
   const queryKey = ["luna", "channel-config", agent.id] as const;
   const query = useQuery({
     queryKey,
     queryFn: ({ signal }) => apiFetch<{ channels: Channel[] }>(`/channel-config?agentId=${agentPath}`, { signal }),
+    enabled: canChannels,
   });
   const shadows = useAgentShadows(agent.id);
   const modelProfilesPath=`/agent-config/profiles?agentId=${agentPath}`;
   const modelProfiles=useQuery({
     queryKey:[modelProfilesPath],
     queryFn:({signal})=>apiFetch<{profiles:{name:string;agentType:string;latestRevision:{id:string;model:string;validationState:string}}[]}>(modelProfilesPath,{signal}),
+    enabled: canSettings,
   });
   const modelStatusPath=`/agent-config/status?agentId=${agentPath}`;
   const modelStatus=useQuery({
     queryKey:[modelStatusPath],
     queryFn:({signal})=>apiFetch<{active:{name:string;model:string;revisionId:string;agentType:string}|null}>(modelStatusPath,{signal}),
     refetchInterval:5000,
+    enabled: canSettings,
   });
   const [modelChoice,setModelChoice]=useState("inherit");
   const [initialModelChoice,setInitialModelChoice]=useState("inherit");
@@ -115,6 +126,7 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
     queryKey: workersQueryKey("account"),
     queryFn: ({ signal }) => listWorkers("account", signal),
     refetchInterval: 5000,
+    enabled: canContainers,
   });
 
   const [editing, setEditing] = useState<Channel | null>(null);
@@ -125,7 +137,7 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
   const [initialPlacementDraft, setInitialPlacementDraft] = useState<ShadowPlacementDraft>(() => defaultPlacementDraft());
   const placementSyncedRef = useRef<string | null>(null);
 
-  const placementQuery = useShadowPlacement(agent.id, target?.id);
+  const placementQuery = useShadowPlacement(agent.id, canContainers ? target?.id : undefined, agent.teamId);
   const currentPlacement = target ? (placementQuery.data?.placement ?? null) : null;
   const placementWorkers = placementQuery.data?.workers ?? accountWorkers.data?.workers ?? [];
   const placementSpecs = placementQuery.data?.specs ?? [];
@@ -150,8 +162,8 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
   const [unbindError, setUnbindError] = useState<string | null>(null);
   const [lifecycle, setLifecycle] = useState<{ shadowId: string; request: LifecycleRequest } | null>(null);
   const [listOpen, setListOpen] = useState(true);
-  const consoles = useContainerConsoles(agent.id);
-  const runtime = useRuntimeStatus(agent.id);
+  const consoles = useContainerConsoles(agent.id, canContainers);
+  const runtime = useRuntimeStatus(agent.id, canAudit);
   const runtimeChannels = new Map(runtime.data?.channels.map(channel => [channel.id, channel]));
   const botToggle = useMutation({
     mutationFn: (input: { id: string; enabled: boolean }) => apiFetch(`/channel-config/${encodeURIComponent(input.id)}/enabled`, {
@@ -253,7 +265,7 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
         if (placementDraft.manager === "platform" && currentPlacement?.managerKind === "account" && currentPlacement.status === "active") {
           await deleteShadowPlacement(agent.id, shadow.id, false);
         }
-        await putShadowPlacement(agent.id, shadow.id, buildPlacementPayload(placementDraft));
+        await putShadowPlacement(agent.id, shadow.id, buildPlacementPayload(placementDraft, agent.teamId ? "team" : "account"));
       }
       if (target && nameChanged) {
         const result = await apiFetch<{ shadow: ChannelShadow }>(`/agents/${agentPath}/shadows/${encodeURIComponent(target.id)}`, {
@@ -402,7 +414,7 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
         <Button size="icon-sm" variant="ghost" aria-label={`${shadow.name} 的更多操作`} disabled={busy}><MoreHorizontalIcon /></Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-48">
-        {bot && agentActive && <>
+        {canChannels && bot && agentActive && <>
           <DropdownMenuLabel className="text-xs text-muted-foreground">渠道机器人</DropdownMenuLabel>
           <DropdownMenuItem disabled={botToggle.isPending} onSelect={() => botToggle.mutate({ id: bot.id, enabled: !bot.enabled })}>
             {bot.enabled ? "停用机器人" : "启用机器人"}
@@ -411,9 +423,9 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
         </>}
         <DropdownMenuLabel className="text-xs text-muted-foreground">{isBody ? "默认分身" : "分身"}</DropdownMenuLabel>
         <DropdownMenuItem disabled={!agentActive} onSelect={() => openEditor(shadow, bot)}>编辑设置</DropdownMenuItem>
-        {row && <DropdownMenuItem disabled={isBlocked(row) || consoles.reset.isPending}
+        {canContainers && row && <DropdownMenuItem disabled={isBlocked(row) || consoles.reset.isPending}
           onSelect={() => consoles.confirmReset(row, shadow.name)}>重置系统盘…</DropdownMenuItem>}
-        {agentActive && <>
+        {isOwner && agentActive && <>
           <DropdownMenuItem onSelect={() => setLifecycle({ shadowId: shadow.id, request: "status" })}>
             {shadow.status === "active" ? "停用" : "恢复"}{isBody ? "默认分身" : "分身"}
           </DropdownMenuItem>
@@ -422,20 +434,20 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
       </DropdownMenuContent>
     </DropdownMenu>;
     return <ShadowCard key={shadow.id} id={shadow.id} avatarUrl={shadow.avatarUrl} name={shadow.name} isBody={isBody} subtitle={subtitle}
-      statusTag={!agentActive ? "Agent 已停用" : shadow.status !== "active" ? `${isBody ? "默认分身" : "分身"}已停用` : undefined}
-      bot={<ShadowBotRow channel="飞书" name={bot ? bot.botIdentity?.displayName ?? bot.name : null} status={status ?? undefined}
+      statusTag={!agentActive ? "智能体已停用" : shadow.status !== "active" ? `${isBody ? "默认分身" : "分身"}已停用` : undefined}
+      bot={canChannels ? <ShadowBotRow channel="飞书" name={bot ? bot.botIdentity?.displayName ?? bot.name : null} status={status ?? undefined}
         busy={botToggle.isPending || !agentActive}
         onBind={() => openEditor(shadow, bot, true)}
-        onAction={action => { if (action === "resecret") openEditor(shadow, bot); else if (bot) botToggle.mutate({ id: bot.id, enabled: true }); }} />}
-      environment={env} coldHint={consoles.coldHint} compact={compact} selected={compact && selectedShadow === shadow.id}
-      root={<ShadowRootSwitch agentId={agent.id} shadowId={shadow.id} disabled={!active}
-        hostRefusal={row?.root?.hostAllowed === false ? rootReasons[row.root.reason ?? ""] ?? "当前 Worker 主机不允许使用容器 Root" : undefined} />}
+        onAction={action => { if (action === "resecret") openEditor(shadow, bot); else if (bot) botToggle.mutate({ id: bot.id, enabled: true }); }} /> : undefined}
+      environment={canContainers ? env : undefined} coldHint={canContainers ? consoles.coldHint : undefined} compact={compact} selected={compact && selectedShadow === shadow.id}
+      root={canContainers ? <ShadowRootSwitch agentId={agent.id} shadowId={shadow.id} disabled={!active}
+        hostRefusal={row?.root?.hostAllowed === false ? rootReasons[row.root.reason ?? ""] ?? "当前 Worker 主机不允许使用容器 Root" : undefined} /> : undefined}
       menu={menu}
-      footer={agentActive && <AgentLifecycleActions agentId={agent.id} shadowId={shadow.id} name={shadow.name} status={shadow.status}
+      footer={isOwner && agentActive && <AgentLifecycleActions agentId={agent.id} shadowId={shadow.id} name={shadow.name} status={shadow.status}
         entityLabel={isBody ? "默认分身" : "分身"} canDelete={!isBody} request={lifecycleRequest}
         onRequestChange={request => setLifecycle(request ? { shadowId: shadow.id, request } : null)} />}
-      onOpen={kind => consoles.openShadow(shadow.id, kind)} openBlocked={openBlocked}
-      onConfigureEnvironment={() => openEditor(shadow, bot)} configureEnvironmentDisabled={!agentActive || busy} />;
+      onOpen={canContainers ? kind => consoles.openShadow(shadow.id, kind) : undefined} openBlocked={openBlocked}
+      onConfigureEnvironment={canContainers ? () => openEditor(shadow, bot) : undefined} configureEnvironmentDisabled={!agentActive || busy} />;
   }
 
   const alerts = <>
@@ -474,12 +486,14 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
               {cards.length} 个分身 · {running} 个运行中。每个分身有自己的运行环境，可打开终端或桌面；可绑定一个飞书机器人。
             </p>
           </div>
-          <Button disabled={!agentActive || busy || !query.data} onClick={() => openEditor()}>
-            <PlusIcon className="size-4" />添加分身
-          </Button>
+          {canChannels && (
+            <Button disabled={!agentActive || busy || !query.data} onClick={() => openEditor()}>
+              <PlusIcon className="size-4" />添加分身
+            </Button>
+          )}
         </header>
         {alerts}
-        {query.isLoading || shadows.isLoading ? <p>正在加载…</p> : query.data && shadows.data && <div className="space-y-3">
+        {(canChannels && query.isLoading) || shadows.isLoading ? <p>正在加载…</p> : shadows.data && (!canChannels || query.data) && <div className="space-y-3">
           {cards.map(shadow => card(shadow, false))}
         </div>}
       </main>}
@@ -503,34 +517,43 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
             <SheetDescription>飞书机器人可选。飞书应用需启用长连接事件订阅。</SheetDescription>
           </SheetHeader>
           <form className="space-y-5 p-6" onSubmit={save}>
-            <label className="block space-y-2 text-sm">分身名称
-              <Input required={!followsBot} maxLength={100} disabled={busy || !agentActive || Boolean(creation?.shadow)} value={creation?.name ?? shadowName}
-                placeholder={followsBot ? "留空则跟随飞书机器人名称" : undefined}
-                onChange={event => {
-                  if (creation) setCreation({ key: randomId(), name: event.target.value });
-                  else setShadowName(event.target.value);
-                }} />
-            </label>
-            <ShadowPlacementSection
-              agentId={agent.id}
-              shadowId={target?.id}
-              draft={placementDraft}
-              onChange={setPlacementDraft}
-              disabled={busy || !agentActive}
-              onPlacementChanged={() => {
-                placementSyncedRef.current = null;
-                void shadows.refetch();
-              }}
-            />
-            <ModelSelectionField value={modelChoice} choices={modelChoices}
-              activeLabel={modelStatus.data?.active ? `${modelStatus.data.active.name} · ${modelStatus.data.active.model}` : null}
-              disabled={busy || !agentActive || modelProfiles.isLoading || modelProfiles.isError} onChange={setModelChoice} />
-            {modelProfiles.isError && <p role="alert" className="text-sm text-destructive">无法加载模型配置，请刷新后重试。</p>}
-            {canConfigureBot && !editing && <label className="flex items-center gap-2 text-sm">
+            {canChannels && (
+              <label className="block space-y-2 text-sm">分身名称
+                <Input required={!followsBot} maxLength={100} disabled={busy || !agentActive || Boolean(creation?.shadow)} value={creation?.name ?? shadowName}
+                  placeholder={followsBot ? "留空则跟随飞书机器人名称" : undefined}
+                  onChange={event => {
+                    if (creation) setCreation({ key: randomId(), name: event.target.value });
+                    else setShadowName(event.target.value);
+                  }} />
+              </label>
+            )}
+            {canContainers && (
+              <ShadowPlacementSection
+                agentId={agent.id}
+                teamId={agent.teamId ?? null}
+                shadowId={target?.id}
+                draft={placementDraft}
+                onChange={setPlacementDraft}
+                disabled={busy || !agentActive}
+                onPlacementChanged={() => {
+                  placementSyncedRef.current = null;
+                  void shadows.refetch();
+                }}
+              />
+            )}
+            {canSettings && (
+              <>
+                <ModelSelectionField value={modelChoice} choices={modelChoices}
+                  activeLabel={modelStatus.data?.active ? `${modelStatus.data.active.name} · ${modelStatus.data.active.model}` : null}
+                  disabled={busy || !agentActive || modelProfiles.isLoading || modelProfiles.isError} onChange={setModelChoice} />
+                {modelProfiles.isError && <p role="alert" className="text-sm text-destructive">无法加载模型配置，请刷新后重试。</p>}
+              </>
+            )}
+            {canChannels && canConfigureBot && !editing && <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={configureBot} disabled={busy} onChange={event => setConfigureBot(event.target.checked)} />
               绑定飞书机器人
             </label>}
-            {canConfigureBot && configureBot && <fieldset disabled={busy} className="space-y-5">
+            {canChannels && canConfigureBot && configureBot && <fieldset disabled={busy} className="space-y-5">
               {!editing && availableBots.length > 0 && <label className="block space-y-2 text-sm">
                 <span>机器人配置</span>
                 <SelectField

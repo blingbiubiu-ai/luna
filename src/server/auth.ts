@@ -420,6 +420,7 @@ export function isPublicPath(pathname: string): boolean {
     pathname === "/auth/cli" ||
     pathname === "/api/auth/feishu/start" ||
     pathname === "/api/auth/feishu/callback" ||
+    pathname.startsWith("/api/webhooks/") ||
     (!isApiPath(pathname) && isStaticAssetPath(pathname))
   );
 }

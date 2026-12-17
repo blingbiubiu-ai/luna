@@ -11,6 +11,7 @@ import {
   type RunnerFailure,
 } from "./providers/index";
 import { claudeContainerRunnerProvider } from "./providers/claude";
+import { prepareCodexGatewayModelCatalog } from "./providers/codex-gateway-catalog";
 import { prepareCodexSkills } from "./providers/codex-skills";
 import type { ContainerRunnerProvider } from "./providers/types";
 import {
@@ -50,6 +51,13 @@ export async function runQuery(
     }
     if (provider?.family === "codex" && existsSync(join(skillPlugin, ".codex-plugin", "plugin.json"))) {
       await prepareCodexSkills(env, runnerResourcesPath(env.HOME), env.CODEX_HOME || join(env.HOME, ".codex"));
+    }
+  }
+  if (provider?.family === "codex" && env.CODEX_PROVIDER_MODE === "gateway") {
+    const codexHome = env.CODEX_HOME || join(env.HOME || runnerRootPath, ".codex");
+    const modelCatalogPath = prepareCodexGatewayModelCatalog(codexHome, env);
+    if (modelCatalogPath) {
+      args.unshift("-c", `model_catalog_json=${JSON.stringify(modelCatalogPath)}`);
     }
   }
   if (env.LUNA_RUNNER_KIND === "task") {

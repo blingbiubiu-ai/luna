@@ -1,10 +1,11 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 
 import { AccountPageRedirect } from "@/components/account-page-redirect";
 import { AgentConfigDashboardView } from "./agent-config-dashboard";
 import { WorkerModels } from "../plugins/worker-models";
-import { apiFetch } from "@/lib/api/client";
+import { appHistory } from "@/lib/app-history";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import {
   useActivateAgentProfileRevision,
   useAgentConfigStatus,
@@ -21,48 +22,37 @@ export const Route = createFileRoute("/$agentId/settings/agents/")({
   component: () => <AccountPageRedirect page="models" />,
 });
 
-/** The account's profile library; setting a default model applies to all active Agents. */
-export function AgentProfiles({ agentId, allAgentIds }: { agentId?: string; allAgentIds?: readonly string[] }) {
-  const client = useQueryClient();
-  const status = useAgentConfigStatus(agentId);
-  const types = useAgentTypeDescriptors(agentId);
-  const profiles = useAgentProfiles(agentId);
-  const create = useCreateAgentProfile(agentId);
-  const createRevision = useCreateAgentProfileRevision(agentId);
-  const testRevision = useTestAgentProfileRevision(agentId);
-  const activate = useActivateAgentProfileRevision(agentId);
-  const remove = useDeleteAgentProfile(agentId);
-
-  async function activateForAllAgents(revisionId: string) {
-    if (!agentId) return;
-    const others = (allAgentIds ?? []).filter(id => id !== agentId);
-    await activate.mutateAsync(revisionId);
-    if (others.length > 0) {
-      await Promise.all(
-        others.map(id =>
-          apiFetch(`/agent-config/revisions/${encodeURIComponent(revisionId)}/activate?agentId=${encodeURIComponent(id)}`, {
-            method: "POST",
-          }),
-        ),
-      );
-      await client.invalidateQueries({ queryKey: ["agent-config"] });
-    }
-  }
+/**
+ * A space-level model profile library and its default model. Without `teamId` it manages the
+ * signed-in account's personal library and account default model; with `teamId` it manages the
+ * team's library and team default model, independent of individual Agents.
+ */
+export function AgentProfiles({ teamId, title, description, canManage = true }: {
+  teamId?: string; title?: string; description?: string; canManage?: boolean;
+}) {
+  const scope = teamId ? `team:${teamId}` : undefined;
+  const status = useAgentConfigStatus(scope);
+  const types = useAgentTypeDescriptors(scope);
+  const profiles = useAgentProfiles(scope);
+  const create = useCreateAgentProfile(scope);
+  const createRevision = useCreateAgentProfileRevision(scope);
+  const testRevision = useTestAgentProfileRevision(scope);
+  const activate = useActivateAgentProfileRevision(scope);
+  const remove = useDeleteAgentProfile(scope);
+  const providerScope = teamId ? `team:${teamId}` : "";
 
   return (
     <div>
-      {typeof window !== "undefined" && new URLSearchParams(window.location.search).has("modelLogin") ? (
-        <section className="mx-auto max-w-7xl px-4 pt-6 md:px-7">
-          <h2 className="mb-3 text-sm font-semibold">完成账号绑定</h2>
-          <WorkerModels agentId={agentId ?? ""} view="embedded" />
-        </section>
-      ) : null}
+      <ModelAccountsSheet agentId={providerScope} />
       <AgentConfigDashboardView
-        agentId={agentId}
+        providerScope={providerScope}
+        canManage={canManage}
+        {...(title ? { title } : {})}
+        {...(description ? { description } : {})}
         enableProviderSources
-        error={(agentId ? status.error : null) ?? types.error ?? profiles.error}
-        loading={(Boolean(agentId) && status.isLoading) || types.isLoading || profiles.isLoading}
-        onActivate={agentId ? activateForAllAgents : undefined}
+        error={status.error ?? types.error ?? profiles.error}
+        loading={status.isLoading || types.isLoading || profiles.isLoading}
+        onActivate={canManage ? (revisionId) => activate.mutateAsync(revisionId) : undefined}
         onCreate={(input) => create.mutateAsync(input)}
         onCreateRevision={(profileId, revision) => createRevision.mutateAsync({ profileId, revision })}
         onDelete={(profileId) => remove.mutateAsync(profileId)}
@@ -72,5 +62,36 @@ export function AgentProfiles({ agentId, allAgentIds }: { agentId?: string; allA
         types={types.data ?? []}
       />
     </div>
+  );
+}
+
+const ACCOUNT_PANEL_PARAMS = ["modelAccount", "modelLogin", "modelPlugin", "modelProvider"] as const;
+
+/**
+ * Provider logins of the account, opened from the model page's 模型账号 card (`?modelAccount=1`)
+ * and on return from a provider's browser authorization (`?modelLogin=`).
+ */
+function ModelAccountsSheet({ agentId }: { agentId: string }) {
+  const search = useSyncExternalStore(appHistory.subscribe, () => appHistory.location.search, () => "");
+  const params = new URLSearchParams(search);
+  const open = params.has("modelAccount") || params.has("modelLogin");
+  function close() {
+    const next = new URLSearchParams(search);
+    for (const key of ACCOUNT_PANEL_PARAMS) next.delete(key);
+    const query = next.toString();
+    appHistory.replace(`${appHistory.location.pathname}${query ? `?${query}` : ""}`);
+  }
+  return (
+    <Sheet open={open} onOpenChange={value => { if (!value) close(); }}>
+      <SheetContent side="right" className="w-full gap-0 overflow-hidden sm:max-w-[640px]">
+        <SheetHeader className="border-b px-6 py-4 pr-12">
+          <SheetTitle>模型账号</SheetTitle>
+          <SheetDescription>登录平台提供的模型 Provider，对你名下所有智能体生效，无需填写 API Key。</SheetDescription>
+        </SheetHeader>
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+          {open && <WorkerModels agentId={agentId} view="embedded" />}
+        </div>
+      </SheetContent>
+    </Sheet>
   );
 }

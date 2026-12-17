@@ -765,7 +765,7 @@ function TaskRowItem({
               ) : null}
               {botParticipant ? (
                 <MiniUserBadgeAvatar
-                  name={botParticipant.user?.displayName || "Agent"}
+                  name={botParticipant.user?.displayName || "智能体"}
                   avatarUrl={botParticipant.user?.avatarUrl}
                   kind="bot"
                   colorKey={botParticipant.userId}

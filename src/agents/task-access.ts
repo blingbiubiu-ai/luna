@@ -1,6 +1,6 @@
 import {and,eq,exists,or,sql} from "drizzle-orm";
 import type {DrizzleDB} from "@/data";
-import {agentShadows,taskParticipants,tasks} from "@/data/schema";
+import {agentShadows,channelSurfaces,sessions,taskParticipants,taskSubscriptions,tasks} from "@/data/schema";
 import {AgentError,AgentStore,type AgentAccessOptions} from "./agent-store";
 
 /** Task visibility is active Agent plus ownership, creation or explicit participation. */
@@ -19,8 +19,21 @@ export class TaskAccessPolicy {
       eq(taskParticipants.task_id,tasks.id),eq(taskParticipants.user_id,actorUserId)));
     const activeShadow=this.db.select({one:sql`1`}).from(agentShadows).where(and(
       eq(agentShadows.id,tasks.shadow_id),eq(agentShadows.agentId,agentId),eq(agentShadows.status,"active")));
+    const groupTask=this.db.select({one:sql`1`}).from(taskSubscriptions)
+      .innerJoin(sessions,eq(sessions.id,taskSubscriptions.session_id))
+      .innerJoin(channelSurfaces,and(
+        eq(channelSurfaces.channelType,sessions.channel_type),
+        eq(channelSurfaces.channelId,sessions.channel_id),
+        eq(channelSurfaces.externalId,sessions.group_id),
+        eq(channelSurfaces.surfaceKind,"group"),
+      ))
+      .where(eq(taskSubscriptions.task_id,tasks.id));
     const shadowFilter=options.readHistory && owner ? undefined : exists(activeShadow);
     return and(shadowFilter,eq(tasks.agent_id,agentId),owner?undefined:
-      or(eq(tasks.creator_user_id,actorUserId),exists(participated)));
+      or(
+        eq(tasks.creator_user_id,actorUserId),
+        exists(participated),
+        options.auditGroupSessions ? exists(groupTask) : undefined,
+      ));
   }
 }

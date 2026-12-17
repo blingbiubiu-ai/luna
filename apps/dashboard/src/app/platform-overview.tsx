@@ -54,6 +54,8 @@ export interface PlatformOverviewWorkerItem {
   readonly ready: boolean;
   readonly drained: boolean;
   readonly workerVersion: string | null;
+  readonly managedBinary?: boolean;
+  readonly upgradeState?: string | null;
   readonly lastHeartbeatAt: number | null;
   readonly hosted: {
     readonly accepting: boolean;
@@ -85,6 +87,7 @@ export interface PlatformOverviewData {
       readonly drained: number;
       readonly hostedTotal: number;
       readonly hostedConnected: number;
+      readonly latestWorkerVersion?: string | null;
     };
     readonly auth: {
       readonly feishuOAuthEnabled: boolean;
@@ -281,7 +284,7 @@ export function PlatformOverviewContent({
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">平台全局概览</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            跨账号、Agent、托管算力池、插件与实时通道的全局运行态势。
+            跨账号、智能体、托管算力池、插件与实时通道的全局运行态势。
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -399,7 +402,7 @@ export function PlatformOverviewContent({
       {/* 4 Top-Level KPI Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" data-testid="platform-overview-kpis">
         <MetricCard
-          label="Agent 与分身"
+          label="智能体与分身"
           icon={Bot}
           iconTone="sage"
           value={String(data.scale.agents.active)}
@@ -522,7 +525,7 @@ export function PlatformOverviewContent({
               <div>
                 <h2 className="m-0 text-sm font-semibold text-foreground">全局任务状态分布</h2>
                 <p className="m-0 mt-0.5 text-xs text-muted-foreground">
-                  全平台所有 Agent 的任务累计与当前负载分布。
+                  全平台所有智能体的任务累计与当前负载分布。
                 </p>
               </div>
               <span className="text-xs tabular-nums text-muted-foreground">
@@ -565,19 +568,19 @@ export function PlatformOverviewContent({
         <section className={cn(cardSurfaceClass, "p-6")} data-testid="platform-overview-agents">
           <div className="mb-4 flex items-baseline justify-between gap-2">
             <div>
-              <h2 className="m-0 text-sm font-semibold text-foreground">最近活跃 Agent</h2>
+              <h2 className="m-0 text-sm font-semibold text-foreground">最近活跃智能体</h2>
               <p className="m-0 mt-0.5 text-xs text-muted-foreground">
                 按最近会话或任务活动排序，最多展示前 8 个。
               </p>
             </div>
             <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
               <Users className="size-3.5" />
-              {data.scale.agents.total} 个 Agent
+              {data.scale.agents.total} 个智能体
             </span>
           </div>
 
           {data.topAgents.length === 0 ? (
-            <p className="py-6 text-center text-xs text-muted-foreground">暂无 Agent。</p>
+            <p className="py-6 text-center text-xs text-muted-foreground">暂无智能体。</p>
           ) : (
             <div className="divide-y">
               {data.topAgents.map((agent) => (
@@ -622,54 +625,93 @@ export function PlatformOverviewContent({
                 托管算力池与已接入的个人 Worker 实时连接状态。
               </p>
             </div>
-            <span className="text-xs tabular-nums text-muted-foreground">
-              {data.runtime.workers.connected} / {data.runtime.workers.total} 在线
-            </span>
+            <div className="flex items-center gap-2 text-xs tabular-nums text-muted-foreground">
+              {data.runtime.workers.latestWorkerVersion && (
+                <span className="font-mono" title="当前 Service 发布的最新 Worker 版本">
+                  最新 v{data.runtime.workers.latestWorkerVersion}
+                </span>
+              )}
+              <span>
+                {data.runtime.workers.connected} / {data.runtime.workers.total} 在线
+              </span>
+            </div>
           </div>
 
           {data.workerPool.length === 0 ? (
             <p className="py-6 text-center text-xs text-muted-foreground">暂无已接入的 Worker 节点。</p>
           ) : (
             <div className="divide-y">
-              {data.workerPool.map((worker) => (
-                <div key={worker.workerId} className="flex items-center justify-between gap-3 py-2.5 text-sm">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={cn(
-                          "size-2 shrink-0 rounded-full",
-                          worker.connected
-                            ? worker.ready
-                              ? "bg-[#5b8a72]"
-                              : "bg-[#b07d4f]"
-                            : "bg-muted-foreground/40",
-                        )}
-                      />
-                      <span className="truncate font-mono text-xs font-medium text-foreground">
-                        {worker.workerId}
-                      </span>
-                      <Badge variant="secondary" className="text-[11px]">
-                        {worker.kind === "hosted" ? "托管池" : "个人"}
-                      </Badge>
-                      {worker.drained && (
-                        <Badge variant="outline" className="text-[11px] text-muted-foreground">
-                          已暂停调度
+              {data.workerPool.map((worker) => {
+                const latestVersion = data.runtime.workers.latestWorkerVersion ?? null;
+                const isUpgrading =
+                  worker.upgradeState === "pulling_image" ||
+                  worker.upgradeState === "downloading_worker" ||
+                  worker.upgradeState === "restarting";
+                const isOutdated = Boolean(
+                  !isUpgrading &&
+                    latestVersion &&
+                    worker.workerVersion &&
+                    worker.workerVersion !== latestVersion,
+                );
+                return (
+                  <div key={worker.workerId} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={cn(
+                            "size-2 shrink-0 rounded-full",
+                            worker.connected
+                              ? worker.ready
+                                ? "bg-[#5b8a72]"
+                                : "bg-[#b07d4f]"
+                              : "bg-muted-foreground/40",
+                          )}
+                        />
+                        <span className="truncate font-mono text-xs font-medium text-foreground">
+                          {worker.workerId}
+                        </span>
+                        <Badge variant="secondary" className="text-[11px]">
+                          {worker.kind === "hosted" ? "托管池" : "个人"}
                         </Badge>
-                      )}
+                        <Badge
+                          variant="outline"
+                          className="font-mono text-[11px] font-normal text-muted-foreground"
+                          title={worker.workerVersion ? `Worker 版本 v${worker.workerVersion}` : "Worker 未上报版本"}
+                        >
+                          {worker.workerVersion ? `v${worker.workerVersion}` : "版本未知"}
+                        </Badge>
+                        {isUpgrading && (
+                          <Badge variant="secondary" className="text-[11px]">
+                            升级中
+                          </Badge>
+                        )}
+                        {isOutdated && (
+                          <Badge
+                            variant="outline"
+                            className="border-amber-500/40 text-[11px] text-amber-700 dark:text-amber-400"
+                          >
+                            待升级
+                          </Badge>
+                        )}
+                        {worker.drained && (
+                          <Badge variant="outline" className="text-[11px] text-muted-foreground">
+                            已暂停调度
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                        {worker.connected ? (worker.ready ? "在线就绪" : "在线未就绪") : "离线"}
+                        {worker.hosted
+                          ? ` · ${worker.hosted.instances} 实例 · CPU ${formatCpu(worker.hosted.allocatedCpus)}/${formatCpu(worker.hosted.cpus)}`
+                          : ""}
+                      </div>
                     </div>
-                    <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                      {worker.connected ? (worker.ready ? "在线就绪" : "在线未就绪") : "离线"}
-                      {worker.workerVersion ? ` · v${worker.workerVersion}` : ""}
-                      {worker.hosted
-                        ? ` · ${worker.hosted.instances} 实例 · CPU ${formatCpu(worker.hosted.allocatedCpus)}/${formatCpu(worker.hosted.cpus)}`
-                        : ""}
+                    <div className="shrink-0 text-right text-[11px] text-muted-foreground">
+                      {formatRelativeTime(worker.lastHeartbeatAt, data.generatedAt)}
                     </div>
                   </div>
-                  <div className="shrink-0 text-right text-[11px] text-muted-foreground">
-                    {formatRelativeTime(worker.lastHeartbeatAt, data.generatedAt)}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

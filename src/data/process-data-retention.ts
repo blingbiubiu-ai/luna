@@ -172,10 +172,10 @@ export function pruneExpiredProcessData(
         WHERE updated_at <= ${cutoff}
           AND (NOT json_valid(state) OR json_extract(state, '$.pending') IS NULL)
           AND NOT EXISTS (
-            SELECT 1 FROM task_run_notifications trn
-            JOIN tasks t ON t.id = trn.task_id
-            WHERE trn.channel_id = native_progress_deliveries.channel_id
-              AND trn.status_message_id = native_progress_deliveries.message_id
+            SELECT 1 FROM task_status_cards tsc
+            JOIN tasks t ON t.id = tsc.task_id
+            WHERE tsc.channel_id = native_progress_deliveries.channel_id
+              AND tsc.status_message_id = native_progress_deliveries.message_id
               AND t.status IN ('pending', 'running', 'waiting', 'paused')
           )
       `,
@@ -204,21 +204,21 @@ export function pruneExpiredProcessData(
           WHERE st.session_id = r.session_id
             AND st.status IN ('pending', 'running')
         )
-        AND NOT EXISTS (
-          SELECT 1 FROM task_run_notifications trn
-          JOIN tasks t ON t.id = trn.task_id
-          WHERE t.status IN ('pending', 'running', 'waiting', 'paused')
-            AND (
-              trn.status_message_id = r.id
-              OR EXISTS (
-                SELECT 1 FROM session_channel_deliveries d2
-                WHERE d2.dispatch_id = r.id
-                  AND d2.receipt IS NOT NULL
-                  AND json_valid(d2.receipt)
-                  AND json_extract(d2.receipt, '$.id') = trn.status_message_id
+          AND NOT EXISTS (
+            SELECT 1 FROM task_status_cards tsc
+            JOIN tasks t ON t.id = tsc.task_id
+            WHERE t.status IN ('pending', 'running', 'waiting', 'paused')
+              AND (
+                tsc.status_message_id = r.id
+                OR EXISTS (
+                  SELECT 1 FROM session_channel_deliveries d2
+                  WHERE d2.dispatch_id = r.id
+                    AND d2.receipt IS NOT NULL
+                    AND json_valid(d2.receipt)
+                    AND json_extract(d2.receipt, '$.id') = tsc.status_message_id
+                )
               )
-            )
-        )
+          )
     `;
     const progressReplyDeliveries = runAndCount(
       tx,

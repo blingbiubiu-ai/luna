@@ -3,6 +3,7 @@ import {AgentError} from "@/agents/agent-store";
 import { deletedTaskReferences } from "@/dashboard-api/deleted-task-references";
 import { deleteDashboardSession } from "@/dashboard-api/deletion";
 import { createSessionChatRoutes } from "./session-chat";
+import { createSessionWebhookAdminRoutes } from "./session-webhooks";
 import { loadDashboardUserRows } from "@/dashboard-api/user-display";
 import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import { Hono, type Context } from "hono";
@@ -49,6 +50,7 @@ export function createSessionsRoutes(options: SessionsRouteOptions = {}) {
     .onError((error,c)=>{if(error instanceof AgentError)return c.json({code:error.code},error.status);if(error instanceof HTTPException)return error.res ?? c.json({message:error.message},error.status);throw error;})
     .use("/:id",guard).use("/:id/*",guard)
   .route("/", createSessionChatRoutes(options))
+  .route("/", createSessionWebhookAdminRoutes(options))
   .delete("/:id", (c) => {
     deleteDashboardSession(routeDb(), c.req.param("id"));
     return c.json({ status: "ok" });

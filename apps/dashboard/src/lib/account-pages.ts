@@ -1,5 +1,5 @@
 /** Account-level resource pages beside "Agents" on the platform rail; they are not inside any Agent route. */
-export type AccountPage = "models" | "plugins" | "workers";
+export type AccountPage = "models" | "workers";
 
 /**
  * Link to an account page. Model activation and Worker model logins still act on one Agent,

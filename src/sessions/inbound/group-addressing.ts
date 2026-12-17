@@ -10,6 +10,9 @@ export function decideInboundAddressing(input: {
 }): InboundAddressing {
   const { message } = input;
   if (message.sender.kind === "bot") {
+    if (message.channel.type === "webhook" && message.addressing?.addressedToBot) {
+      return message.addressing;
+    }
     return message.surface.kind === "group" && message.addressing?.reason === "mention" && message.addressing.addressedToBot
       ? message.addressing
       : { addressedToBot: false, reason: "silent_group" };

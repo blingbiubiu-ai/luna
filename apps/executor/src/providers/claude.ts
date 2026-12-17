@@ -129,6 +129,9 @@ export const claudeContainerRunnerProvider: ContainerRunnerProvider = {
       "--verbose",
       "--dangerously-skip-permissions",
     ];
+    if (input.env?.LUNA_RUNNER_KIND === "main") {
+      args.push("--disallowed-tools", "Agent");
+    }
     if (input.model) {
       args.push("--model", input.model);
     }

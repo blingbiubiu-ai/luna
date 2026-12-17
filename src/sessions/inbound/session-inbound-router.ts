@@ -363,7 +363,7 @@ export class SessionInboundRouter {
     sessionId: string,
     message: NormalizedInboundMessage,
   ): boolean {
-    if (message.channel.type === "dashboard") return false;
+    if (message.channel.type === "dashboard" || message.channel.type === "webhook") return false;
     const channelMessageKeys = replyTargetChannelMessageIds(message);
     return (
       this._messageStore.hasAssistantChannelMessage({
@@ -384,7 +384,7 @@ export class SessionInboundRouter {
    * and no Runner starts. Senders that cannot be resolved here take the normal path.
    */
   private _senderBlocked(message: NormalizedInboundMessage): boolean {
-    if (message.sender.kind !== "user" || message.channel.type === "dashboard") return false;
+    if (message.sender.kind !== "user" || message.channel.type === "dashboard" || message.channel.type === "webhook") return false;
     try {
       const agentId = new BotBindingStore(this._db).requireActive(message.channel.id).agentId;
       const userId = resolveInboundSenderUserId({ db: this._db, agentId, message });

@@ -83,7 +83,7 @@ export class ShadowRootAccessStore {
   }
 
   private requireOwnedShadow(accountId: string, scope: { agentId: string; shadowId: string }): void {
-    new AgentStore(this.db).requireOwner(accountId, scope.agentId);
+    new AgentStore(this.db).requirePermission(accountId, scope.agentId, "container_ops");
     const shadow = new AgentStore(this.db).shadow(scope.shadowId);
     if (shadow.agentId !== scope.agentId) throw new AgentError("scope_mismatch", 409);
   }

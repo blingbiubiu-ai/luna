@@ -65,7 +65,7 @@ export class ChannelConfigStore {
  retire(accountId: string, agentId: string, channelId: string, bindingId: string) {
   return this.db.transaction(tx => {
    const db = tx as unknown as DrizzleDB;
-   new AgentStore(db).requireOwner(accountId, agentId);
+   new AgentStore(db).requirePermission(accountId, agentId, "channels_access");
    const binding = tx.select().from(shadowBotBindings).where(eq(shadowBotBindings.id, bindingId)).get();
    if (binding?.channelConfigId !== channelId || binding.agentId !== agentId) {
     throw new AgentError("bot_binding_not_found", 404);
@@ -94,7 +94,7 @@ export class ChannelConfigStore {
  runtimeConfigs():RuntimeChannelRecord[]{return this.runtimeChannels().configs;}
  /** Turn a bot on or off without touching its Shadow. Turning on checks the saved secret with Feishu. */
  async setEnabled(accountId:string,agentId:string,id:string,enabled:boolean){
-  new AgentStore(this.db).requireOwner(accountId,agentId);
+  new AgentStore(this.db).requirePermission(accountId,agentId,"channels_access");
   const row=this.db.select().from(channelConfigs).where(eq(channelConfigs.id,id)).get();
   if(row?.agentId!==agentId)throw new AgentError("channel_not_found",404);
   if(!new BotBindingStore(this.db).activeForChannel(id))throw new AgentError("bot_binding_retired",409);
@@ -112,7 +112,7 @@ export class ChannelConfigStore {
  async save(raw:unknown,accountId:string){
   const input=feishuConfigInput.parse(raw);
   const agents=new AgentStore(this.db);
-  agents.requireOwner(accountId,input.agentId);
+  agents.requirePermission(accountId,input.agentId,"channels_access");
   if (input.shadowId) agents.requireScope(agents.ownerUserId(input.agentId), {agentId: input.agentId, shadowId: input.shadowId});
   const old=this.db.select().from(channelConfigs).where(eq(channelConfigs.id,input.id)).get();
   if(old&&old.agentId!==input.agentId)throw new Error("channel_scope_mismatch");

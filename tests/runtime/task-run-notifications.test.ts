@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { DataConnection } from "../../src/data";
 import * as lunaSchema from "../../src/data/schema";
 import { config, setLunaHome } from "../../src/shared";
-import { TaskRunNotificationStore } from "../../src/tasks/task-run-notification-store";
+import { TaskStatusCardStore } from "../../src/tasks/task-status-card-store";
 import { TaskSubscriptionStore } from "../../src/tasks/task-subscription-store";
 
 let testHome: string, previousHome: string;
@@ -37,99 +37,6 @@ function seedSession(id: string, channelId: string) {
     ...fixtureSessionOwnership(database.db, "feishu", channelId),
   }).run();
 }
-
-describe("TaskRunNotificationStore", () => {
-  test("resolves one notification row per task run and subscription", () => {
-    const store = new TaskRunNotificationStore(database.db);
-    const first = store.resolveForRunSubscription({
-      taskId: "task-alpha",
-      taskRunId: "task_run_alpha_1",
-      runIndex: 1,
-      subscriptionId: "subscription-alpha",
-      sessionId: "session-alpha",
-      channelType: "feishu",
-      channelId: "chat-alpha",
-      groupId: "group-alpha",
-      threadKey: "thread-alpha",
-      rootMessageKey: "root-alpha",
-      surfaceKey: "feishu:chat-alpha:group-alpha",
-    });
-    const second = store.resolveForRunSubscription({
-      taskId: "task-alpha",
-      taskRunId: "task_run_alpha_1",
-      runIndex: 1,
-      subscriptionId: "subscription-alpha",
-      sessionId: "session-alpha",
-      channelType: "feishu",
-      channelId: "chat-alpha",
-      groupId: "group-alpha",
-      threadKey: "thread-alpha",
-      rootMessageKey: "root-alpha",
-      surfaceKey: "feishu:chat-alpha:group-alpha",
-    });
-
-    expect(second.id).toBe(first.id);
-    expect(store.listForRun("task_run_alpha_1")).toEqual([first]);
-  });
-
-  test("tracks provider message id within channel scope", () => {
-    const store = new TaskRunNotificationStore(database.db);
-    const row = store.resolveForRunSubscription({
-      taskId: "task-beta",
-      taskRunId: "task_run_beta_1",
-      runIndex: 1,
-      subscriptionId: "subscription-beta",
-      sessionId: "session-beta",
-      channelType: "feishu",
-      channelId: "chat-beta",
-      groupId: null,
-      threadKey: null,
-      rootMessageKey: "root-beta",
-      surfaceKey: "feishu:chat-beta",
-    });
-
-    const withMessage = store.setStatusMessageId(row.id, "om_status_beta");
-
-    expect(withMessage.statusMessageId).toBe("om_status_beta");
-    expect(
-      store.findByStatusMessage({
-        channelType: "feishu",
-        channelId: "chat-beta",
-        statusMessageId: "om_status_beta",
-      })?.id,
-    ).toBe(row.id);
-    expect(
-      store.findByStatusMessage({
-        channelType: "feishu",
-        channelId: "other-chat",
-        statusMessageId: "om_status_beta",
-      }),
-    ).toBeUndefined();
-  });
-
-  test("marks notifications terminal without changing message identity", () => {
-    const store = new TaskRunNotificationStore(database.db);
-    const row = store.resolveForRunSubscription({
-      taskId: "task-terminal",
-      taskRunId: "task_run_terminal_1",
-      runIndex: 1,
-      subscriptionId: "subscription-terminal",
-      sessionId: "session-terminal",
-      channelType: "feishu",
-      channelId: "chat-terminal",
-      groupId: null,
-      threadKey: "thread-terminal",
-      rootMessageKey: "root-terminal",
-      surfaceKey: "feishu:chat-terminal:thread-terminal",
-    });
-    store.setStatusMessageId(row.id, "om_terminal");
-
-    const terminal = store.markTerminal(row.id);
-
-    expect(terminal.state).toBe("terminal");
-    expect(terminal.statusMessageId).toBe("om_terminal");
-  });
-});
 
 describe("TaskSubscriptionStore", () => {
   test("canonicalizes provider thread ids to one root-message subscription", () => {
@@ -264,11 +171,11 @@ describe("TaskRunNotificationService", () => {
 
     const notifications = database.db
       .select()
-      .from(lunaSchema.taskRunNotifications)
+      .from(lunaSchema.taskStatusCards)
       .all();
     expect(notifications).toHaveLength(1);
     expect(notifications[0]).toMatchObject({
-      task_run_id: "task_run_service_create_1",
+      current_run_id: "task_run_service_create_1",
       subscription_id: "subscription-service-create",
       status_message_id: "om_run_1",
       state: "active",
@@ -354,8 +261,8 @@ describe("TaskRunNotificationService", () => {
       created_at: 4,
       updated_at: 4,
     }).run();
-    const notificationStore = new TaskRunNotificationStore(database.db);
-    const notification = notificationStore.resolveForRunSubscription({
+    const notificationStore = new TaskStatusCardStore(database.db);
+    const notification = notificationStore.resolveActiveForSubscription({
       taskId: "task-terminal-update",
       taskRunId: "task_run_terminal_update_1",
       runIndex: 1,
@@ -513,8 +420,8 @@ describe("TaskRunNotificationService", () => {
       created_at: 3,
       updated_at: 3,
     }).run();
-    const notificationStore = new TaskRunNotificationStore(database.db);
-    const notification = notificationStore.resolveForRunSubscription({
+    const notificationStore = new TaskStatusCardStore(database.db);
+    const notification = notificationStore.resolveActiveForSubscription({
       taskId: "task-progress-update",
       taskRunId: "task_run_progress_update_1",
       runIndex: 1,
@@ -651,11 +558,11 @@ describe("TaskRunNotificationRecovery", () => {
       created_at: 3,
       updated_at: 3,
     }).run();
-    database.db.insert(lunaSchema.taskRunNotifications).values({
-      id: "task_run_notification_retry_create",
+    database.db.insert(lunaSchema.taskStatusCards).values({
+      id: "task_status_card_retry_create",
       task_id: "task-retry-create",
-      task_run_id: "task_run_retry_create_1",
-      run_index: 1,
+      current_run_id: "task_run_retry_create_1",
+      current_run_index: 1,
       subscription_id: "subscription-retry-create",
       session_id: "session-retry-create",
       channel_type: "feishu",
@@ -706,7 +613,7 @@ describe("TaskRunNotificationRecovery", () => {
       },
     });
     expect(
-      database.db.select().from(lunaSchema.taskRunNotifications).all()[0],
+      database.db.select().from(lunaSchema.taskStatusCards).all()[0],
     ).toMatchObject({
       status_message_id: "om_retried_create",
       state: "active",
@@ -714,11 +621,11 @@ describe("TaskRunNotificationRecovery", () => {
   });
 
   test("backfills sent create attempts into run notifications", async () => {
-    database.db.insert(lunaSchema.taskRunNotifications).values({
-      id: "task_run_notification_recovery",
+    database.db.insert(lunaSchema.taskStatusCards).values({
+      id: "task_status_card_recovery",
       task_id: "task-recovery",
-      task_run_id: "task_run_recovery_1",
-      run_index: 1,
+      current_run_id: "task_run_recovery_1",
+      current_run_index: 1,
       subscription_id: "subscription-recovery",
       session_id: "session-recovery",
       channel_type: "feishu",
@@ -759,7 +666,7 @@ describe("TaskRunNotificationRecovery", () => {
     }).recoverPending();
 
     expect(recovered).toBe(1);
-    expect(database.db.select().from(lunaSchema.taskRunNotifications).all()[0])
+    expect(database.db.select().from(lunaSchema.taskStatusCards).all()[0])
       .toMatchObject({ status_message_id: "om_recovered" });
   });
 });

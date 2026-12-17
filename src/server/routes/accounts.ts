@@ -10,6 +10,7 @@ import { isSuperAdminAccountId } from "@/identity/account-store";
 import { RegistrationInviteStore } from "@/identity/registration-invite-store";
 import { PlatformSettingsStore } from "@/platform/platform-settings-store";
 import { canAccountPublishLineage, setAccountPublishLineage } from "@/agents/lineage-memory-store";
+import { canAccountCreateTeam, setAccountCreateTeam } from "@/teams/team-store";
 import { AgentError } from "@/agents/agent-store";
 import { isGuardResponse, requireAdmin } from "../auth/guards";
 import { AuthorizationRuleStore } from "../policy/authorization-rule-store";
@@ -25,6 +26,10 @@ const statusBodySchema = z.object({
 
 const lineagePublishBodySchema = z.object({
   canPublishLineage: z.boolean(),
+}).strict();
+
+const teamCreateBodySchema = z.object({
+  canCreateTeam: z.boolean(),
 }).strict();
 
 const registrationPolicyBodySchema = z.object({
@@ -207,6 +212,24 @@ export function createAccountRoutes(db: DrizzleDB) {
       setAccountPublishLineage(db, targetId, parsed.data.canPublishLineage);
       return c.json({ account: serializeAccount(db, target, agentCountForOwner(db, targetId)) });
     })
+    .put("/:id/team-create", async (c) => {
+      const admin = requireAdmin(c);
+      if (isGuardResponse(admin)) return admin;
+      const targetId = c.req.param("id");
+      const parsed = teamCreateBodySchema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) {
+        return c.json({ status: "error", code: "invalid_request", message: "请求参数无效。" }, 400);
+      }
+      const target = db.select().from(accounts).where(eq(accounts.id, targetId)).get();
+      if (!target || target.status === "deleted") {
+        return c.json({ status: "error", code: "account_not_found", message: "账号不存在。" }, 404);
+      }
+      if (parsed.data.canCreateTeam && target.status !== "active") {
+        return c.json({ status: "error", code: "account_inactive", message: "请先启用该账号，再授予新建团队权限。" }, 409);
+      }
+      setAccountCreateTeam(db, targetId, parsed.data.canCreateTeam);
+      return c.json({ account: serializeAccount(db, target, agentCountForOwner(db, targetId)) });
+    })
     .delete("/:id", (c) => {
       const admin = requireAdmin(c);
       if (isGuardResponse(admin)) return admin;
@@ -225,6 +248,7 @@ function serializeAccount(
     isSuperAdmin: isSuperAdministrator(db, account.id),
     isPlatformAdmin: isPlatformAdministrator(db, account.id),
     canPublishLineage: canAccountPublishLineage(db, account.id),
+    canCreateTeam: canAccountCreateTeam(db, account.id),
     agentCount,
   };
 }

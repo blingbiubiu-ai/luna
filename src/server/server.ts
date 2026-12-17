@@ -1,3 +1,4 @@
+import { createTeamInviteRoutes, createTeamRoutes } from "./routes/teams";
 import { createAccountRoutes } from "./routes/accounts";
 import { createPlatformSettingsRoutes } from "./routes/platform-settings";
 import {createPlatformAgentRoutes} from "./routes/platform-agents";
@@ -8,7 +9,6 @@ import {ModelProviderService} from "@/model-providers/service";
 import {createModelProviderRoutes,createModelProviderCallbackRoutes} from "./routes/model-providers";
 import { createWorkerRoutes, createWorkerSpecRoutes, createPlacementRoutes } from "./routes/workers";
 import { createPlatformOverviewRoutes } from "./routes/platform-overview";
-import { createAccountPluginRoutes } from "./routes/account-plugins";
 import type { WorkerSocketData, WorkerStreamSocketData } from "@/runtime/worker-gateway";
 import type { ContainerConsoleSocketData } from "./container-console";
 import { CONTAINER_STREAM_PATH } from "@luna/runner-protocol";
@@ -75,6 +75,7 @@ import {
   pluginsRoutes,
   runtimeRoutes,
   createSessionsRoutes,
+  createPublicWebhookRoutes,
   sessionsRoutes,
   skillsRoutes,
   tasksRoutes,
@@ -145,6 +146,7 @@ function createApp(
       )
       // Routes
       .route("/api", healthRoutes)
+      .route("/api/webhooks", createPublicWebhookRoutes(db === undefined ? {} : { db }))
       .route(
         "/api/auth",
         createAuthRoutes(auth, {
@@ -219,8 +221,6 @@ function createApp(
       .route("/api/channel-config", db === undefined ? new Hono() : createChannelConfigRoutes({db}))
       .route("/api/agent", agentRoutes)
       .route("/api/accounts", db === undefined ? new Hono() : createAccountRoutes(db))
-      .route("/api/account", db === undefined ? new Hono() : new Hono()
-        .route("/", pluginRegistry ? createAccountPluginRoutes(db, pluginRegistry, modelProviders) : new Hono()))
       .route("/api/workers", db === undefined ? new Hono() : createWorkerRoutes(db))
       .route("/api/worker-specs", db === undefined ? new Hono() : createWorkerSpecRoutes(db))
       .route("/api/placements", db === undefined ? new Hono() : createPlacementRoutes(db))
@@ -228,8 +228,10 @@ function createApp(
       .route("/api/platform/overview", db === undefined ? new Hono() : createPlatformOverviewRoutes(db))
       .route("/api/agents",db === undefined ? new Hono() : createPlatformAgentRoutes(db,resumeChannels))
       .route("/api/lineages", db === undefined ? new Hono() : createLineageInvitePublicRoutes(db))
+      .route("/api/teams", db === undefined ? new Hono() : createTeamRoutes(db))
+      .route("/api/team-invites", db === undefined ? new Hono() : createTeamInviteRoutes(db))
       .route("/",modelProviders ? createModelProviderCallbackRoutes(modelProviders) : new Hono())
-      .route("/api/model-providers",modelProviders ? createModelProviderRoutes(modelProviders) : new Hono())
+      .route("/api/model-providers",modelProviders ? createModelProviderRoutes(modelProviders, db) : new Hono())
       .route(
         "/api/agent-config",
         db === undefined
@@ -418,6 +420,9 @@ export class HonoServer {
       this._app.get("/platform/*", serveAgentShell);
       this._app.get("/invite/*", serveAgentShell);
       this._app.get("/account/*", serveAgentShell);
+      this._app.get("/teams", serveAgentShell);
+      this._app.get("/teams/*", serveAgentShell);
+      this._app.get("/team-invite/*", serveAgentShell);
       this._app.get("/artifacts/:id/preview", serveArtifactPreviewShell);
       const resolvedWebRoot = resolve(webRoot);
       const gzipAssetCache = new Map<

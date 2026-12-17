@@ -52,9 +52,14 @@ export async function logoutDashboard(): Promise<void> {
   }
 }
 
-export function agentConfigPath(agentId: string | undefined, path: string): string {
-  return agentId
-    ? `/agent-config/${path}?agentId=${encodeURIComponent(agentId)}`
+/**
+ * Model configuration path for a library scope: an Agent id selects the library that Agent uses,
+ * `team:<id>` a team's library, and no scope the signed-in account's own library.
+ */
+export function agentConfigPath(scope: string | undefined, path: string): string {
+  if (scope?.startsWith("team:")) return `/agent-config/${path}?teamId=${encodeURIComponent(scope.slice(5))}`;
+  return scope
+    ? `/agent-config/${path}?agentId=${encodeURIComponent(scope)}`
     : `/agent-config/${path}`;
 }
 

@@ -1,3 +1,5 @@
+import { TeamStore } from "@/teams/team-store";
+import { AgentError } from "@/agents/agent-store";
 import { deleteOwnerExecution } from "@/runners/execution-cleanup";
 import { drainSessionFileCleanup, assertCleanupPath } from "@/data/session-file-cleanup";
 import { createSessionRunnerPaths } from "@/shared/runner-paths";
@@ -107,7 +109,7 @@ export function deleteDashboardSession(db: DrizzleDB, id: string): void {
       "session_triggers",
       "session_reply_dispatches", "session_states", "session_timeline_events", "session_timeline_entries",
       "session_channel_bindings", "session_surface_aliases", "direct_recipients",
-      "task_subscriptions", "task_run_notifications",
+      "task_subscriptions", "task_status_cards",
     ]) tx.run(sql`DELETE FROM ${sql.raw(table)} WHERE session_id = ${id}`);
     tx.run(sql`DELETE FROM operation_invocation_audits WHERE session_id = ${id} AND task_id IS NULL`);
     tx.run(sql`UPDATE operation_invocation_audits SET session_id = NULL WHERE session_id = ${id}`);
@@ -115,6 +117,8 @@ export function deleteDashboardSession(db: DrizzleDB, id: string): void {
     tx.run(sql`UPDATE tasks SET primary_session_id = NULL WHERE primary_session_id = ${id}`);
     tx.run(sql`UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id = ${id}`);
     tx.update(accessTokens).set({ revokedAt: Date.now(), sourceSessionId: null }).where(eq(accessTokens.sourceSessionId, id)).run();
+    tx.run(sql`UPDATE users SET status = 'removed', updated_at = ${String(Date.now())} WHERE id IN (SELECT user_id FROM session_webhooks WHERE session_id = ${id})`);
+    tx.run(sql`DELETE FROM session_webhooks WHERE session_id = ${id}`);
     tx.run(sql`DELETE FROM deleted_task_references WHERE session_id = ${id}`);
     tx.run(sql`DELETE FROM memory_reflection_checkpoints WHERE session_id = ${id}`);
     tx.delete(sessions).where(eq(sessions.id, id)).run();
@@ -142,6 +146,9 @@ export function deleteAccount(db: DrizzleDB, id: string, requesterAccountId: str
     tx.delete(cliAuthSessions).where(eq(cliAuthSessions.approvedByAccountId, id)).run();
     tx.delete(authorizationRules).where(and(eq(authorizationRules.scopeType, "platform"), eq(authorizationRules.subjectType, "user"), eq(authorizationRules.subjectId, id))).run();
     tx.delete(workers).where(and(eq(workers.managerKind, "account"), eq(workers.managerAccountId, id))).run();
+    // Leaves every team; a team whose only owner this is must get another owner first.
+    try { new TeamStore(tx).removeAccount(id); }
+    catch (error) { if (error instanceof AgentError && error.code === "team_last_owner") deletionError(409, "此账号是某个团队唯一的所有者，请先转让团队所有者。"); throw error; }
     tx.update(users).set({ status: "removed", updatedAt: String(now) }).where(and(eq(users.accountId, id), ne(users.status, "merged"))).run();
     tx.update(accounts).set({ status: "deleted", updatedAt: now }).where(eq(accounts.id, id)).run();
   });

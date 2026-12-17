@@ -12,7 +12,7 @@ export class SessionResolver {
     if (message.targetSessionId) {
       const session = this._sessionStore.getById(message.targetSessionId);
       if (!session || session.status !== "active") throw new Error("Session is unavailable");
-      if(message.channel.type!=="dashboard")this._sessionStore.requireChannelScope(session,message.channel.id);
+      if(message.channel.type!=="dashboard"&&message.channel.type!=="webhook")this._sessionStore.requireChannelScope(session,message.channel.id);
       this._sessionStore.requireReplyUserId(session.id);
       return session;
     }

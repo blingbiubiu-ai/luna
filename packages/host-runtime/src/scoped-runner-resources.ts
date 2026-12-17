@@ -1,12 +1,8 @@
 import {createHash} from "node:crypto";
+import type {AgentScope as ResourceScope, ResourceSelection} from "@luna/runner-protocol";
 import type {ResourceFile} from "./runner-resources";
 
-export interface ResourceScope {agentId:string;shadowId:string}
-export interface ResourceSelection {
- publicRevision:string;
- agentToolsRevision:string;
- digest:string;
-}
+export type {ResourceScope, ResourceSelection};
 export interface ScopedResourceBundle extends ResourceScope {
  version:2;
  selection:ResourceSelection;

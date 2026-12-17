@@ -5,7 +5,8 @@ import { z } from "zod";
 import { readPrivateJson } from "@luna/execution-store";
 import type { DrizzleDB } from "@/data";
 import { shadowPlacements, workers, type WorkerManagerKind } from "@/data/schema";
-import { AgentError } from "@/agents/agent-store";
+import { AgentError, type ResourceOwner } from "@/agents/agent-store";
+import { TeamStore } from "@/teams/team-store";
 import { RuntimeConfig } from "@/runtime/config";
 import { config } from "@/shared/config";
 import { isPlatformAdministrator } from "@/server/policy/platform-administrator";
@@ -99,10 +100,15 @@ export class WorkerStore {
     return { allocated, activePlacements: rows.length };
   }
 
-  list(filter: { manager: "account"; accountId: string } | { manager: "platform" }): WorkerWithUsage[] {
+  list(filter: { manager: "account"; accountId: string } | { manager: "platform" } | { manager: "team"; teamId: string }): WorkerWithUsage[] {
     const rows = filter.manager === "platform"
       ? this.db.select().from(workers)
           .where(eq(workers.managerKind, "platform"))
+          .orderBy(asc(workers.workerId))
+          .all()
+      : filter.manager === "team"
+      ? this.db.select().from(workers)
+          .where(and(eq(workers.managerKind, "team"), eq(workers.managerTeamId, filter.teamId)))
           .orderBy(asc(workers.workerId))
           .all()
       : this.db.select().from(workers)
@@ -117,6 +123,28 @@ export class WorkerStore {
     if (!this.canUse(accountId, workerId)) return false;
     const row = this.get(workerId);
     return !!row && row.managerKind === "account" && row.managerAccountId === accountId;
+  }
+
+  ownsTeamWorker(teamId: string, workerId: string): boolean {
+    const row = this.get(workerId);
+    return !!row && row.managerKind === "team" && row.managerTeamId === teamId;
+  }
+
+  /**
+   * The Workers an Agent may run on when it has no fixed placement: its owner's personal Workers,
+   * or its team's Workers. Every "which Workers can this Agent use" lookup goes through here.
+   */
+  allowedFor(owner: ResourceOwner, options?: { includePaused?: boolean }): string[] {
+    return owner.kind === "team" ? this.allowedForTeam(owner.id, options) : this.allowedForAccount(owner.id, options);
+  }
+
+  /** A team's unpaused Workers; the deployment's local Worker is never a team Worker. */
+  allowedForTeam(teamId: string, options?: { includePaused?: boolean }): string[] {
+    const local = this.localWorkerId();
+    return this.db.select({ workerId: workers.workerId }).from(workers)
+      .where(and(eq(workers.managerKind, "team"), eq(workers.managerTeamId, teamId),
+        options?.includePaused ? undefined : eq(workers.paused, false)))
+      .orderBy(asc(workers.workerId)).all().map(row => row.workerId).filter(id => id !== local);
   }
 
   /** Internal admission lookup for an account's personal Workers. */
@@ -135,10 +163,11 @@ export class WorkerStore {
   }
 
   /** Record or update a Worker when paired via a binding code. */
-  bind(target: { accountId: string; manager: WorkerManagerKind }, workerId: string): WorkerRow {
+  bind(target: { accountId: string; manager: WorkerManagerKind; teamId?: string }, workerId: string): WorkerRow {
     if (target.manager === "account") {
       this.requireWorkerAccess(target.accountId, workerId);
     }
+    if (target.manager === "team") return this.bindTeam(target.accountId, target.teamId, workerId);
     const now = Date.now();
     return this.db.transaction(() => {
       const existing = this.get(workerId);
@@ -147,6 +176,7 @@ export class WorkerStore {
           workerId,
           managerKind: target.manager,
           managerAccountId: target.manager === "account" ? target.accountId : null,
+          managerTeamId: null,
           paused: false,
           cpus: null,
           memoryMib: null,
@@ -170,8 +200,8 @@ export class WorkerStore {
         }).where(eq(workers.workerId, workerId)).run();
         return this.require(workerId);
       }
-      // target.manager === "account"
-      if (existing.managerKind === "platform") {
+      // target.manager === "account"; a team Worker is never rebound to a person.
+      if (existing.managerKind === "platform" || existing.managerKind === "team") {
         throw new AgentError("worker_access_denied", 403);
       }
       if (existing.managerAccountId !== target.accountId) {
@@ -187,6 +217,32 @@ export class WorkerStore {
     });
   }
 
+  /**
+   * Pairs a Worker with a team. A team Worker is never moved to another team; a personal Worker of
+   * the binding account may become a team Worker while nothing runs on it.
+   */
+  private bindTeam(accountId: string, teamId: string | undefined, workerId: string): WorkerRow {
+    if (!teamId) throw new AgentError("team_scope_required", 400);
+    if (workerId === this.localWorkerId()) throw new AgentError("local_worker_not_team", 409);
+    const now = Date.now();
+    return this.db.transaction(() => {
+      if (!new TeamStore(this.db).isManager(accountId, teamId)) throw new AgentError("team_manager_required", 403);
+      const existing = this.get(workerId);
+      if (!existing) {
+        const row: WorkerRow = { workerId, managerKind: "team", managerAccountId: null, managerTeamId: teamId, paused: false,
+          cpus: null, memoryMib: null, diskGib: null, updatedByAccountId: accountId, updatedAt: now };
+        this.db.insert(workers).values(row).run();
+        return row;
+      }
+      if (existing.managerKind === "team" && existing.managerTeamId === teamId) return existing;
+      if (existing.managerKind !== "account" || existing.managerAccountId !== accountId) throw new AgentError("worker_access_denied", 403);
+      if (this.allocated(workerId).activePlacements > 0) throw new AgentError("worker_in_use", 409);
+      this.db.update(workers).set({ managerKind: "team", managerAccountId: null, managerTeamId: teamId, updatedByAccountId: accountId, updatedAt: now })
+        .where(eq(workers.workerId, workerId)).run();
+      return this.require(workerId);
+    });
+  }
+
   /** Check that `actor` has permission to manage `workerId` according to its manager policy. */
   authorizeManage(actor: string, workerId: string): WorkerRow {
     const worker = this.require(workerId);
@@ -195,6 +251,10 @@ export class WorkerStore {
       if (!isPlatformAdministrator(this.db, actor)) {
         throw new AgentError("platform_admin_required", 403);
       }
+      return worker;
+    }
+    if (policy.workerAdmin === "team_manager") {
+      if (!worker.managerTeamId || !new TeamStore(this.db).isManager(actor, worker.managerTeamId)) throw new AgentError("worker_access_denied", 403);
       return worker;
     }
     this.requireWorkerAccess(actor, workerId);

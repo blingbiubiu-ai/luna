@@ -1,3 +1,4 @@
+import { canAccountCreateTeam, TeamStore } from "@/teams/team-store";
 import { AccountStore } from "@/identity/account-store";
 import { RegistrationInviteStore } from "@/identity/registration-invite-store";
 import { PlatformSettingsStore } from "@/platform/platform-settings-store";
@@ -100,9 +101,19 @@ export function createAuthRoutes(
           const db = authDb(options);
           return db !== undefined && account !== undefined && isSuperAdministrator(db, account.id);
         })(),
+        // The account's teams and its role in each; the team APIs enforce roles themselves.
+        teams: (() => {
+          const db = authDb(options);
+          if (db === undefined || account === undefined) return [];
+          return new TeamStore(db).listForAccount(account.id).map(team => ({ id: team.id, name: team.name, role: team.role }));
+        })(),
         canPublishLineage: (() => {
           const db = authDb(options);
           return db !== undefined && account !== undefined && canAccountPublishLineage(db, account.id);
+        })(),
+        canCreateTeam: (() => {
+          const db = authDb(options);
+          return db !== undefined && account !== undefined && canAccountCreateTeam(db, account.id);
         })(),
         ...(current.authKind === "luna-access-token"
           ? {

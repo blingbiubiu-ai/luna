@@ -129,12 +129,12 @@ describe("DataConnection PRAGMAs & Tool/Progress ProcessDataRetention", () => {
         ])
         .run();
 
-      db.insert(schema.taskRunNotifications)
+      db.insert(schema.taskStatusCards)
         .values({
           id: "trn-waiting",
           task_id: "task-waiting",
-          task_run_id: "trun-waiting",
-          run_index: 1,
+          current_run_id: "trun-waiting",
+          current_run_index: 1,
           subscription_id: "sub-waiting",
           session_id: sessionId,
           channel_type: "feishu",

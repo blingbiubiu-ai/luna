@@ -1,4 +1,4 @@
-import { MessageSquare, TerminalSquareIcon } from "lucide-react";
+import { MessageSquare, TerminalSquareIcon, WebhookIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ShadowPicker, useShadowScope } from "@/components/shadow-picker";
@@ -26,6 +26,7 @@ import { SessionComposer } from "./session-composer";
 import { sessionHasContext, SessionDetailView } from "./session-detail-view";
 import { SessionListeningSwitch } from "./session-listening-switch";
 import { SessionMoreMenu } from "./session-more-menu";
+import { SessionWebhooksDialog } from "./session-webhooks-dialog";
 import { SessionsList } from "./sessions-list";
 
 /** Older pages loaded at most while looking for a linked entry. */
@@ -210,6 +211,7 @@ function SessionDetailPane({
   const { t } = useTranslation();
   const base = useAgentBasePath();
   const [contextOpenSignal, setContextOpenSignal] = useState(0);
+  const [webhooksOpen, setWebhooksOpen] = useState(false);
 
   const {
     data: session,
@@ -305,6 +307,14 @@ function SessionDetailPane({
               isTopic={isTopic}
               groupName={groupName}
             />
+            <button
+              type="button"
+              onClick={() => setWebhooksOpen(true)}
+              className="inline-flex h-[30px] items-center gap-1.5 rounded-[7px] border border-border bg-card px-2.5 text-[13px] text-foreground shadow-2xs transition-colors hover:bg-accent"
+            >
+              <WebhookIcon className="size-3.5" />
+              Webhook
+            </button>
             <a
               href={`${base}/terminals?sessionId=${encodeURIComponent(sessionId)}`}
               className="inline-flex h-[30px] items-center gap-1.5 rounded-[7px] border border-border bg-card px-2.5 text-[13px] text-foreground shadow-2xs transition-colors hover:bg-accent hover:no-underline"
@@ -312,6 +322,12 @@ function SessionDetailPane({
               <TerminalSquareIcon className="size-3.5" />
               {t("Open TUI")}
             </a>
+            <SessionWebhooksDialog
+              open={webhooksOpen}
+              onOpenChange={setWebhooksOpen}
+              agentId={agentId}
+              sessionId={sessionId}
+            />
             <SessionMoreMenu
               agentId={agentId}
               sessionId={sessionId}

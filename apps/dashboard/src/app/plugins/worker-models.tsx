@@ -10,6 +10,7 @@ import {
   KeyRound,
   Link2,
   Loader2,
+  LogOut,
   RefreshCw,
   Search,
   Server,
@@ -18,6 +19,7 @@ import {
   Upload,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api/client";
+import { ActionDialog } from "@/components/action-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,9 +36,19 @@ const GATEWAY_SOURCE = "gateway";
 export interface ModelAccount { ownerId: string; pluginId: string; providerId: string; accountId: string; credentialRevision: string; releaseSha256: string; name: string; state: string; expiresAt: number | null; models: ProviderModel[] }
 export interface AccountTarget { agentId: string; pluginId: string; providerId: string; workerId: string }
 /** Logins belong to the signed-in account, so one cache serves every Agent page. */
-export const modelKey = (_agentId?: string) => ["luna", "model-providers"] as const;
+/**
+ * Provider logins belong to an owner: the signed-in account, or a team when the scope is
+ * `team:<id>` (any other scope, such as an Agent id, means the account). Each owner has its own cache.
+ */
+export function scopeTeamId(scope?: string): string | undefined {
+  return scope?.startsWith("team:") ? scope.slice(5) : undefined;
+}
+export const modelKey = (scope?: string) => ["luna", "model-providers", scopeTeamId(scope) ?? "account"] as const;
 export const accountKey = (target: AccountTarget) => [...modelKey(target.agentId), "account", target.pluginId, target.providerId, target.workerId] as const;
-const endpoint = (_agentId: string, operation: string) => `/model-providers/${operation}`;
+const endpoint = (scope: string, operation: string) => {
+  const teamId = scopeTeamId(scope);
+  return `/model-providers/${operation}${teamId ? `?teamId=${encodeURIComponent(teamId)}` : ""}`;
+};
 const bodyTarget = ({ pluginId, providerId }: AccountTarget) => ({ pluginId, providerId });
 
 export function accountReference(target: AccountTarget, account?: ModelAccount | null): DashboardModelProviderReference | null {
@@ -129,13 +141,19 @@ export function ModelSearch({ value, onChange, placeholder = "搜索模型名称
   );
 }
 
-export function providerDetailsHref(agentId: string, source?: ProviderSource) {
-  const params = source ? new URLSearchParams({ plugin: source.provider.pluginId, modelPlugin: source.provider.pluginId, modelProvider: source.provider.providerId }) : null;
-  return accountPageHref("plugins", agentId, params ? Object.fromEntries(params) : undefined);
+/** Opens the model page's account panel, optionally on one provider. */
+export function providerAccountHref(agentId: string, source?: ProviderSource) {
+  const params = { modelAccount: "1", ...(source ? { modelPlugin: source.provider.pluginId, modelProvider: source.provider.providerId } : {}) };
+  const teamId = scopeTeamId(agentId);
+  if (teamId) return `/teams/${encodeURIComponent(teamId)}?${new URLSearchParams({ tab: "models", ...params })}`;
+  return accountPageHref("models", agentId, params);
 }
 
 export function modelConfigurationHref(agentId: string, reference: DashboardModelProviderReference, model: string) {
-  return accountPageHref("models", agentId, { addModel: model, modelPlugin: reference.pluginId, modelProvider: reference.providerId });
+  const params = { addModel: model, modelPlugin: reference.pluginId, modelProvider: reference.providerId };
+  const teamId = scopeTeamId(agentId);
+  if (teamId) return `/teams/${encodeURIComponent(teamId)}?${new URLSearchParams({ tab: "models", ...params })}`;
+  return accountPageHref("models", agentId, params);
 }
 
 function formatContextWindow(tokens?: number): string | null {
@@ -261,9 +279,9 @@ export function ModelSourcePicker({ agentId, selected, initial, model, disabled 
 
       {(!models.length || !source?.ready) && (
         <div className="rounded-xl border border-dashed bg-muted/20 px-4 py-7 text-center text-xs text-muted-foreground">
-          <p>{source?.error ? "无法读取此账号，请检查模型网关状态。" : source?.loading ? "正在读取目录…" : query ? "没有匹配的模型。" : "请先在插件页登录模型账号，再选择模型。"}</p>
+          <p>{source?.error ? "无法读取此账号，请检查模型网关状态。" : source?.loading ? "正在读取目录…" : query ? "没有匹配的模型。" : "请先登录模型账号，再选择模型。"}</p>
           <Button variant="outline" size="xs" className="mt-3" asChild>
-            <a href={providerDetailsHref(agentId, source)}>前往插件页登录<ArrowUpRight className="size-3" /></a>
+            <a href={providerAccountHref(agentId, source)}>前往登录<ArrowUpRight className="size-3" /></a>
           </Button>
         </div>
       )}
@@ -280,7 +298,7 @@ export function ModelAccountSidebar({ agentId, sources, onAdd }: { agentId: stri
           模型账号
         </h3>
         <a
-          href={providerDetailsHref(agentId)}
+          href={providerAccountHref(agentId)}
           className="inline-flex items-center gap-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
         >
           管理账号
@@ -310,7 +328,7 @@ export function ModelAccountSidebar({ agentId, sources, onAdd }: { agentId: stri
                     + 添加模型
                   </button>
                 ) : (
-                  <a href={providerDetailsHref(agentId, source)} className="font-medium text-foreground underline underline-offset-2">
+                  <a href={providerAccountHref(agentId, source)} className="font-medium text-foreground underline underline-offset-2">
                     去登录
                   </a>
                 )}
@@ -320,7 +338,7 @@ export function ModelAccountSidebar({ agentId, sources, onAdd }: { agentId: stri
         </div>
       ) : (
         <div className="rounded-lg border border-dashed bg-muted/20 px-3 py-4 text-xs leading-5 text-muted-foreground">
-          暂无已启用的模型插件账号。启用并登录后，即可免 API Key 直接选用模型。
+          暂无可用的模型 Provider。平台提供后，登录账号即可免 API Key 直接选用模型。
         </div>
       )}
 
@@ -393,7 +411,7 @@ export function ProviderDirectory({ sources, onAdd }: { sources: ProviderSource[
         </div>
       ) : (
         <div className="rounded-xl border border-dashed bg-muted/20 py-10 text-center text-xs text-muted-foreground">
-          {source?.loading ? "正在读取模型目录…" : query ? "没有匹配的模型。" : "在插件页连接模型账号后，可用模型会显示在这里。"}
+          {source?.loading ? "正在读取模型目录…" : query ? "没有匹配的模型。" : "登录模型账号后，可用模型会显示在这里。"}
         </div>
       )}
     </div>
@@ -424,7 +442,7 @@ function AccountWorkspace({ agentId, pluginId, onUseModel, view }: { agentId: st
         <label className="block max-w-sm space-y-1.5 text-xs">
           <span className="font-medium text-muted-foreground">模型 Provider</span>
           <SelectField
-            aria-label="模型插件"
+            aria-label="模型 Provider"
             fullWidth
             value={provider ? `${provider.pluginId}/${provider.providerId}` : choice}
             onValueChange={setChoice}
@@ -488,7 +506,6 @@ function WorkerAccount({ agentId, provider, worker, onUseModel, view }: { agentI
       setAuthorizationUrl("");
       setCallbackInput("");
       void client.invalidateQueries({ queryKey: modelKey(agentId) });
-      void client.invalidateQueries({ queryKey: ["luna", "account-plugins"] });
     }
   }, [flow.data]);
 
@@ -520,12 +537,11 @@ function WorkerAccount({ agentId, provider, worker, onUseModel, view }: { agentI
         setFlow(result.flowId);
         setAuthorizationUrl(result.authorizationUrl);
         void client.invalidateQueries({ queryKey: modelKey(agentId) });
-        void client.invalidateQueries({ queryKey: ["luna", "account-plugins"] });
       }
       if (popup) popup.location.replace(result.authorizationUrl);
     } catch {
       popup?.close();
-      if (alive.current) setError("无法启动授权，请检查模型网关与插件状态。");
+      if (alive.current) setError("无法启动授权，请检查模型网关状态。");
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -550,6 +566,18 @@ function WorkerAccount({ agentId, provider, worker, onUseModel, view }: { agentI
       setFlow(null); setAuthorizationUrl(""); setCallbackInput("");
     } catch {
       setError("无法取消授权，请稍后重试。");
+    }
+  }
+
+  async function logout() {
+    setBusy(true); setError("");
+    try {
+      await apiFetch(endpoint(agentId, "logout"), { method: "POST", body: JSON.stringify(bodyTarget(target)) });
+      if (alive.current) await client.invalidateQueries({ queryKey: modelKey(agentId) });
+    } catch {
+      if (alive.current) setError("退出登录失败，请检查模型网关状态后重试。");
+    } finally {
+      if (alive.current) setBusy(false);
     }
   }
 
@@ -642,20 +670,20 @@ function WorkerAccount({ agentId, provider, worker, onUseModel, view }: { agentI
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="truncate text-sm font-semibold text-foreground" title={value?.name}>
-              {value?.name ?? (!provider.enabled ? "插件尚未启用" : account.isPending ? "读取账号中…" : `连接 ${provider.name} 账号`)}
+              {value?.name ?? (account.isPending ? "读取账号中…" : `连接 ${provider.name} 账号`)}
             </h3>
             <ModelStatus
               tone={connected ? "good" : value?.state === "expired" ? "warn" : value?.state === "unavailable" ? "error" : "muted"}
             >
-              {connected ? "已连接" : value?.state === "expired" ? "需重新登录" : value?.state === "unavailable" ? "暂不可用" : "未连接"}
+              {connected ? "已连接" : value?.state === "expired" ? "需重新登录" : value?.state === "unavailable" ? "暂不可用" : value?.state === "signed_out" ? "已退出" : "未连接"}
             </ModelStatus>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
             {connected
               ? `${value.models.length} 个模型已就绪${value.expiresAt ? ` · 有效期至 ${new Date(value.expiresAt).toLocaleDateString()}` : ""} · 经模型网关调用`
-              : !provider.enabled
-                ? "点击登录将自动启用插件并授权账号，对你名下所有 Agent 生效。"
-                : "完成账号授权后，自动读取可用模型并同步到模型配置页。"}
+              : scopeTeamId(agentId)
+                ? "此登录由团队所有智能体共用，用量计入所登录的 Provider 账号；请使用团队或企业账号登录。"
+                : "登录后对你名下所有智能体生效，可用模型会自动同步到模型配置。"}
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -670,6 +698,17 @@ function WorkerAccount({ agentId, provider, worker, onUseModel, view }: { agentI
               <Link2 className="size-3.5" />
               {connected ? "重新授权" : provider.loginLabel}
             </Button>
+          )}
+          {value && value.state !== "signed_out" && (
+            <ActionDialog
+              title={`退出 ${provider.name} 登录`}
+              description="退出后，使用此账号模型的配置将无法运行，正在运行的任务会中断。可随时重新登录。"
+              submitLabel="退出登录"
+              onSubmit={logout}
+              trigger={<Button size="sm" variant="ghost" disabled={busy || !!flowId}><LogOut className="size-3.5" />退出登录</Button>}
+            >
+              <p className="text-xs text-muted-foreground">账号：{value.name}</p>
+            </ActionDialog>
           )}
         </div>
       </div>

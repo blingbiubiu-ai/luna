@@ -55,10 +55,10 @@ describe("Luna schema baseline", () => {
     const baseline = readMigrationFiles({ migrationsFolder: "src/data/drizzle" });
     // One squashed baseline first; databases from before it are refused rather than upgraded,
     // and later migrations apply on top of it.
-    expect(baseline).toHaveLength(2);
+    expect(baseline).toHaveLength(3);
     expect(baseline[0]!.sql.join("\n")).toContain("luna_agents");
     expect(baseline.map(migration => migration.folderMillis)).toEqual([...baseline.map(migration => migration.folderMillis)].sort((a, b) => a - b));
-    expect(sqlite.query("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != '__drizzle_migrations'").get()).toEqual({n:118});
+    expect(sqlite.query("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != '__drizzle_migrations'").get()).toEqual({n:121});
     expect(sqlite.query("SELECT hash, created_at FROM __drizzle_migrations").all()).toEqual([
       ...baseline.map(migration => ({ hash: migration.hash, created_at: migration.folderMillis })),
     ]);
@@ -145,7 +145,8 @@ describe("Luna schema baseline", () => {
     const migrations = readMigrationFiles({ migrationsFolder: "src/data/drizzle" });
     // Simulate a database migrated through 0001..0028 where row 1 is 0001_luna_baseline
     // and the latest applied migration has created_at = 1797552000000.
-    sqlite.run("DELETE FROM __drizzle_migrations WHERE created_at > ?", [migrations[0]!.folderMillis]);
+    // Only the 0002 record is replaced; later migrations stay applied as on a deployed database.
+    sqlite.run("DELETE FROM __drizzle_migrations WHERE created_at = ?", [migrations[1]!.folderMillis]);
     sqlite.run(
       "INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)",
       ["legacy-0028-hash", migrations[1]!.folderMillis],
@@ -163,7 +164,10 @@ describe("Luna schema baseline", () => {
       expect(rows).toEqual([
         { hash: migrations[0]!.hash, created_at: migrations[0]!.folderMillis },
         { hash: "legacy-0028-hash", created_at: migrations[1]!.folderMillis },
+        // Migrations after the pre-squash timestamp still apply, as on a deployed database.
+        ...migrations.slice(2).map(migration => ({ hash: migration.hash, created_at: migration.folderMillis })),
       ]);
+      expect(check.query("SELECT name FROM sqlite_master WHERE name = 'account_plugin_configs'").all()).toEqual([]);
       expect(check.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
     } finally {
       check.close();

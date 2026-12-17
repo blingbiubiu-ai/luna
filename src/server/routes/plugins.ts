@@ -1,5 +1,5 @@
 import {GatewayError} from "../gateway-error";
-import {AccountPluginStore} from "@/plugins/account-plugin-store";
+import {requirePlatformPlugin} from "@/plugins/platform-plugins";
 import {pluginRequestScope} from "../policy/plugin-scope";
 import {AgentError} from "@/agents/agent-store";
 import { operationDispatchStatus } from "@/plugins/dispatch-status";
@@ -92,7 +92,7 @@ export function createPluginsRoutes(options: PluginsRouteOptions = {}) {
       }
       try {
         const {actorUserId,...authorized}=pluginRequestScope(c,db);
-        new AccountPluginStore(db,registry).requireEnabled(authorized.scope.agentId,resolved.pluginId);
+        requirePlatformPlugin(db,registry,authorized.scope.agentId,resolved.pluginId);
         const raw = plugin.parseCommandInput({
           command: resolved.command,
           args: resolved.args,

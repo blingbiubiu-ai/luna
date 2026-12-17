@@ -20,6 +20,7 @@ import { AgentTaskRoleStore } from "@/agents/agent-task-role-store";
 import {
   buildMainCapabilities,
   compactTurnCapabilities,
+  mainSentTaskOnInTurn,
   resolveMainAllowSilent,
   resolveMainTriggerClassification,
   shouldIgnoreMainTerminalOutput,
@@ -236,7 +237,9 @@ export class MainRunner {
         sessionId: input.input.context.sessionId, originId: mainMessageOrigin(input),
         ...(input.invocationId && new InvocationStore(db).find(input.invocationId) ? { invocationId: input.invocationId } : {}),
         text: primaryOutput.text,
-        allowSilent: resolveMainAllowSilent(db, input.input),
+        // A task-result turn may also end silent once Main sent that Task on in this turn.
+        allowSilent: resolveMainAllowSilent(db, input.input) || (input.input.type === "task_result"
+          && mainSentTaskOnInTurn(db, { sessionId: input.input.context.sessionId, originId: mainMessageOrigin(input), taskId: input.input.result.taskId })),
         actorUserId: requestedByUserIdForServiceEnv(input, db) ?? (input.input.type === "user_messages" ? input.input.messages.at(-1)?.senderUserId : undefined),
       });
     } catch (error) {

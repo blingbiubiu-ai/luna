@@ -8,8 +8,11 @@ export interface ResourceLimits {
 }
 
 export interface WorkerBindTarget {
+  /** The account that issued the binding code. */
   accountId: string;
-  manager: "account" | "platform";
+  manager: "account" | "platform" | "team";
+  /** Set for `team`: the team the Worker serves. */
+  teamId?: string;
 }
 
 /** Single Service-to-Runtime contract for Shadow Worker routing, limits, and binding callbacks. */

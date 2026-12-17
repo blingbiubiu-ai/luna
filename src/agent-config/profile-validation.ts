@@ -35,8 +35,16 @@ export function validateAgentProfileInput(
   const env = { ...(input.env ?? {}) };
   const secrets = { ...(input.secrets ?? {}) };
   const modelProvider = input.modelProvider == null ? undefined : ModelProviderReference.parse(input.modelProvider);
-  if (modelProvider && (input.agentType !== "codex" || ["OPENAI_BASE_URL", "OPENAI_API_KEY", "CODEX_PROVIDER_MODE"].some(key => key in env || (key in secrets && !(key === "OPENAI_API_KEY" && "clear" in secrets[key]!))))) {
-    throw new Error("Worker plugin models require Codex and cannot override gateway URL or credentials");
+  if (modelProvider) {
+    const blockedKeys = input.agentType === "codex"
+      ? ["OPENAI_BASE_URL", "OPENAI_API_KEY", "CODEX_PROVIDER_MODE"]
+      : ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+    const clearableSecretKeys = input.agentType === "codex"
+      ? new Set(["OPENAI_API_KEY"])
+      : new Set(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
+    if (blockedKeys.some(key => key in env || (key in secrets && !(clearableSecretKeys.has(key) && "clear" in secrets[key]!)))) {
+      throw new Error("Worker plugin models cannot override gateway URL or credentials");
+    }
   }
   const customSensitive = new Set(input.customSensitiveKeys ?? []);
   const customNonSensitive = new Set(input.customNonSensitiveKeys ?? []);

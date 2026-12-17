@@ -1,8 +1,8 @@
-import Avatar from "boring-avatars";
-import { BlocksIcon, BotIcon, LogOutIcon, ServerIcon, ShieldCheckIcon, SparklesIcon } from "lucide-react";
+import { BotIcon, UsersRoundIcon, LogOutIcon, ServerIcon, SettingsIcon, ShieldCheckIcon, SparklesIcon } from "lucide-react";
 import type { ComponentType } from "react";
 
 import { LunaBrandIcon } from "@/components/luna-brand-icon";
+import { PersonAvatar } from "@/components/person-avatar";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -16,7 +16,10 @@ import {
   useDashboardMe,
   type DashboardAuthSession,
 } from "@/lib/api";
-import { navigateInApp } from "@/lib/app-history";
+import { appHistory, navigateInApp } from "@/lib/app-history";
+import { destinationOfPath, spaceHref, useSpace, type DashboardSpace } from "@/lib/space";
+import { SpaceSwitcher } from "@/components/space-switcher";
+import { useSyncExternalStore } from "react";
 import { useTranslation } from "@/lib/i18n";
 
 interface RailItem {
@@ -33,49 +36,64 @@ interface RailItem {
  */
 export function PlatformRail({ path }: { readonly path: string }) {
   const me = useDashboardMe();
+  const space = useSpace();
+  const search = useSyncExternalStore(appHistory.subscribe, () => appHistory.location.search, () => "");
   return (
     <PlatformRailView
       path={path}
+      search={search}
       isAdmin={me.data?.isPlatformAdmin === true}
       isSuperAdmin={me.data?.isSuperAdmin === true}
+      {...(space ? { space } : {})}
     />
   );
 }
 
 export function PlatformRailView({
   path,
+  search = "",
   isAdmin,
   isSuperAdmin = false,
+  space,
 }: {
   readonly path: string;
+  readonly search?: string;
+  /** Where 智能体 / 团队 / 模型 / 节点 lead; without one they are the personal space's. */
+  readonly space?: DashboardSpace;
   readonly isAdmin: boolean;
   readonly isSuperAdmin?: boolean;
 }) {
   const { t } = useTranslation();
   const current = path.replace(/\/$/, "") || "/";
-  const agents: RailItem = {
-    title: t("Agents"), href: "/", icon: BotIcon,
-    active: current === "/" || current.startsWith("/agent/"),
-  };
+  const target: DashboardSpace = space ?? { kind: "personal", id: "personal", name: "个人空间", color: { accent: "#748960", ink: "#4f6140" } };
+  const at = destinationOfPath(current, search);
+  const agents: RailItem = { title: t("Agents"), href: "/", icon: BotIcon, active: at === "agents" };
+  const teamHref = spaceHref(target, "team");
+  // The current space's entries. 团队 opens the team list in the personal space; in a team space
+  // 设置 opens the current team's management page for owners and admins only.
   const account: RailItem[] = [
-    { title: "模型", href: "/account/models", icon: SparklesIcon, active: current === "/account/models" },
-    { title: "插件", href: "/account/plugins", icon: BlocksIcon, active: current === "/account/plugins" },
-    { title: t("Workers"), href: "/account/workers", icon: ServerIcon, active: current === "/account/workers" },
+    { title: "模型", href: spaceHref(target, "models")!, icon: SparklesIcon, active: at === "models" },
+    ...(spaceHref(target, "workers") ? [{ title: t("Workers"), href: spaceHref(target, "workers")!, icon: ServerIcon, active: at === "workers" }] : []),
+    ...(teamHref ? [{
+      title: target.kind === "team" ? "设置" : "团队",
+      href: teamHref,
+      icon: target.kind === "team" ? SettingsIcon : UsersRoundIcon,
+      active: at === "team",
+    }] : []),
   ];
   const admin: RailItem | null = isAdmin
     ? { title: "平台管理", href: "/platform", icon: ShieldCheckIcon, active: current === "/platform" || current.startsWith("/platform/") }
     : null;
   return (
     <nav className="luna-rail" aria-label={t("Platform navigation")}>
-      <RailBrand />
+      {/* The Luna brand switches spaces; without a space (tests, early render) it links home. */}
+      {space ? <SpaceSwitcher space={space} path={current} /> : <RailBrand />}
       <div className="luna-rail-separator" />
       <RailLink item={agents} />
       {account.map(item => <RailLink key={item.href} item={item} />)}
-      {admin && <>
-        <div className="luna-rail-separator" />
-        <RailLink item={admin} />
-      </>}
       <div className="flex-1" />
+      {/* Platform administration is not part of any space; it sits with the account. */}
+      {admin && <RailLink item={admin} />}
       <RailUserMenu isAdmin={isAdmin} isSuperAdmin={isSuperAdmin} />
     </nav>
   );
@@ -198,10 +216,7 @@ function UserIdentity({
 }
 
 function UserAvatar({ avatarUrl, name, size }: { readonly avatarUrl: string | null; readonly name: string; readonly size: number }) {
-  if (avatarUrl) {
-    return <img alt={name} className="aspect-square rounded-full object-cover" height={size} src={avatarUrl} width={size} />;
-  }
-  return <Avatar name={name} variant="beam" size={size} />;
+  return <PersonAvatar name={name} url={avatarUrl} size={size} />;
 }
 
 function railUserInfo(session: DashboardAuthSession | undefined): RailUserInfo {

@@ -67,10 +67,10 @@ test("short Native progress retains 300 ordinary entries and one budget notice",
 test("results update existing tools without consuming another display slot, even after the node limit", async () => {
   const entries: Array<NonNullable<OutboundChannelOperation["nativeProgress"]>[number]> = [];
   const toolStarts: Array<NonNullable<OutboundChannelOperation["nativeProgress"]>[number]> = [];
-  for (let g = 0; g < 35; g++) {
+  for (let g = 0; g < 80; g++) {
     entries.push({id: `step-${g}`, text: `阶段 ${g}`});
-    for (let j = 0; j < 9; j++) {
-      const idx = g * 9 + j;
+    for (let j = 0; j < 3; j++) {
+      const idx = g * 3 + j;
       const start = {id:`call-${idx}:start`,toolCallId:`call-${idx}`,toolName:"Bash",toolPhase:"start" as const,text:"执行命令"};
       entries.push(start);
       toolStarts.push(start);
@@ -78,7 +78,7 @@ test("results update existing tools without consuming another display slot, even
   }
   await adapter().send(inbound,{...operation,nativeProgress:entries});
   const startedCount = events().filter(e=>e.event_type === "TOOL_CALL_START").length;
-  expect(startedCount).toBeGreaterThan(250);
+  expect(startedCount).toBeGreaterThan(200);
   const update = {...operation,replyMode:"update_status_card" as const,targetMessageId:"om_progress",nativeProgress:
     toolStarts.slice(0, startedCount).map(e=>({...e,id:e.id.replace(":start",":result"),toolPhase:"result" as const,text:"工具调用已结束"}))};
   await adapter().send(inbound,update);
@@ -87,10 +87,10 @@ test("results update existing tools without consuming another display slot, even
   expect(events().filter(e=>e.content.includes("进度已达到展示上限"))).toHaveLength(1);
   expect(connection.db.select().from(schema.nativeProgressDeliveries).get()!.state.progressBudget?.entries).toBe(300);
 });
-test("caps displayed tools at 10 per reasoning group with an ellipsis and resets after the next message", async () => {
-  const group1 = Array.from({length: 15}, (_, i) => ({id: `g1-${i}:start`, toolCallId: `g1-${i}`, toolName: "Bash", toolTitle: `命令 ${i}`, toolPhase: "start" as const, text: `命令 ${i}`}));
-  const group1Results = Array.from({length: 15}, (_, i) => ({id: `g1-${i}:result`, toolCallId: `g1-${i}`, toolPhase: "result" as const, text: "工具调用已结束"}));
-  const group2 = Array.from({length: 12}, (_, i) => ({id: `g2-${i}:start`, toolCallId: `g2-${i}`, toolName: "Read", toolTitle: `读取 ${i}`, toolPhase: "start" as const, text: `读取 ${i}`}));
+test("caps displayed tools at 3 per reasoning group with an ellipsis and resets after the next message", async () => {
+  const group1 = Array.from({length: 8}, (_, i) => ({id: `g1-${i}:start`, toolCallId: `g1-${i}`, toolName: "Bash", toolTitle: `命令 ${i}`, toolPhase: "start" as const, text: `命令 ${i}`}));
+  const group1Results = Array.from({length: 8}, (_, i) => ({id: `g1-${i}:result`, toolCallId: `g1-${i}`, toolPhase: "result" as const, text: "工具调用已结束"}));
+  const group2 = Array.from({length: 6}, (_, i) => ({id: `g2-${i}:start`, toolCallId: `g2-${i}`, toolName: "Read", toolTitle: `读取 ${i}`, toolPhase: "start" as const, text: `读取 ${i}`}));
   await adapter().send(inbound, {...operation, nativeProgress: [
     ...group1,
     ...group1Results,
@@ -98,14 +98,14 @@ test("caps displayed tools at 10 per reasoning group with an ellipsis and resets
     ...group2,
   ]});
   const starts = events().filter(e => e.event_type === "TOOL_CALL_START").map(e => JSON.parse(e.content) as {title: string; parentMessageId: string});
-  // Group 1: 10 real tools + 1 ellipsis = 11; Group 2: 10 real tools + 1 ellipsis = 11 -> 22 total.
-  expect(starts).toHaveLength(22);
-  expect(starts[10]!.title).toBe("任务处理中");
-  expect(starts[21]!.title).toBe("任务处理中");
-  expect(starts[11]!.title).toBe("读取 0");
-  expect(starts[11]!.parentMessageId).toContain("msg-next");
-  // Group 1 results close only the 10 displayed tools (+ 2 ellipsis tool results).
-  expect(events().filter(e => e.event_type === "TOOL_CALL_RESULT")).toHaveLength(12);
+  // Group 1: 3 real tools + 1 ellipsis = 4; Group 2: 3 real tools + 1 ellipsis = 4 -> 8 total.
+  expect(starts).toHaveLength(8);
+  expect(starts[3]!.title).toBe("任务处理中");
+  expect(starts[7]!.title).toBe("任务处理中");
+  expect(starts[4]!.title).toBe("读取 0");
+  expect(starts[4]!.parentMessageId).toContain("msg-next");
+  // Group 1 results close only the 3 displayed tools (+ 2 ellipsis tool results).
+  expect(events().filter(e => e.event_type === "TOOL_CALL_RESULT")).toHaveLength(5);
 });
 test("native thread snapshots append only new public entries across adapter restart and complete once",async()=>{
   const first = await adapter().send(inbound,operation);
@@ -201,6 +201,7 @@ test("summarizes raw shell command titles at Feishu Native render time while pre
       {id: "c1:start", toolCallId: "c1", toolName: "Bash", toolPhase: "start", toolTitle: "执行 cd /home/luna/nimbus-workspace && bytedcli bits client workflow job get --job-id 123", text: "执行 ..."},
       {id: "c2:start", toolCallId: "c2", toolName: "Bash", toolPhase: "start", toolTitle: "执行 sed -n 1,120p /home/luna/repo/detector.cpp", text: "执行 ..."},
       {id: "c3:start", toolCallId: "c3", toolName: "Bash", toolPhase: "start", toolTitle: "检查 bytedcli 登录状态与脚本", text: "检查 bytedcli 登录状态与脚本"},
+      {id: "step-mid", text: "继续检查"},
       {id: "c4:start", toolCallId: "c4", toolName: "Bash", toolPhase: "start", toolTitle: "执行 mytool --token abc --password 'secret' run", text: "执行 ..."},
     ],
   });

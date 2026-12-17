@@ -21,15 +21,14 @@ List endpoints (`GET /api/sessions`, `GET /api/tasks`, `GET /api/users`, `GET /a
 
 ## Platform Shell
 
-Every page shows a platform rail at the far left: the Luna brand, Agents (`/`; also
-active inside any Agent), the signed-in account's resources — 模型 (`/account/models`),
-插件 (`/account/plugins`) and Workers (`/account/workers`) — then 平台管理
-(`/platform`) only when `GET /api/auth/me` reports `isPlatformAdmin`, and the
-account menu (profile and log out) at the bottom. There is no Agent list page:
+Every page shows a platform rail at the far left: the Luna brand, which switches spaces
+(see Spaces below), Agents (also active inside any Agent), 模型, Workers and 团队 of the current
+space, then at the bottom 平台管理 (`/platform`, only when `GET /api/auth/me` reports
+`isPlatformAdmin`) and the account menu (profile and log out). There is no Agent list page:
 `/` opens the first Agent the user can access, or, when there is none, offers 新建
 Agent. Agent pages (`/agent/*`, Agent router) add a collapsible Agent sidebar beside
-the rail, headed by an Agent switcher (other Agents and 新建 Agent) and grouped into
-运行, 工作空间, 用户与权限 and 运行环境. Account and platform pages show only the rail.
+the rail, headed by an Agent switcher listing the Agents of the current Agent's space (personal or its team; other spaces are reached through the space switcher) and 新建智能体 with an 归属 choice and grouped into
+运行, 工作空间, 用户与权限 and 运行环境; a team member of a team Agent sees only 会话 and 任务. Account and platform pages show only the rail.
 Account pages hold resources shared by all of the account's Agents. The model page
 manages account-level profiles, connection tests, and Provider logins even before any
 Agent exists; once the account has active Agents, activating a default model applies to
@@ -45,11 +44,50 @@ The rail stays mounted across all pages and the Agent router and platform pages 
 one browser history, so rail and sidebar navigation switch content without a page load. Platform pages
 check the administrator flag and the platform APIs enforce that authority themselves.
 
+## Spaces
+
+The Dashboard works in one space at a time: the account's personal space or one of its
+teams ([Teams](teams.md)). The tile at the top of the rail is the space switcher: it shows the current space itself
+(the team's mark in a team space, the Luna mark in the personal space) with an always-visible
+switch badge in its corner, and no name under it (the full name is in the header badge and the
+tooltip). It opens a menu of 个人空间, the
+account's teams with its role in each, the current team's 设置 (for owners and admins), 创建团队 and 全部团队. The space is a
+view choice only (`apps/dashboard/src/lib/space.ts`); the Service authorizes every request.
+
+- **Which space is current.** A page that belongs to a space selects it: a team Agent or
+  `/teams/:id` selects that team, a personal Agent, `/account/*` or the team list `/teams` the personal space. Other
+  pages (`/`, platform pages) keep the last choice, remembered per browser.
+- **Rail entries follow the space.** The rail holds 智能体, 模型, 节点 and 团队 (in the personal space)
+  or 设置 (in a team space, for owners and admins), with 平台管理 (administrators only) at the bottom
+  beside the account menu. 智能体 opens the first Agent of the space (a team without Agents opens its
+  Agent tab for managers, or an empty notice for plain members); 模型 and 节点 open `/account/models`
+  and `/account/workers` in the personal space and the team page's `?tab=models` and
+  `?tab=workers` in a team space. 团队 opens the team list (create, join or leave a team) in the
+  personal space, while 设置 opens the current team's management page (members, Agents, invites and
+  team actions) for team owners and admins only. Plain team members get no 节点 or 设置 entry and are
+  redirected to the team's Agents when visiting `/teams/:id` directly; the switcher menu follows the
+  same visibility. Switching space keeps the same kind of page when available, falling back to 智能体.
+- **The space is visible everywhere.** Each space has a colour (personal: Luna green; teams:
+  a palette colour chosen from the team id) used for the switcher mark, the active rail
+  indicator, a line along the top of the page header and a space badge beside the header
+  actions. Agent breadcrumbs start with the Agent's team or 个人空间. Pages that belong to no
+  space (platform, invites) show no badge.
+- **Team spaces colour the chrome.** The personal space keeps the neutral Luna chrome; a team
+  space washes the rail and the Agent sidebar in a light tint of its colour and thickens the
+  header line, so coloured or not tells personal from team and the hue tells which team. The
+  Agent sidebar starts with a space band (the team and your role there, linking to the team, or
+  个人空间 · 仅你可见), and switching space shows a short 已切换到 … toast.
+- New Agents default to the current space when the account may create Agents there.
+- Chinese UI text calls an Agent 智能体; English UI text and identifiers keep "Agent".
+
 ## Plugins View
 
 Plugin installation is a console section: 插件管理 (`/platform/plugins`, detail at
-`/platform/plugins/:pluginId`) for platform administrators. The account 插件 page only
-enables and configures already-installed plugins for the account.
+`/platform/plugins/:pluginId`) for platform administrators. Users have no plugin page: the
+former `/account/plugins` address opens the model page. Model providers contributed by
+plugins appear on the model page's 模型账号 card; 管理账号 / 去登录 open a side panel
+(`?modelAccount=1`) where the owner signs in, refreshes the catalog or signs out, and a
+provider's browser authorization returns to the same panel (`?modelLogin=`).
 
 The platform plugin page presents a searchable list of compact plugin cards and an overview
 of available, running, and pending-restart counts. Running state comes from

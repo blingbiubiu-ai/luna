@@ -21,8 +21,16 @@ function safePath(root: string, name: string): string {
   return path;
 }
 
+export type ModelProtocol = "responses" | "anthropic";
+
+function validProtocols(protocols: unknown): protocols is ModelProtocol[] {
+  return Array.isArray(protocols) && protocols.length > 0
+    && new Set(protocols).size === protocols.length
+    && protocols.every((p) => p === "responses" || p === "anthropic");
+}
+
 /** Verify every asset before writing anything; a changed immutable cache fails closed. */
-export function installModelRelease(dataRoot: string, raw: unknown): { entrypoint: string; release: WorkerModelRelease } {
+export function installModelRelease(dataRoot: string, raw: unknown): { entrypoint: string; protocols: ModelProtocol[]; release: WorkerModelRelease } {
   const release = WorkerModelRelease.parse(raw);
   const checksums = JSON.parse(release.checksums) as { schemaVersion: number; files: { path: string; sha256: string }[] };
   if (hash(JSON.stringify(sortJson(checksums))) !== release.releaseSha256) throw new ExecutionError(422, "model_release_checksum_invalid");
@@ -44,9 +52,10 @@ export function installModelRelease(dataRoot: string, raw: unknown): { entrypoin
     contents.set(file.path, bytes);
   }
   const manifest = JSON.parse(contents.get("manifest.json")?.toString() ?? "null");
+  const matchedProvider = manifest?.workerModelProviders?.find((p: { id: string; entrypoint: string; protocols: unknown }) =>
+    p.id === release.providerId && p.entrypoint === release.entrypoint && validProtocols(p.protocols));
   if (manifest?.id !== release.pluginId || manifest?.agentScopeVersion !== 2
-    || !manifest.workerModelProviders?.some((p: { id: string; entrypoint: string; protocols: string[] }) =>
-      p.id === release.providerId && p.entrypoint === release.entrypoint && p.protocols.length === 1 && p.protocols[0] === "responses")
+    || !matchedProvider
     || !contents.has(release.entrypoint) || !contents.has("plugin.js") || !contents.has("package.json")) {
     throw new ExecutionError(422, "model_release_manifest_invalid");
   }
@@ -63,5 +72,5 @@ export function installModelRelease(dataRoot: string, raw: unknown): { entrypoin
       writeFileSync(path, bytes, { flag: "wx", mode: 0o400 });
     }
   }
-  return { entrypoint, release };
+  return { entrypoint, protocols: matchedProvider.protocols as ModelProtocol[], release };
 }

@@ -56,7 +56,7 @@ import {
   stopAgentRuntime,
 } from "../../src";
 import { AccessTokenService } from "../../src/server/auth/access-token-service";
-import { AccountStore } from "../../src/identity/account-store";
+import { AccountStore, SUPER_ADMIN_ACCOUNT_ID } from "../../src/identity/account-store";
 import { normalizedInboundFromDirectCallForTest } from "./support/direct-call-inbound-adapter";
 import { createDeterministicMainRunner } from "./test-main-runner";
 
@@ -724,12 +724,8 @@ describe("agent runtime package shell", () => {
         nextActions: [],
       });
       expect(taskResults[0]?.conclusion).toBeUndefined();
-      expect(taskResults[0]?.evidenceSummary).toContain(
-        "Started mock runner.",
-      );
-      expect(taskResults[0]?.evidenceSummary).toContain(
-        "Completed mock runner.",
-      );
+      // Evidence carries runner steps and failures only; lifecycle started/completed events are not evidence.
+      expect(taskResults[0]?.evidenceSummary).toEqual([]);
       expect(taskResults[0]?.artifactIds).toContain(
         reportArtifact?.id,
       );
@@ -1697,12 +1693,10 @@ describe("agent runtime package shell", () => {
             headers: { cookie },
           }),
         );
-        // Channels belong to Agents: without an Agent scope only a platform administrator sees them.
-        const ordinary = await status();
-        expect(ordinary.status).toBe(200);
-        expect(await ordinary.json()).toMatchObject({ status: "ok", channels: [] });
+        // Dashboard-token login is the built-in super administrator, which sees every channel.
+        // Non-administrator scoping is covered by runtime-status-scope.test.ts.
         const session = await (await server.app.fetch(new Request("http://luna.test/api/auth/session", { headers: { cookie } }))).json() as { account: { id: string } };
-        fixturePlatformAdmin(statusDb.db, session.account.id);
+        expect(session.account.id).toBe(SUPER_ADMIN_ACCOUNT_ID);
         const response = await status();
 
         expect(response.status).toBe(200);
@@ -2519,6 +2513,111 @@ describe("agent runtime lifecycle boundaries", () => {
                 open_id: "ou_reporter_1",
                 user_id: "user_reporter_1",
                 union_id: "on_reporter_1",
+                tenant_key: "tenant-mention",
+              },
+            }),
+          }),
+        ],
+      }),
+    ]);
+  });
+
+  test("Feishu message channel enables WS liveness watchdog and handshake timeout", () => {
+    const channel = new FeishuMessageChannel(
+      "test-feishu-ws-timeouts",
+      {
+        chatId: "chat-id",
+        appId: "cli_0000000000000000",
+        appSecret: "app-secret",
+      },
+    );
+    const inboundClient = (
+      channel as unknown as {
+        _inboundClient: {
+          pingTimeoutSec?: number;
+          handshakeTimeoutMs?: number;
+        };
+      }
+    )._inboundClient;
+    expect(inboundClient.pingTimeoutSec).toBe(15);
+    expect(inboundClient.handshakeTimeoutMs).toBe(15_000);
+  });
+
+  test("Feishu message channel accepts null provider ids from apps without user_id scope", async () => {
+    const channel = new FeishuMessageChannel(
+      "test-feishu",
+      {
+        chatId: "chat-id",
+        appId: "cli_0000000000000000",
+        appSecret: "app-secret",
+      },
+    );
+    const inboundMessages: NormalizedInboundMessage[] = [];
+    (channel as unknown as { _client: unknown })._client = {
+      im: {
+        v1: {
+          messageReaction: {
+            async create(): Promise<unknown> {
+              return { data: { reaction_id: "reaction-1" } };
+            },
+          },
+        },
+      },
+    };
+    await channel.subscribeInbound(async (message) => {
+      inboundMessages.push(message);
+    });
+
+    await (
+      channel as unknown as {
+        _handleMessageReceive(input: unknown): Promise<void>;
+      }
+    )._handleMessageReceive({
+      sender: {
+        sender_id: {
+          open_id: "ou_user_1",
+          user_id: null,
+          union_id: "on_user_1",
+        },
+        sender_type: "user",
+        tenant_key: "tenant-1",
+      },
+      message: {
+        message_id: "om_message_null_ids",
+        create_time: "1780370000000",
+        chat_id: "oc_chat_1",
+        chat_type: "group",
+        message_type: "text",
+        mentions: [
+          {
+            key: "@_user_1",
+            id: { open_id: "ou_reporter_1", user_id: null, union_id: null },
+            name: "Reporter",
+            tenant_key: "tenant-mention",
+          },
+        ],
+        content: JSON.stringify({ text: "@_user_1 在吗" }),
+      },
+    });
+
+    expect(inboundMessages).toEqual([
+      expect.objectContaining({
+        id: "om_message_null_ids",
+        sender: expect.objectContaining({
+          externalId: "ou_user_1",
+          providerIds: {
+            open_id: "ou_user_1",
+            union_id: "on_user_1",
+            tenant_key: "tenant-1",
+          },
+        }),
+        text: "@Reporter 在吗",
+        mentions: [
+          expect.objectContaining({
+            target: expect.objectContaining({
+              externalId: "ou_reporter_1",
+              providerIds: {
+                open_id: "ou_reporter_1",
                 tenant_key: "tenant-mention",
               },
             }),
@@ -4307,74 +4406,6 @@ describe("agent runtime lifecycle boundaries", () => {
     }
   });
 
-  test("Feishu message channel updates the final card without inline images after upload retries fail", async () => {
-    const previousHome = config.paths.home;
-    const testHome = mkdtempSync(join(tmpdir(), "luna-feishu-image-fallback-"));
-    const imagePath = join(testHome, "result.png");
-    writeFileSync(imagePath, "image-bytes");
-    setLunaHome(testHome);
-    const channel = new FeishuMessageChannel("test-feishu", {
-      chatId: "chat-id",
-      appId: "cli_0000000000000000",
-      appSecret: "app-secret",
-    });
-    let uploadAttempts = 0;
-    const patches: unknown[] = [];
-    (channel as unknown as { _client: unknown })._client = {
-      im: {
-        v1: {
-          image: {
-            async create(): Promise<unknown> {
-              uploadAttempts += 1;
-              throw new Error("The socket connection was closed unexpectedly");
-            },
-          },
-        },
-        message: {
-          async patch(input: unknown): Promise<unknown> {
-            patches.push(input);
-            return {};
-          },
-        },
-      },
-    };
-
-    try {
-      await channel.send(
-        feishuInboundForChannel({
-          id: "om_image_fallback",
-          channelType: "feishu",
-          channelId: "test-feishu",
-          groupId: "oc_chat_1",
-          threadId: "omt_thread_1",
-          senderUserId: "ou_user_1",
-          text: "给我图片",
-        }),
-        {
-          replyMode: "update_status_card",
-          targetMessageId: "om_status_card",
-          sessionId: "session-1",
-          assetBasePath: testHome,
-          content: `最终正文\n\n![截图](${imagePath})`,
-          statusCardState: "terminal",
-          statusCard: {
-            taskId: "session-1",
-            title: "工作会话",
-            summary: "最终正文",
-            status: "completed",
-          },
-        },
-      );
-      expect(uploadAttempts).toBe(3);
-      expect(patches).toHaveLength(1);
-      expect(JSON.stringify(patches[0])).toContain("最终正文");
-      expect(JSON.stringify(patches[0])).not.toContain('"tag":"img"');
-    } finally {
-      setLunaHome(previousHome);
-      rmSync(testHome, { recursive: true, force: true });
-    }
-  });
-
   test("Feishu message channel sends channel image replies as post messages", async () => {
     const previousHome = config.paths.home;
     const testHome = mkdtempSync(join(tmpdir(), "luna-feishu-channel-image-"));
@@ -4701,285 +4732,6 @@ describe("agent runtime lifecycle boundaries", () => {
       displayName: "Monkey King",
       avatarUrl: "https://avatar.example/bot.png",
       providerIds: { open_id: "ou_bot" },
-    });
-  });
-
-  test("Feishu message channel keeps status card thread replies interactive", async () => {
-    const channel = new FeishuMessageChannel(
-      "test-feishu",
-      {
-        chatId: "chat-id",
-        appId: "cli_0000000000000000",
-        appSecret: "app-secret",
-      },
-    );
-    const replies: unknown[] = [];
-    (channel as unknown as { _client: unknown })._client = {
-      im: {
-        message: {
-          async reply(input: unknown): Promise<unknown> {
-            replies.push(input);
-            return { data: { message_id: "reply-1" } };
-          },
-        },
-      },
-    };
-
-    await channel.send(
-      feishuInboundForChannel({
-        id: "om_message_1",
-        channelType: "feishu",
-        channelId: "test-feishu",
-        groupId: "oc_chat_1",
-        senderUserId: "ou_user_1",
-        text: "帮忙排查",
-      }),
-      {
-        replyMode: "reply_in_thread",
-        targetMessageId: "om_message_1",
-        statusCardState: "active",
-        content: "已收到，正在准备排查。",
-      },
-    );
-
-    expect(replies).toHaveLength(1);
-    expect(replies[0]).toMatchObject({
-      path: { message_id: "om_message_1" },
-      data: {
-        msg_type: "interactive",
-        reply_in_thread: true,
-      },
-    });
-  });
-
-  test("Feishu message channel preserves status card semantics for thread replies and patches", async () => {
-    const testHome = mkdtempSync(join(tmpdir(), "luna-terminal-status-card-test-"));
-    const previousHome = homedir() ? join(homedir(), ".luna") : testHome;
-    writeFileSync(
-      join(testHome, "config.yaml"),
-      "{}\n",
-    );
-    setLunaHome(testHome);
-    reloadConfig();
-    const channel = new FeishuMessageChannel(
-      "test-feishu",
-      {
-        chatId: "chat-id",
-        appId: "cli_0000000000000000",
-        appSecret: "app-secret",
-      },
-    );
-    const replies: unknown[] = [];
-    const patches: unknown[] = [];
-    (channel as unknown as { _client: unknown })._client = {
-      im: {
-        message: {
-          async reply(input: unknown): Promise<unknown> {
-            replies.push(input);
-            return { data: { message_id: "reply-1" } };
-          },
-          async patch(input: unknown): Promise<unknown> {
-            patches.push(input);
-            return { data: { message_id: "reply-1" } };
-          },
-        },
-      },
-    };
-
-    try {
-      await channel.send(
-        feishuInboundForChannel({
-          id: "om_message_1",
-          channelType: "feishu",
-          channelId: "test-feishu",
-          groupId: "oc_chat_1",
-          senderUserId: "ou_user_1",
-          text: "给我最终结论",
-        }),
-        {
-          replyMode: "reply_in_thread",
-          targetMessageId: "om_message_1",
-          statusCardState: "terminal",
-          statusCard: {
-            taskId: "session-1",
-            status: "completed",
-            hideHeader: true,
-          },
-          content: "最终正文",
-        },
-      );
-
-      const reply = replies[0] as {
-        readonly data: { readonly content: string };
-      };
-      const card = JSON.parse(reply.data.content) as {
-        readonly body: {
-          readonly elements: readonly {
-            readonly tag: string;
-            readonly content?: string;
-          }[];
-        };
-      };
-      expect(card.body.elements).toContainEqual({
-        tag: "markdown",
-        content: "最终正文",
-      });
-      expect(
-        card.body.elements.some((element) => element.tag === "collapsible_panel"),
-      ).toBe(false);
-
-      await channel.send(
-        feishuInboundForChannel({
-          id: "om_message_1",
-          channelType: "feishu",
-          channelId: "test-feishu",
-          groupId: "oc_chat_1",
-          senderUserId: "ou_user_1",
-          text: "继续处理",
-        }),
-        {
-          replyMode: "update_status_card",
-          targetMessageId: "reply-1",
-          statusCardState: "active",
-          statusCard: {
-            taskId: "session-1",
-            status: "running",
-            hideHeader: true,
-          },
-          statusCardSteps: ["步骤一"],
-          content: "处理中正文",
-        },
-      );
-
-      const patch = patches[0] as {
-        readonly data: { readonly content: string };
-      };
-      const patchedCard = JSON.parse(patch.data.content) as {
-        readonly body: {
-          readonly elements: readonly {
-            readonly tag: string;
-            readonly content?: string;
-            readonly elements?: readonly {
-              readonly text?: { readonly content?: string };
-            }[];
-          }[];
-        };
-      };
-      expect(patchedCard.body.elements).toContainEqual({
-        tag: "markdown",
-        content: "处理中正文",
-      });
-      expect(patchedCard.body.elements[0]?.elements).toMatchObject([
-        { text: { content: "步骤一" } },
-      ]);
-    } finally {
-      setLunaHome(previousHome);
-      try {
-        reloadConfig();
-      } catch {
-        // The default user-level config is optional in tests.
-      }
-      rmSync(testHome, { recursive: true, force: true });
-    }
-  });
-
-  test("Feishu message channel keeps status card channel messages interactive without steps", async () => {
-    const channel = new FeishuMessageChannel(
-      "test-feishu",
-      {
-        chatId: "chat-id",
-        appId: "cli_0000000000000000",
-        appSecret: "app-secret",
-      },
-    );
-    const replies: unknown[] = [];
-    (channel as unknown as { _client: unknown })._client = {
-      im: {
-        message: {
-          async reply(input: unknown): Promise<unknown> {
-            replies.push(input);
-            return { data: { message_id: "reply-1" } };
-          },
-        },
-      },
-    };
-
-    await channel.send(
-      feishuInboundForChannel({
-        id: "om_message_1",
-        channelType: "feishu",
-        channelId: "test-feishu",
-        groupId: "oc_chat_1",
-        senderUserId: "ou_user_1",
-        text: "帮忙排查",
-      }),
-      {
-        replyMode: "channel_message",
-        targetMessageId: "om_message_1",
-        statusCardState: "active",
-        content: "正在处理…",
-      },
-    );
-
-    expect(replies).toHaveLength(1);
-    expect(replies[0]).toMatchObject({
-      path: { message_id: "om_message_1" },
-      data: {
-        msg_type: "interactive",
-      },
-    });
-  });
-
-  test("Feishu message channel can route test-injected channel status cards to a real reply target", async () => {
-    const channel = new FeishuMessageChannel(
-      "test-feishu",
-      {
-        chatId: "chat-id",
-        appId: "cli_0000000000000000",
-        appSecret: "app-secret",
-      },
-    );
-    const replies: unknown[] = [];
-    (channel as unknown as { _client: unknown })._client = {
-      im: {
-        message: {
-          async reply(input: unknown): Promise<unknown> {
-            replies.push(input);
-            return { data: { message_id: "reply-1" } };
-          },
-        },
-      },
-    };
-
-    await channel.send(
-      feishuInboundForChannel({
-        id: "sim-injected-message",
-        channelType: "feishu",
-        channelId: "test-feishu",
-        groupId: "oc_chat_1",
-        threadId: "om_root_message_1",
-        rootMessageId: "om_root_message_1",
-        senderUserId: "ou_user_1",
-        text: "注入测试",
-        rawPayload: {
-          lunaTestInject: {
-            replyTargetMessageId: "om_root_message_1",
-          },
-        },
-      }),
-      {
-        replyMode: "channel_message",
-        statusCardState: "active",
-        content: "正在处理…",
-      },
-    );
-
-    expect(replies).toHaveLength(1);
-    expect(replies[0]).toMatchObject({
-      path: { message_id: "om_root_message_1" },
-      data: {
-        msg_type: "interactive",
-      },
     });
   });
 

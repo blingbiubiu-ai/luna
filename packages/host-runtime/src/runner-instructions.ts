@@ -7,20 +7,14 @@ import {
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
+import type { RunnerSoul } from "@luna/runner-protocol";
+
 import { dataBlock, joinBlocks, promptBlock } from "./prompt-blocks";
 
+export type { RunnerSoul };
 
 export type RunnerInstructionKind = "main" | "task";
 export type RunnerInstructionAdapter = "claude" | "codex";
-
-/** Who this Shadow is, rendered first in every instruction file. Read from Service, never from files. */
-export interface RunnerSoul {
-  readonly name: string;
-  readonly agent: string;
-  readonly owner: { readonly id: string; readonly name: string };
-  /** Bodies of the Shadow's persona entries, oldest first; empty means the default persona. */
-  readonly persona: readonly string[];
-}
 
 export interface EnsureRunnerWorkspaceInstructionFilesInput {
   readonly home: string;
@@ -87,6 +81,11 @@ const LAYOUT: Record<RunnerInstructionKind, readonly Section[]> = {
   ],
 };
 
+/** How a team Agent treats its team; data, not a rule file, since personal Agents never need it. */
+const TEAM_NOTE = "You belong to the `team` named above; `owner` manages you on its behalf. A sender with a `team` role is a colleague; " +
+  "one without may still be an unlinked colleague. A team role grants nothing: approvals still go privately to `owner`, and " +
+  "permissions come from `owner` and the rules.";
+
 function _soulBlock(soul: RunnerSoul): string {
   let persona = "", used = 0;
   for (const body of soul.persona.map((text) => text.trim()).filter(Boolean)) {
@@ -98,7 +97,9 @@ function _soulBlock(soul: RunnerSoul): string {
     used += body.length;
   }
   const { persona: _, ...who } = soul;
-  return dataBlock("soul", { json: who, text: persona || DEFAULT_PERSONA });
+  // Only a team Agent needs this, so it lives here rather than in every instruction file.
+  const team = soul.team ? `\n\n${TEAM_NOTE}` : "";
+  return dataBlock("soul", { json: who, text: (persona || DEFAULT_PERSONA) + team });
 }
 
 /** Renders the instruction file for one runner kind. Exported for size checks. */

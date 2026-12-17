@@ -62,7 +62,7 @@ export interface TaskResultCardOperation {
   readonly status?: string;
 }
 
-export type StatusCardStyle = "card" | "native";
+export type StatusCardStyle = "native";
 export interface NativeProgressEntry {
   readonly id: string;
   readonly text: string;
@@ -127,6 +127,8 @@ export interface OutboundChannelOperation {
   /** Addresses in the sending channel, in reply mention block order. */
   readonly inlineMentions?: readonly string[];
   readonly assetBasePath?: string;
+  /** Optional subtle source attribution rendered at the bottom of outbound cards/messages. */
+  readonly sourceFooter?: string;
   readonly content: string;
 }
 

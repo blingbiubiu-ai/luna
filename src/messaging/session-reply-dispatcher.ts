@@ -65,7 +65,7 @@ export class SessionReplyDispatcher {
     const locks = active.get(this.db) ?? new Map<string, Promise<OutboundChannelOperation>>();
     active.set(this.db, locks);
     // Reject conflicting payloads even while another caller is delivering the first payload.
-    const rawSignature = JSON.stringify({ content: operation.content, ...(operation.reply ? { reply: operation.reply } : {}), replyMode: operation.replyMode,
+    const rawSignature = JSON.stringify({ content: operation.content, ...(operation.reply ? { reply: operation.reply } : {}), ...(operation.sourceFooter ? { sourceFooter: operation.sourceFooter } : {}), replyMode: operation.replyMode,
       targetMessageId: operation.targetMessageId, statusCard: operation.statusCard, statusCardSteps: operation.statusCardSteps,
       ...(operation.statusCardStyle === "native" ? {statusCardStyle: operation.statusCardStyle, nativeProgress: operation.nativeProgress} : {}),
       progressUpdate:operation.progressUpdate,

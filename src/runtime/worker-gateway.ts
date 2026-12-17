@@ -32,6 +32,18 @@ export interface WorkerUpgradeRequest {
 const MAX_STREAMS_PER_WORKER = 32;
 const STREAM_ATTACH_TIMEOUT_MS = 15000;
 const MAX_PENDING_STREAM_BYTES = 1024 * 1024;
+const AUTO_UPGRADE_COOLDOWN_MS = 5 * 60_000;
+const AUTO_UPGRADE_MAX_ATTEMPTS = 2;
+interface AutoUpgradeRecord {
+  targetVersion: string;
+  attempts: number;
+  lastAttemptAt: number;
+  inFlight: boolean;
+}
+export interface WorkerGatewayOptions {
+  readonly releaseManifest?: () => ReturnType<typeof getWorkerReleaseManifest>;
+  readonly autoUpgradeCooldownMs?: number;
+}
 interface StreamState {
   workerId: string; tokenHash: string; handlers: ContainerStreamHandlers; timer: ReturnType<typeof setTimeout>;
   queue: Uint8Array[]; queuedBytes: number; size?: { cols: number; rows: number }; socket?: ServerWebSocket<WorkerStreamSocketData>; endReason?: string;
@@ -68,7 +80,18 @@ const healthSchema = z.object({
 export class WorkerGateway {
   private sockets = new Map<string, ServerWebSocket<WorkerSocketData>>();
   private streams = new Map<string, StreamState>();
-  constructor(private db: SqlDatabase, readonly scheduler: RuntimeScheduler, private readonly resourceSource?: WorkerResourceSource, private readonly resolver?: Pick<PlacementResolver, "onBound">) {
+  private autoUpgrades = new Map<string, AutoUpgradeRecord>();
+  private readonly releaseManifest: () => ReturnType<typeof getWorkerReleaseManifest>;
+  private readonly autoUpgradeCooldownMs: number;
+  constructor(
+    private db: SqlDatabase,
+    readonly scheduler: RuntimeScheduler,
+    private readonly resourceSource?: WorkerResourceSource,
+    private readonly resolver?: Pick<PlacementResolver, "onBound">,
+    options?: WorkerGatewayOptions,
+  ) {
+    this.releaseManifest = options?.releaseManifest ?? getWorkerReleaseManifest;
+    this.autoUpgradeCooldownMs = options?.autoUpgradeCooldownMs ?? AUTO_UPGRADE_COOLDOWN_MS;
     db.exec("CREATE TABLE IF NOT EXISTS worker_bind_codes(hash TEXT PRIMARY KEY,expires INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS worker_bindings(worker_id TEXT PRIMARY KEY,token_hash TEXT UNIQUE NOT NULL,revoked INTEGER NOT NULL DEFAULT 0)");
     // Binding codes expire after ten minutes; the former per-Agent target table is discarded.
     db.exec(`DROP TABLE IF EXISTS worker_bind_targets;
@@ -82,6 +105,9 @@ export class WorkerGateway {
     if (!bindCols.some(col => col.name === "mode")) {
       db.exec("ALTER TABLE worker_bind_accounts ADD COLUMN mode TEXT NOT NULL DEFAULT 'account'");
     }
+    if (!bindCols.some(col => col.name === "team_id")) {
+      db.exec("ALTER TABLE worker_bind_accounts ADD COLUMN team_id TEXT");
+    }
     // One-shot migration from legacy hosted pool naming to unified manager naming.
     db.exec(`UPDATE worker_owners SET owner_user_id = 'platform' WHERE owner_user_id = 'platform:hosted';
       UPDATE worker_bind_accounts SET mode = 'platform' WHERE mode = 'hosted';`);
@@ -92,8 +118,8 @@ export class WorkerGateway {
     transaction(this.db, () => {
       this.db.prepare("DELETE FROM worker_bind_codes WHERE expires<=?").run(Date.now());
       this.db.prepare("INSERT INTO worker_bind_codes VALUES (?,?)").run(hash, expiresAt);
-      this.db.prepare("INSERT INTO worker_bind_accounts (hash, account_id, mode) VALUES (?,?,?)")
-        .run(hash, target.accountId, target.manager);
+      this.db.prepare("INSERT INTO worker_bind_accounts (hash, account_id, mode, team_id) VALUES (?,?,?,?)")
+        .run(hash, target.accountId, target.manager, target.manager === "team" ? target.teamId ?? null : null);
     });
     return { code, expiresAt };
   }
@@ -158,29 +184,36 @@ export class WorkerGateway {
         const existingWorkerId = request.headers.has("authorization") ? this.authenticate(request) : undefined;
         const result = transaction(this.db, () => {
           const hash = digest(input.code);
-          const rawTarget = this.db.prepare("SELECT account_id AS accountId, mode FROM worker_bind_accounts WHERE hash=?")
-            .get(hash) as { accountId: string; mode?: string } | undefined;
+          const rawTarget = this.db.prepare("SELECT account_id AS accountId, mode, team_id AS teamId FROM worker_bind_accounts WHERE hash=?")
+            .get(hash) as { accountId: string; mode?: string; teamId?: string | null } | undefined;
           const row = this.db.prepare("DELETE FROM worker_bind_codes WHERE hash=? AND expires>? RETURNING hash").get(hash, Date.now());
           if (!row || !rawTarget) throw new ExecutionError(401, "binding_code_invalid_or_expired");
-          const target: WorkerBindingTarget = { accountId: rawTarget.accountId, manager: rawTarget.mode === "platform" ? "platform" : "account" };
+          const target: WorkerBindingTarget = rawTarget.mode === "team" && rawTarget.teamId
+            ? { accountId: rawTarget.accountId, manager: "team", teamId: rawTarget.teamId }
+            : { accountId: rawTarget.accountId, manager: rawTarget.mode === "platform" ? "platform" : "account" };
+          // Runtime records who manages each Worker: the platform, a team (`team:<id>`), or an account.
+          const ownerName = target.manager === "platform" ? PLATFORM_MANAGER : target.manager === "team" ? `team:${target.teamId}` : target.accountId;
           if (!this.resolver) throw new ExecutionError(503, "worker_assignment_unavailable");
           if (existingWorkerId) {
             const owner = this.owner(existingWorkerId);
             // The shared local Worker is authorized by Service's assignment policy;
             // its first binding owner does not exclude other platform administrators.
             const allowedPlatformRebind = target.manager === "platform" && (owner === PLATFORM_MANAGER || owner === target.accountId);
-            if (!allowedPlatformRebind && owner !== target.accountId && !this.isLocal(existingWorkerId))
+            // A team Worker stays with its team; an account may hand its own Worker to a team.
+            const allowedTeamRebind = target.manager === "team" && (owner === ownerName || owner === target.accountId);
+            if (target.manager === "team" && !allowedTeamRebind) throw new ExecutionError(403, "worker_access_denied");
+            if (!allowedPlatformRebind && !allowedTeamRebind && owner !== target.accountId && !this.isLocal(existingWorkerId))
               throw new ExecutionError(403, "worker_access_denied");
             if (owner === undefined) {
-              this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(existingWorkerId, target.manager === "platform" ? PLATFORM_MANAGER : target.accountId);
-            } else if (target.manager === "platform" && owner !== PLATFORM_MANAGER && !this.isLocal(existingWorkerId)) {
-              this.db.prepare("UPDATE worker_owners SET owner_user_id=? WHERE worker_id=?").run(PLATFORM_MANAGER, existingWorkerId);
+              this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(existingWorkerId, ownerName);
+            } else if ((target.manager === "platform" || target.manager === "team") && owner !== ownerName && !this.isLocal(existingWorkerId)) {
+              this.db.prepare("UPDATE worker_owners SET owner_user_id=? WHERE worker_id=?").run(ownerName, existingWorkerId);
             }
             this.resolver.onBound(target, existingWorkerId);
             return { workerId: existingWorkerId };
           }
           const workerId = randomUUID(); const token = randomBytes(32).toString("base64url"); this.register(workerId, token);
-          this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(workerId, target.manager === "platform" ? PLATFORM_MANAGER : target.accountId);
+          this.db.prepare("INSERT INTO worker_owners VALUES (?,?)").run(workerId, ownerName);
           this.resolver.onBound(target, workerId);
           return { workerId, token, runtimeId: this.scheduler.config.runtimeId, projectId: this.scheduler.config.sharedProject?.projectId ?? "shared" };
         });
@@ -219,7 +252,9 @@ export class WorkerGateway {
       if (value.type === "heartbeat") {
         const health = healthSchema.parse(value.health); if (health.workerId !== ws.data.workerId) throw new Error("Identity mismatch");
         this.scheduler.workers.heartbeat(ws.data.workerId, health);
-        ws.send(JSON.stringify({ type: "desired", protocolVersion: 2 })); return;
+        ws.send(JSON.stringify({ type: "desired", protocolVersion: 2 }));
+        this.maybeAutoUpgradeWorker(ws.data.workerId, health);
+        return;
       }
       if (value.type === "events") {
         const binding = this.scheduler.binding(Id.parse(value.jobId));
@@ -235,6 +270,8 @@ export class WorkerGateway {
     for (const [id, stream] of this.streams) if (stream.workerId === ws.data.workerId && !stream.socket) this.finishStream(id, "worker_disconnected");
     if (this.sockets.get(ws.data.workerId) !== ws) return;
     this.sockets.delete(ws.data.workerId); if (ws.data.channel) this.scheduler.workers.detach(ws.data.workerId, ws.data.channel);
+    const upgrade = this.autoUpgrades.get(ws.data.workerId);
+    if (upgrade) upgrade.inFlight = false;
   }
   /** Ask a Worker to open a terminal/VNC stream; its bytes arrive on a dedicated Worker data socket. */
   openStream(workerId: string, request: ContainerStreamRequest, handlers: ContainerStreamHandlers): ContainerStreamHandle {
@@ -323,6 +360,47 @@ export class WorkerGateway {
       throw new ExecutionError(409, "worker_upgrade_unsupported");
     }
     return this.scheduler.workers.client(id).call("POST", "/v1/upgrade", request, AbortSignal.timeout(15000));
+  }
+  /**
+   * Automatically upgrade idle managed remote Workers whose binary version lags behind the
+   * Service's published `luna-worker.js` bundle. Never pulls Docker images and never interrupts
+   * running Jobs; enforces per-version cooldown and attempt cap to avoid restart loops.
+   */
+  private maybeAutoUpgradeWorker(workerId: string, health: z.infer<typeof healthSchema>): void {
+    if (!health.managedBinary || !health.capabilities?.includes(WORKER_UPGRADE_CAPABILITY)) return;
+    if (health.occupied > 0) return;
+    const upgradeState = health.upgrade?.state;
+    if (upgradeState && upgradeState !== "idle" && upgradeState !== "succeeded" && upgradeState !== "failed") return;
+    const manifest = this.releaseManifest();
+    const targetVersion = manifest.worker.available ? manifest.worker.version : undefined;
+    if (!targetVersion) return;
+    if (health.workerVersion === targetVersion) {
+      this.autoUpgrades.delete(workerId);
+      return;
+    }
+    const live = this.list().find(item => item.workerId === workerId);
+    if (!live || !live.connected || live.revoked || live.draining) return;
+
+    const now = Date.now();
+    const prior = this.autoUpgrades.get(workerId);
+    const record: AutoUpgradeRecord = prior && prior.targetVersion === targetVersion
+      ? prior
+      : { targetVersion, attempts: 0, lastAttemptAt: 0, inFlight: false };
+    if (record.inFlight) return;
+    if (record.attempts >= AUTO_UPGRADE_MAX_ATTEMPTS) return;
+    if (record.lastAttemptAt > 0 && now - record.lastAttemptAt < this.autoUpgradeCooldownMs) return;
+
+    record.inFlight = true;
+    record.attempts += 1;
+    record.lastAttemptAt = now;
+    this.autoUpgrades.set(workerId, record);
+
+    void this.upgradeWorker(workerId, { upgradeWorker: true, upgradeImage: false })
+      .catch(() => { /* Retry subject to cooldown and attempt cap. */ })
+      .finally(() => {
+        const current = this.autoUpgrades.get(workerId);
+        if (current && current.targetVersion === targetVersion) current.inFlight = false;
+      });
   }
   close() {
     for (const id of [...this.streams.keys()]) this.finishStream(id, "service_stopping");

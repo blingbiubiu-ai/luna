@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 
 import type { DrizzleDB } from "@/data";
-import { accountPluginConfigs, channelConfigs, lunaAgents } from "@/data/schema";
+import { channelConfigs, lunaAgents } from "@/data/schema";
 import { assertDatabaseBaseline } from "@/data/schema-baseline";
 import { resolveMigrationsFolder } from "@/data/data-connection";
 import { readOption } from "@luna/cli-support/options";
@@ -28,7 +28,6 @@ interface OldBinding { shadow_id: string; channel_config_id: string }
 interface OldProfile { id: string; agent_id: string; name: string; agent_type: string }
 interface OldRevision { id: string; profile_id: string; revision_number: number; model: string; resume_on_model_change: number; env_json: string; validation_state: string }
 interface OldSecret { env_key: string; ciphertext: string; nonce: string; auth_tag: string; algorithm: string; key_version: number; credential_identity: string }
-interface OldPlugin { agent_id: string; plugin_id: string; revision: string; enabled: number; config_json: string; secrets_json: string }
 
 /**
  * Copies the configuration of an old Luna database into a new, empty one: its
@@ -67,7 +66,7 @@ export function runImportConfigCli(argv: string[], env: Env): CliResult {
 
 function importAll(old: Database, db: DrizzleDB, accountId: string, oldCipher: AgentSecretCipher, cipher: AgentSecretCipher) {
   const agents = new AgentStore(db);
-  const report: { agents: { from: string; id: string; name: string; shadows: number; channels: number; profiles: number; plugins: number }[] } = { agents: [] };
+  const report: { agents: { from: string; id: string; name: string; shadows: number; channels: number; profiles: number }[] } = { agents: [] };
   for (const oldAgent of old.query("SELECT id, name, default_shadow_id FROM luna_agents WHERE status = 'active' ORDER BY created_at").all() as OldAgent[]) {
     const agent = agents.create(accountId, { name: oldAgent.name }, `import:${oldAgent.id}`);
     const shadowIds = new Map<string, string>();
@@ -141,21 +140,7 @@ function importAll(old: Database, db: DrizzleDB, accountId: string, oldCipher: A
         selection.mode === "fixed" && revisionId ? { mode: "fixed", revisionId } : { mode: "inherit" });
     }
 
-    let plugins = 0;
-    for (const plugin of old.query("SELECT agent_id, plugin_id, revision, enabled, config_json, secrets_json FROM agent_plugin_configs WHERE agent_id = ?").all(oldAgent.id) as OldPlugin[]) {
-      const revision = randomUUID();
-      const oldSecrets = JSON.parse(plugin.secrets_json) as Record<string, EncryptedSecret & { revision: string }>;
-      const secrets = Object.fromEntries(Object.entries(oldSecrets).map(([key, value]) => {
-        const plaintext = oldCipher.decrypt({ ...value, profileId: `plugin:${oldAgent.id}:${plugin.plugin_id}`, revisionId: value.revision, key });
-        return [key, { ...cipher.encrypt({ profileId: `plugin:${accountId}:${plugin.plugin_id}`, revisionId: revision, key, plaintext }), revision }];
-      }));
-      // Plugin configuration is per account: the first imported Agent's configuration wins.
-      const inserted = db.insert(accountPluginConfigs).values({ accountId, pluginId: plugin.plugin_id, revision, enabled: plugin.enabled === 1,
-        config: JSON.parse(plugin.config_json) as Record<string, unknown>, secrets, updatedByAccountId: accountId, updatedAt: Date.now() })
-        .onConflictDoNothing().returning({ pluginId: accountPluginConfigs.pluginId }).get();
-      if (inserted) plugins++;
-    }
-    report.agents.push({ from: oldAgent.id, id: agent.id, name: oldAgent.name, shadows: shadowIds.size, channels, profiles: profileCount, plugins });
+    report.agents.push({ from: oldAgent.id, id: agent.id, name: oldAgent.name, shadows: shadowIds.size, channels, profiles: profileCount });
   }
   return report;
 }

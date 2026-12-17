@@ -686,16 +686,20 @@ test("CLI Protocol v2 derives idempotency, rejects legacy commands/flags, querie
   expect(whoami.status).toBe("ok");
   expect(JSON.parse(whoami.output!).capabilities.protocolVersion).toBe(2);
 
-  // `luna say` derives deterministic idempotency: identical call deduplicates; `--repeat` sends again.
-  const say1 = await runClientCli(["say", "--text", "进度更新"], env);
+  // `luna say` to `current` requires explicit `--purpose`; identical calls deduplicate and `--repeat` sends again.
+  const sayMissingPurpose = await runClientCli(["say", "--text", "进度更新"], env);
+  expect(sayMissingPurpose.status).toBe("error");
+  expect(sayMissingPurpose.code).toBe("invalid_say_command");
+
+  const say1 = await runClientCli(["say", "--purpose", "progress", "--text", "进度更新"], env);
   expect(say1.status).toBe("ok");
   const say1Json = JSON.parse(say1.output!) as { commandId: string; status: string };
   expect(say1Json.status).toBe("sent");
-  const sayDup = await runClientCli(["say", "--text", "进度更新"], env);
+  const sayDup = await runClientCli(["say", "--purpose", "progress", "--text", "进度更新"], env);
   expect(JSON.parse(sayDup.output!).commandId).toBe(say1Json.commandId);
   expect(f.sentCount()).toBe(1);
 
-  const sayRepeat = await runClientCli(["say", "--text", "进度更新", "--repeat"], env);
+  const sayRepeat = await runClientCli(["say", "--purpose", "progress", "--text", "进度更新", "--repeat"], env);
   expect(sayRepeat.status).toBe("ok");
   expect(JSON.parse(sayRepeat.output!).commandId).not.toBe(say1Json.commandId);
   expect(f.sentCount()).toBe(2);

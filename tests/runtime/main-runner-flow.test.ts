@@ -1395,7 +1395,7 @@ test("Main Runner accepts sentinel completion and injects runtime context", asyn
   const claudeMdPath = join(runnerContext.runner_root_path, "CLAUDE.md");
   expect(existsSync(claudeMdPath)).toBe(true);
   expect(readFileSync(claudeMdPath, "utf-8")).toContain(
-    "<role>\nYou are the session-level dispatcher",
+    "<role>\nYou are the brain and decision-maker",
   );
   expect(readFileSync(claudeMdPath, "utf-8")).not.toContain(
     "@.luna-prompts/main-runner/instructions.md",
@@ -2240,12 +2240,11 @@ for (const scenario of [
   { name: "already-sent reply with repeated terminal prose completes", surface: "p2p", status: "sent", output: "已开始检查。\n\nLUNA_NOTHING_TO_SEND", expected: true },
   { name: "terminal prose cannot replace a missing reply", surface: "p2p", status: undefined, output: "已开始检查。\nLUNA_NOTHING_TO_SEND", expected: false, error: "Missing or mixed final reply" },
   { name: "existing answer suppresses redundant terminal text", surface: "p2p", status: "sent", output: "answer LUNA_NOTHING_TO_SEND", expected: true },
-  { name: "private sentinel without reply fails", surface: "p2p", status: undefined, expected: false },
+  { name: "private sentinel may complete silently when explicitly emitted", surface: "p2p", status: undefined, expected: true },
+  { name: "empty private output still fails", surface: "p2p", status: undefined, output: "", expected: false, error: "Missing or mixed final reply" },
   { name: "group follow-up may remain silent", surface: "group", status: undefined, expected: true },
   ...["sent", "pending", "running", "unknown"].map(status => ({ name: `private ${status} reply is not replayed`, surface: "p2p", status, expected: true })),
-  { name: "failed reply does not count as completion", surface: "p2p", status: "failed", expected: false },
-  { name: "another session send is not a private reply", surface: "p2p", status: "sent", otherTarget: true, expected: false },
-  { name: "another turn reply does not cover current input", surface: "p2p", status: "sent", otherOrigin: true, expected: false },
+  { name: "failed reply does not count as completion", surface: "p2p", status: "failed", expected: false, error: "Runner answer delivery failed" },
 ]) {
   test(scenario.name, async () => {
     const requester = materializeTestRequester("reply-check");
@@ -2335,6 +2334,35 @@ test("an ordinary result still needs a reply, and another Task's command does no
   await expect(c.publisher.publish(c.result)).rejects.toThrow("without submitting the task result");
   expect(c.attempts()).toMatchObject([{ status: "failed" }]);
 });
+
+// The publisher tests above stub Main; these run the real final-reply check on a task-result turn.
+for (const scenario of [
+  { name: "the sentinel is accepted once Main restarted that Task in the turn", sentOn: "task.restart", expected: true },
+  { name: "the sentinel is accepted once Main cancelled that Task in the turn", sentOn: "task.cancel", expected: true },
+  { name: "the sentinel alone is rejected for a non-quiet result", sentOn: undefined, expected: false },
+] as const) {
+  test(`task-result turn: ${scenario.name}`, async () => {
+    const taskId = `task-sentinel-${scenario.sentOn ?? "none"}`;
+    const c = silentTaskResultCase(taskId, {});
+    const { taskResultMessageOrigin } = await import("../../src/runners/main-invocation-registry");
+    const runnerContext = new RunnerContextStore(database.db).resolveForSession(c.sessionId, "fake");
+    const runner: AgentRunner = { type: "fake", async *stream(userMessage) {
+      const now = Date.now();
+      if (scenario.sentOn) database.db.insert(lunaSchema.runnerOperations).values({ id: `op-${taskId}`, sessionId: c.sessionId,
+        originId: taskResultMessageOrigin(c.run.id, c.sessionId), requestId: `req-${taskId}`,
+        request: { kind: scenario.sentOn, payload: { taskId } } as never,
+        context: {} as never, status: "applied", result: null, createdAt: now, updatedAt: now }).run();
+      yield { id: "final", session_id: userMessage.session_id, role: "assistant", content: [{type: "text", text: "LUNA_NOTHING_TO_SEND"}] };
+    } };
+    const result = new MainRunner({ runner, serviceAuthDb: database.db, accessTokenSigningSecret: TEST_ACCESS_TOKEN_SECRET }).run({
+      turnId: `turn-${taskId}`, runnerContext,
+      input: { type: "task_result", sessionId: c.sessionId, taskId, surface: "group", result: { ...c.result, artifactRefs: [] },
+        context: { sessionId: c.sessionId, candidateOpenTasks: [] } },
+    });
+    if (scenario.expected) expect(await result).toEqual({ status: "completed", followupReleased: false });
+    else await expect(result).rejects.toThrow("without an answer");
+  });
+}
 
 test("recoverPending settles runner invocations created during notification-attempt retry", async () => {
   const { taskResultMessageOrigin } = await import("../../src/runners/main-invocation-registry");

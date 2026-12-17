@@ -326,7 +326,7 @@ function ArtifactPreviewBody({
   }
 }
 
-function MarkdownPreview({ content }: { readonly content: string }) {
+export function MarkdownPreview({ content }: { readonly content: string }) {
   return (
     <article
       className="px-6 py-7 text-[15px] leading-[1.8] text-foreground/92 [overflow-wrap:anywhere] sm:px-12 sm:py-9"
@@ -457,6 +457,34 @@ function renderMarkdownBlocks(markdown: string): ReactNode[] {
       continue;
     }
 
+    const tableStart = parseTableHeaderAndDelimiter(lines, index);
+    if (tableStart !== undefined) {
+      const rows: string[][] = [];
+      index += 2;
+      while (
+        index < lines.length &&
+        (lines[index] ?? "").trim() !== "" &&
+        (lines[index] ?? "").includes("|") &&
+        !/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(lines[index] ?? "") &&
+        !/^(#{1,6})\s+/.test(lines[index] ?? "") &&
+        !/^```/.test(lines[index] ?? "") &&
+        !/^\s*>\s?/.test(lines[index] ?? "")
+      ) {
+        const cells = splitTableRow(lines[index] ?? "");
+        rows.push(tableStart.headers.map((_, colIndex) => cells[colIndex] ?? ""));
+        index += 1;
+      }
+      blocks.push(
+        renderMarkdownTable({
+          key: `table:${index}`,
+          headers: tableStart.headers,
+          alignments: tableStart.alignments,
+          rows,
+        }),
+      );
+      continue;
+    }
+
     const paragraph: string[] = [];
     while (
       index < lines.length &&
@@ -466,7 +494,8 @@ function renderMarkdownBlocks(markdown: string): ReactNode[] {
       !/^```/.test(lines[index] ?? "") &&
       !/^\s*>\s?/.test(lines[index] ?? "") &&
       !/^\s*[-*+]\s+/.test(lines[index] ?? "") &&
-      !/^\s*\d+\.\s+/.test(lines[index] ?? "")
+      !/^\s*\d+\.\s+/.test(lines[index] ?? "") &&
+      parseTableHeaderAndDelimiter(lines, index) === undefined
     ) {
       paragraph.push(lines[index] ?? "");
       index += 1;
@@ -481,10 +510,182 @@ function renderMarkdownBlocks(markdown: string): ReactNode[] {
   return blocks;
 }
 
+type TableAlignment = "left" | "center" | "right";
+
+function splitTableRow(line: string): string[] {
+  const trimmed = line.trim();
+  let start = 0;
+  let end = trimmed.length;
+  if (trimmed.startsWith("|")) {
+    start += 1;
+  }
+  if (end > start && trimmed[end - 1] === "|") {
+    let backslashCount = 0;
+    let cursor = end - 2;
+    while (cursor >= start && trimmed[cursor] === "\\") {
+      backslashCount += 1;
+      cursor -= 1;
+    }
+    if (backslashCount % 2 === 0) {
+      end -= 1;
+    }
+  }
+
+  const cells: string[] = [];
+  let current = "";
+  let inCode = false;
+  let codeFenceLen = 0;
+
+  for (let i = start; i < end; i += 1) {
+    const ch = trimmed[i]!;
+    if (ch === "\\" && !inCode && i + 1 < end && trimmed[i + 1] === "|") {
+      current += "|";
+      i += 1;
+      continue;
+    }
+    if (ch === "`") {
+      let run = 1;
+      while (i + run < end && trimmed[i + run] === "`") {
+        run += 1;
+      }
+      if (!inCode) {
+        inCode = true;
+        codeFenceLen = run;
+      } else if (run === codeFenceLen) {
+        inCode = false;
+        codeFenceLen = 0;
+      }
+      current += trimmed.slice(i, i + run);
+      i += run - 1;
+      continue;
+    }
+    if (ch === "|" && !inCode) {
+      cells.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function parseTableDelimiter(line: string): TableAlignment[] | undefined {
+  if (!line.includes("|")) {
+    return undefined;
+  }
+  const cells = splitTableRow(line);
+  if (cells.length === 0) {
+    return undefined;
+  }
+  const alignments: TableAlignment[] = [];
+  for (const cell of cells) {
+    if (!/^:?-{1,}:?$/.test(cell)) {
+      return undefined;
+    }
+    const startsColon = cell.startsWith(":");
+    const endsColon = cell.endsWith(":");
+    if (startsColon && endsColon) {
+      alignments.push("center");
+    } else if (endsColon) {
+      alignments.push("right");
+    } else {
+      alignments.push("left");
+    }
+  }
+  return alignments;
+}
+
+function parseTableHeaderAndDelimiter(
+  lines: readonly string[],
+  index: number,
+):
+  | {
+      readonly headers: string[];
+      readonly alignments: TableAlignment[];
+    }
+  | undefined {
+  const headerLine = lines[index];
+  const delimiterLine = lines[index + 1];
+  if (headerLine === undefined || delimiterLine === undefined) {
+    return undefined;
+  }
+  if (!headerLine.includes("|")) {
+    return undefined;
+  }
+  const alignments = parseTableDelimiter(delimiterLine);
+  if (alignments === undefined) {
+    return undefined;
+  }
+  const headers = splitTableRow(headerLine);
+  if (headers.length !== alignments.length) {
+    return undefined;
+  }
+  return { headers, alignments };
+}
+
+function tableAlignmentClass(alignment: TableAlignment): string {
+  switch (alignment) {
+    case "center":
+      return "text-center";
+    case "right":
+      return "text-right";
+    default:
+      return "text-left";
+  }
+}
+
+function renderMarkdownTable(input: {
+  readonly key: string;
+  readonly headers: readonly string[];
+  readonly alignments: readonly TableAlignment[];
+  readonly rows: readonly (readonly string[])[];
+}): ReactNode {
+  return (
+    <div
+      className="my-6 overflow-x-auto rounded-xl border border-border/80 bg-background/40"
+      key={input.key}
+    >
+      <table className="w-full border-collapse text-[13.5px] leading-[1.65]">
+        <thead>
+          <tr className="border-b border-border/80 bg-muted/55">
+            {input.headers.map((header, colIndex) => (
+              <th
+                className={`border-r border-border/60 px-3.5 py-2.5 align-top font-semibold text-foreground last:border-r-0 ${tableAlignmentClass(input.alignments[colIndex] ?? "left")}`}
+                key={`th:${colIndex}`}
+                scope="col"
+              >
+                {renderMarkdownInline(header)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border/60">
+          {input.rows.map((row, rowIndex) => (
+            <tr
+              className="transition-colors even:bg-muted/20 hover:bg-muted/35"
+              key={`tr:${rowIndex}`}
+            >
+              {row.map((cell, colIndex) => (
+                <td
+                  className={`border-r border-border/50 px-3.5 py-2.5 align-top text-foreground/90 [overflow-wrap:anywhere] last:border-r-0 ${tableAlignmentClass(input.alignments[colIndex] ?? "left")}`}
+                  key={`td:${rowIndex}:${colIndex}`}
+                >
+                  {renderMarkdownInline(cell)}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function renderMarkdownInline(text: string): ReactNode[] {
   const nodes: ReactNode[] = [];
   let offset = 0;
-  const tokenPattern = /(!\[([^\]]*)\]\(([^)\s]+)\))|(\[([^\]]+)\]\(([^)\s]+)\))|(`([^`\n]+)`)|(\*\*([^*]+)\*\*)/g;
+  const tokenPattern = /(!\[([^\]]*)\]\(([^)\s]+)\))|(\[([^\]]+)\]\(([^)\s]+)\))|(`([^`\n]+)`)|(\*\*([^*]+)\*\*)|(<br\s*\/?>)/gi;
   for (const match of text.matchAll(tokenPattern)) {
     if (match.index === undefined) {
       continue;
@@ -539,6 +740,8 @@ function renderMarkdownInline(text: string): ReactNode[] {
           {match[10]}
         </strong>,
       );
+    } else if (match[11] !== undefined) {
+      nodes.push(<br key={`br:${match.index}`} />);
     }
     offset = match.index + match[0].length;
   }
@@ -549,7 +752,7 @@ function renderMarkdownInline(text: string): ReactNode[] {
 }
 
 function stripInlineHtml(content: string): string {
-  return content.replace(/<\/?(?:font|b|strong|i|em|u|s|br)[^>]*>/gi, "");
+  return content.replace(/<\/?(?:font|b|strong|i|em|u|s)(?=\s|\/?>)[^>]*>/gi, "");
 }
 
 function safePreviewUrl(url: string): string | undefined {

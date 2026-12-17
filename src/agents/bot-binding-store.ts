@@ -28,7 +28,7 @@ export class BotBindingStore {
     return this.db.transaction(tx => {
       const db = tx as unknown as DrizzleDB;
       const agents = new AgentStore(db), store = new BotBindingStore(db);
-      const shadow = agents.shadow(shadowId), agent = agents.requireOwner(accountId, shadow.agentId);
+      const shadow = agents.shadow(shadowId), agent = agents.requirePermission(accountId, shadow.agentId, "channels_access");
       agents.requireScope(agents.ownerUserId(agent.id), {agentId: agent.id, shadowId});
       const channel = db.select().from(channelConfigs).where(eq(channelConfigs.id, channelConfigId)).get();
       if (!channel || channel.agentId !== agent.id) throw new AgentError("channel_scope_mismatch", 409);
@@ -53,7 +53,7 @@ export class BotBindingStore {
     return this.db.transaction(tx => {
       const binding = tx.select().from(shadowBotBindings).where(eq(shadowBotBindings.id, bindingId)).get();
       if (!binding) throw new AgentError("bot_binding_not_found", 404);
-      new AgentStore(tx as unknown as DrizzleDB).requireOwner(accountId, binding.agentId);
+      new AgentStore(tx as unknown as DrizzleDB).requirePermission(accountId, binding.agentId, "channels_access");
       if (binding.status === "retired") return binding;
       const retired = {...binding, status: "retired" as const, retiredAt: Date.now()};
       tx.update(shadowBotBindings).set({status: retired.status, retiredAt: retired.retiredAt})

@@ -525,6 +525,8 @@ export function useDashboardMe() {
         isPlatformAdmin: boolean;
         isSuperAdmin?: boolean;
         canPublishLineage?: boolean;
+        canCreateTeam?: boolean;
+        teams?: { id: string; name: string; role: "owner" | "admin" | "member" }[];
       }>("/auth/me"),
   });
 }
@@ -588,6 +590,13 @@ export interface DashboardAgentChoice {
   ownerUserId: string;
   defaultShadowId: string;
   status: string;
+  /** `owner` for the Agent's owner, `admin` for a delegated team admin, `member` for a member of its team. */
+  access?: "owner" | "admin" | "member";
+  /** Effective management permissions for the signed-in account on this Agent. */
+  permissions?: ("settings" | "memory" | "channels_access" | "sessions_audit" | "container_ops")[];
+  /** Set for a team Agent. */
+  teamId?: string | null;
+  teamName?: string | null;
 }
 
 export const dashboardAgentsKey = ["luna", "platform-agents"] as const;
@@ -649,11 +658,12 @@ export function useSession(sessionId: string, agentId: string) {
 }
 
 /** Service status with this Agent's channel connections. */
-export function useRuntimeStatus(agentId: string) {
+export function useRuntimeStatus(agentId: string, enabled = true) {
   return useQuery({
     queryKey: ["luna", "runtime", "status", agentId],
     queryFn: () => apiFetch<DashboardRuntimeStatus>(`/runtime/status?agentId=${encodeURIComponent(agentId)}`),
     refetchInterval: 10_000,
+    enabled,
   });
 }
 
@@ -1935,11 +1945,10 @@ function agentConfigKey(agentId?: string) {
   return ["agent-config", agentId || "account"] as const;
 }
 
-export function useAgentConfigStatus(agentId?: string) {
+export function useAgentConfigStatus(scope?: string) {
   return useQuery({
-    queryKey: [...agentConfigKey(agentId), "status"],
-    queryFn: ({ signal }) => apiFetch<DashboardAgentConfigStatus>(agentConfigPath(agentId, "status"), { signal }),
-    enabled: Boolean(agentId),
+    queryKey: [...agentConfigKey(scope), "status"],
+    queryFn: ({ signal }) => apiFetch<DashboardAgentConfigStatus>(agentConfigPath(scope, "status"), { signal }),
   });
 }
 

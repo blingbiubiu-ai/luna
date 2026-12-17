@@ -1,7 +1,7 @@
 import {and, asc, eq} from "drizzle-orm";
-import type {RunnerSoul} from "@luna/host-runtime/runner-instructions";
+import type {RunnerSoul} from "@luna/runner-protocol";
 import type {DrizzleDB} from "@/data";
-import {agentMemories, agentShadows, lunaAgents, users} from "@/data/schema";
+import {agentMemories, agentShadows, lunaAgents, teams, users} from "@/data/schema";
 import {ownerUserId} from "@/identity/account-store";
 
 /**
@@ -12,7 +12,7 @@ import {ownerUserId} from "@/identity/account-store";
 export function shadowSoul(db: DrizzleDB, scope: {agentId: string; shadowId: string}): RunnerSoul | undefined {
   const shadow = db.select({name: agentShadows.name}).from(agentShadows)
     .where(and(eq(agentShadows.id, scope.shadowId), eq(agentShadows.agentId, scope.agentId))).get();
-  const agent = db.select({name: lunaAgents.name}).from(lunaAgents).where(eq(lunaAgents.id, scope.agentId)).get();
+  const agent = db.select({name: lunaAgents.name, teamId: lunaAgents.teamId}).from(lunaAgents).where(eq(lunaAgents.id, scope.agentId)).get();
   if (!shadow || !agent) return undefined;
   const ownerId = ownerUserId(db, scope.agentId);
   const owner = db.select({name: users.displayName}).from(users).where(eq(users.id, ownerId)).get();
@@ -20,5 +20,6 @@ export function shadowSoul(db: DrizzleDB, scope: {agentId: string; shadowId: str
     eq(agentMemories.agentId, scope.agentId), eq(agentMemories.originShadowId, scope.shadowId),
     eq(agentMemories.type, "persona"), eq(agentMemories.status, "active"),
   )).orderBy(asc(agentMemories.createdAt), asc(agentMemories.id)).all();
-  return {name: shadow.name, agent: agent.name, owner: {id: ownerId, name: owner?.name ?? ownerId}, persona: persona.map(row => row.body)};
+  const team = agent.teamId ? db.select({id: teams.id, name: teams.name}).from(teams).where(eq(teams.id, agent.teamId)).get() : undefined;
+  return {name: shadow.name, agent: agent.name, owner: {id: ownerId, name: owner?.name ?? ownerId}, ...(team ? {team} : {}), persona: persona.map(row => row.body)};
 }

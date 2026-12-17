@@ -25,15 +25,16 @@ function settingsShell(client: QueryClient, pathname = "/platform/settings") {
 test("platform rail shows account resources to everyone and the admin console only to platform administrators", () => {
   const user = rail(false);
   expect(user).toContain("Agents");
-  for (const href of ["/account/models", "/account/plugins", "/account/workers"]) expect(user).toContain(`href="${href}"`);
+  // In the personal space, 团队 opens the team list.
+  for (const href of ["/account/models", "/account/workers", "/teams"]) expect(user).toContain(`href="${href}"`);
+  // Plugins are a platform concept; the account has no plugin page.
+  expect(user).not.toContain("plugins");
   expect(user).not.toContain('href="/platform"');
-  expect(user).not.toContain("/platform/plugins");
-  expect(rail(false, "/account/plugins")).toMatch(/href="\/account\/plugins" aria-current="page"/);
+  expect(rail(false, "/account/models")).toMatch(/href="\/account\/models" aria-current="page"/);
   const admin = rail(true, "/platform/plugins");
   expect(admin).not.toContain("luna-rail-label");
   expect(admin).toMatch(/href="\/platform" aria-current="page"/);
-  // The console is the only platform entry, so plugins appear once for the account.
-  expect(admin.match(/plugins"/g)).toHaveLength(1);
+  expect(admin).not.toContain("/account/plugins");
 });
 
 test("platform rail translates Agents and Workers in Chinese locale", () => {
@@ -58,8 +59,8 @@ test("the Agents entry lands on the first Agent", () => {
 
 test("with no Agent the landing offers to create one", () => {
   const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(NoAgents)));
-  expect(html).toContain("还没有 Agent");
-  expect(html).toContain("新建 Agent");
+  expect(html).toContain("还没有智能体");
+  expect(html).toContain("新建智能体");
 });
 
 test("the platform plugin page explains a missing plugin source", async () => {

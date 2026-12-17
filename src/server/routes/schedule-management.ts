@@ -50,7 +50,7 @@ export function scheduleManagementRoutes(db: () => DrizzleDB, service: () => Ses
     const agentId = c.req.query("agentId");
     if (!agentId) throw new GatewayError("agent_scope_required", "Select an Agent", 400);
     const agents = new AgentStore(db());
-    agents.requireOwner(auth.account.id, agentId);
+    agents.requirePermission(auth.account.id, agentId, "settings");
     const shadowId = c.req.query("shadowId");
     if (shadowId && agents.shadow(shadowId).agentId !== agentId) {
       throw new GatewayError("shadow_not_found", "Shadow not found", 404);

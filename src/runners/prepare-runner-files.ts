@@ -18,7 +18,7 @@ const LOCAL_SESSION_FINGERPRINT = "local-runner-session";
 
 function soulField(db: DrizzleDB, scope: { agentId: string; shadowId: string }) {
   const soul = shadowSoul(db, scope);
-  return soul ? { soul: { ...soul, owner: { ...soul.owner }, persona: [...soul.persona] } } : {};
+  return soul ? { soul: { ...soul, owner: { ...soul.owner }, ...(soul.team ? { team: { ...soul.team } } : {}), persona: [...soul.persona] } } : {};
 }
 
 /**

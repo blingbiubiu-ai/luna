@@ -17,8 +17,11 @@ are not copied into the Profile form. A manual gateway option remains available 
 Agent configuration is Dashboard-managed runtime state. `config.yaml` does not
 contain an Agent type or model. A new Luna installation starts normally. Each Agent reports `setup_required` until its owner creates, tests, and activates a Profile. Runtime status reports service/channel health without a global Agent model.
 
-Profiles form a library owned by an account: every Agent of that account can
-activate any of its revisions, and Shadows can fix one. The account-level 模型 page
+Profiles form a library owned by an account or by a team ([Teams](teams.md)): every
+personal Agent of the account, or every Agent of the team, can activate any of its
+revisions; a team profile has `agent_profiles.team_id` and records its creating
+account in `account_id`. Team owners and admins manage the team library
+(`/api/agent-config/*?teamId=`); other members see profile names only. Revisions and Shadows can fix one. The account-level 模型 page
 (`/account/models`, on the platform rail) shows the library and sets the active
 revision of the Agent chosen in its selector (`?agent=`).
 
@@ -49,11 +52,17 @@ may contain provider-specific behavior and require review before migration.
 ## Persistence And Secrets
 
 `agent_profiles` owns stable names and Agent types; `account_id` names the owning
-account. Each edit creates an
-immutable `agent_profile_revisions` row (including `execution_driver`, defaulting to `stdio`). `active_agent_config` has one pointer per `agent_id` to a validated revision of the Agent owner's library; activation does not rewrite runner contexts
-or scan the database. Triggers reject an active pointer or Shadow selection that
-names another account's profile, and `runner_invocation_config_scope` checks the
-same owner relation for invocation configuration.
+account (or creator when `team_id` is set). Each edit creates an
+immutable `agent_profile_revisions` row (including `execution_driver`, defaulting to `stdio`).
+`space_default_models` holds one space-level default pointer per `owner_key`
+(`account_id` for personal spaces, `team:<team_id>` for team spaces), independent of
+whether any Agent exists in that space. `active_agent_config` holds an optional
+per-`agent_id` override pointer to a validated revision of the Agent's owning library;
+when absent, runtime resolution falls back to `space_default_models`. Activation does
+not rewrite runner contexts or scan the database. Triggers reject a space default,
+active pointer, or Shadow selection that names another space's profile, and
+`runner_invocation_config_scope` checks the same owner relation for invocation
+configuration.
 
 Secrets are stored separately in `agent_profile_secrets` with AES-256-GCM.
 Luna reads the 32-byte base64 master key from
@@ -67,7 +76,13 @@ to create or resolve secret-bearing revisions.
 
 ## Validation And Activation
 
-An account manages its Profiles through the configuration API; status and activation name one of its Agents. A revision must pass
+An account or team manager manages its Profiles and space default model through the
+configuration API without requiring an Agent to exist (`GET /api/agent-config/status`
+and `POST /api/agent-config/revisions/:id/activate` without `agentId`, or with
+`teamId` for a team). Passing `agentId` reads an Agent's effective default (per-Agent
+override falling back to space default, with `source: "agent" | "space"`) or sets a
+per-Agent override (`DELETE /api/agent-config/active?agentId=...` clears it back to
+space inheritance). A revision must pass
 the connection test before activation. The test launches a one-shot
 `luna-runner:latest` container with a 60-second timeout and runs
 `job-main.js` (mounting the local Executor runtime bundle read-only when testing `executionDriver: "pty"`) with the selected Agent type, execution driver, model, and revision

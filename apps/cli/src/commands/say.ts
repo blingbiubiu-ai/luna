@@ -22,9 +22,10 @@ const JSON_REPLY_EXAMPLE =
 
 const SAY_USAGE = [
   "Usage:",
-  "  luna say [--to <address>] (--text <text> | --stdin) [--json] [--purpose progress|answer|notification] [--repeat]",
+  "  luna say --purpose answer|progress (--text <text> | --stdin) [--json] [--repeat]",
+  "  luna say --to <address> (--text <text> | --stdin) [--json] [--purpose progress|answer|notification] [--repeat]",
   "  luna say --to <address> --via-main (--text <text> | --stdin) [--task-id <id>] [--context-ref <artifact-id>...] [--repeat]",
-  "Addresses: current (default), owner, main (Task Runner), task:<id>, user:<id>, session:<id>, group:<id>",
+  "Addresses: current (default; requires explicit --purpose), owner, main (Task Runner), task:<id>, user:<id>, session:<id>, group:<id>",
   "Options:",
   "  --json  Parse input as a full luna.reply v1 JSON object:",
   '          {"type":"luna.reply","version":1,"presentation":"text"|"message"|"card","title":"..."?,"template":"markdown"|"result"?,"replyTo":"<message-id>"?,"content":[block,...]}',
@@ -167,9 +168,16 @@ export async function runSayCli(
           ]
         : [],
     );
-    const purpose =
-      readOption(argv, "--purpose") ??
-      (to === "current" ? "progress" : "notification");
+    const rawPurpose = readOption(argv, "--purpose")?.trim();
+    if (to === "current" && !rawPurpose) {
+      return {
+        status: "error",
+        code: "invalid_say_command",
+        message:
+          "--purpose is required when sending to current session: pass --purpose answer (replaces final turn output) or --purpose progress (interim update; final output will still be sent unless LUNA_NOTHING_TO_SEND)",
+      };
+    }
+    const purpose = rawPurpose || "notification";
     if (!["progress", "answer", "notification"].includes(purpose)) {
       return {
         status: "error",

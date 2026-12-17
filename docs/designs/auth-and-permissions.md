@@ -185,7 +185,7 @@ Groups have a required Agent owner and a unique `(agent_id, slug)` key. Granting
 
 `requireAdmin` now checks an active human canonical user and evaluates `system.admin` with normal expiry and deny precedence. A Dashboard cookie alone is insufficient. The authenticated middleware supplies the policy database through server-side request context; missing context fails closed. Agent ownership does not imply platform administration.
 
-Plugin dispatch now requires Agent/Shadow scope, Agent enablement and scoped operation grants; unaudited manifests cannot enable Agent execution. Its runtime wrappers revalidate scope/configuration/grants before side effects. Knowledge HTTP/MCP now share a boundary that requires Agent ownership for human requests and scoped business grants for Runners and use independent Agent Git roots. Runner knowledge calls derive scope from an active persisted invocation and require business grants even when the human actor owns the Agent; they never inherit owner management access. Human requests must explicitly select agentId. The `luna knowledge`, `luna workspace knowledge`, and `luna service mcp bridge --stdio` commands accept `--agent-id <id>` or `LUNA_AGENT_ID`. HTTP MCP uses `/mcp?agentId=<id>`. Runner tokens derive the Agent from their active invocation and reject a conflicting Agent selection. The local Service uses the platform schema and a fresh database. The previous local database is archived.
+Plugin dispatch now requires Agent/Shadow scope, a plugin loaded by the platform and scoped operation grants; unaudited manifests cannot enable Agent execution. Its runtime wrappers revalidate scope/configuration/grants before side effects. Knowledge HTTP/MCP now share a boundary that requires Agent ownership for human requests and scoped business grants for Runners and use independent Agent Git roots. Runner knowledge calls derive scope from an active persisted invocation and require business grants even when the human actor owns the Agent; they never inherit owner management access. Human requests must explicitly select agentId. The `luna knowledge`, `luna workspace knowledge`, and `luna service mcp bridge --stdio` commands accept `--agent-id <id>` or `LUNA_AGENT_ID`. HTTP MCP uses `/mcp?agentId=<id>`. Runner tokens derive the Agent from their active invocation and reject a conflicting Agent selection. The local Service uses the platform schema and a fresh database. The previous local database is archived.
 
 
 ## Scoped session, task and artifact HTTP access
@@ -232,3 +232,14 @@ admission pause and channel status. Personal CLI/MCP tokens (`/api/auth/tokens`)
 are managed by each signed-in user for themselves. Deleting a user account
 (a platform-wide record) and platform permission changes require administrator
 authority.
+
+## Team access
+
+Team roles (`owner`, `admin`, `member`) govern a team, its model library, provider
+logins and Workers. Inside a team Agent, `AgentStore.accessOf` derives `owner` or
+`member` from live membership on every request; members use only the routes opened
+with `actorFor(..., {allow: "member"})` (the Agent and Shadow names, their own
+sessions, tasks, Dashboard conversations and the artifacts of those) and see only what
+they created or took part in. Management stays with the Agent owner, platform
+administration grants nothing, and a team role grants no operation, memory trust or
+root authority. See [Teams](teams.md).

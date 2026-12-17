@@ -21,7 +21,7 @@ export function deleteDashboardTask(db: DrizzleDB, id: string): void {
       || tx.get(sql`SELECT 1 FROM runner_operations WHERE (json_extract(result_json, '$.taskId') = ${id} OR json_extract(request_json, '$.payload.taskId') = ${id}) AND status IN ('accepted', 'prepared')`)
       || !['new', 'completed', 'failed', 'cancelled'].includes(task.status)
       || tx.get(sql`SELECT 1 FROM task_runs WHERE task_id = ${id} AND status = 'running'`)
-      || tx.get(sql`SELECT 1 FROM task_run_notifications WHERE task_id = ${id} AND state = 'active'`)
+      || tx.get(sql`SELECT 1 FROM task_status_cards WHERE task_id = ${id} AND state = 'active'`)
       || tx.get(sql`SELECT 1 FROM session_triggers WHERE json_extract(payload_json, '$.result.taskId') = ${id} AND status IN ('pending', 'running', 'processing')`)
       || tx.get(sql`SELECT 1 FROM session_turns WHERE status = 'running' AND session_id IN (SELECT session_id FROM task_subscriptions WHERE task_id = ${id} UNION SELECT primary_session_id FROM tasks WHERE id = ${id})`)) {
       reject(409, "任务或关联回复仍在处理中，请结束后再删除。");
@@ -56,7 +56,7 @@ export function deleteDashboardTask(db: DrizzleDB, id: string): void {
     tx.run(sql`DELETE FROM runner_contexts WHERE owner_type = 'task' AND owner_id = ${id}`);
     tx.run(sql`DELETE FROM managed_artifacts WHERE scope_type = 'task' AND scope_id = ${id}`);
     tx.run(sql`DELETE FROM session_triggers WHERE json_extract(payload_json, '$.result.taskId') = ${id}`);
-    for (const table of ['task_run_notifications', 'notification_attempts', 'task_subscriptions', 'task_participants', 'task_runs', 'timeline_events', 'artifacts', 'operation_invocation_audits']) {
+    for (const table of ['task_status_cards', 'notification_attempts', 'task_subscriptions', 'task_participants', 'task_runs', 'timeline_events', 'artifacts', 'operation_invocation_audits']) {
       tx.run(sql`DELETE FROM ${sql.raw(table)} WHERE task_id = ${id}`);
     }
     tx.run(sql`UPDATE session_schedules SET enabled = 0, paused = 1 WHERE json_extract(action, '$.taskId') = ${id}`);

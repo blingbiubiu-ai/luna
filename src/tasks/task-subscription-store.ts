@@ -21,7 +21,7 @@ export interface ResolveTaskSubscriptionInput {
   readonly threadId?: string;
   readonly rootMessageId?: string;
   readonly visibility: TaskVisibility;
-  readonly statusCardStyle?: "card" | "native";
+  readonly statusCardStyle?: "native";
   readonly notificationLevel?: TaskNotificationLevel;
 }
 
@@ -85,7 +85,7 @@ export class TaskSubscriptionStore {
       root_message_key: normalizedInput.rootMessageId ?? null,
       surface_key: surfaceKey,
       visibility: normalizedInput.visibility,
-      status_card_style: normalizedInput.statusCardStyle ?? "card",
+      status_card_style: "native",
       notification_level: normalizedInput.notificationLevel ?? "major_updates",
       created_at: now,
       updated_at: now,

@@ -19,6 +19,7 @@ import {
 } from "@/data/schema";
 import { WorkerSpecStore, WorkerStore } from "@/workers";
 import { PlatformSettingsStore, resolvePublicBaseUrl } from "@/platform/platform-settings-store";
+import { getWorkerReleaseManifest } from "@/runtime/worker-release";
 import { isGuardResponse, requireAdmin } from "../auth/guards";
 import { isPlatformAdministrator } from "../policy/platform-administrator";
 import { getKernel } from "./kernel";
@@ -55,6 +56,8 @@ export interface PlatformOverviewWorkerItem {
   readonly ready: boolean;
   readonly drained: boolean;
   readonly workerVersion: string | null;
+  readonly managedBinary: boolean;
+  readonly upgradeState: string | null;
   readonly lastHeartbeatAt: number | null;
   readonly hosted: {
     readonly accepting: boolean;
@@ -86,6 +89,7 @@ export interface PlatformOverviewResponse {
       readonly drained: number;
       readonly hostedTotal: number;
       readonly hostedConnected: number;
+      readonly latestWorkerVersion: string | null;
     };
     readonly auth: {
       readonly feishuOAuthEnabled: boolean;
@@ -175,6 +179,8 @@ export interface PlatformOverviewWorkerSnapshot {
   readonly health?: {
     readonly ready?: boolean | undefined;
     readonly workerVersion?: string | undefined;
+    readonly managedBinary?: boolean | undefined;
+    readonly upgrade?: { readonly state?: string | undefined } | null | undefined;
   } | null | undefined;
 }
 
@@ -496,6 +502,8 @@ export function createPlatformOverviewRoutes(
           ready: Boolean(live?.health?.ready),
           drained: Boolean(live?.draining),
           workerVersion: live?.health?.workerVersion ?? null,
+          managedBinary: Boolean(live?.health?.managedBinary),
+          upgradeState: live?.health?.upgrade?.state ?? null,
           lastHeartbeatAt: live?.lastHeartbeatAt ?? live?.lastSeen ?? null,
           hosted: {
             accepting: !hw.paused,
@@ -518,6 +526,8 @@ export function createPlatformOverviewRoutes(
           ready: Boolean(live.health?.ready),
           drained: Boolean(live.draining),
           workerVersion: live.health?.workerVersion ?? null,
+          managedBinary: Boolean(live.health?.managedBinary),
+          upgradeState: live.health?.upgrade?.state ?? null,
           lastHeartbeatAt: live.lastHeartbeatAt ?? live.lastSeen ?? null,
           hosted: null,
         });
@@ -531,6 +541,13 @@ export function createPlatformOverviewRoutes(
       const workersConnected = workerPool.filter((w) => w.connected).length;
       const workersReady = workerPool.filter((w) => w.connected && w.ready).length;
       const workersDrained = workerPool.filter((w) => w.drained).length;
+      let latestWorkerVersion: string | null = null;
+      try {
+        const manifest = getWorkerReleaseManifest();
+        latestWorkerVersion = manifest.worker.available ? (manifest.worker.version ?? null) : null;
+      } catch {
+        latestWorkerVersion = null;
+      }
 
       // 10. Plugins
       const platformSettings = new PlatformSettingsStore(db).get();
@@ -681,6 +698,7 @@ export function createPlatformOverviewRoutes(
             drained: workersDrained,
             hostedTotal: hostedWorkersList.length,
             hostedConnected,
+            latestWorkerVersion,
           },
           auth: {
             feishuOAuthEnabled,

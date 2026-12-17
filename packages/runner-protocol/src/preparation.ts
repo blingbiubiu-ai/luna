@@ -4,6 +4,14 @@ import {absoluteRunnerPath} from "./runner-assets.js";
 
 import {AgentScope,ExecutionScope,ResourceSelection} from "./scope.js";
 export {AgentScope,ExecutionScope,ResourceSelection} from "./scope.js";
+/** Who a Shadow is, rendered first in every instruction file. Read from Service, never from files. */
+export const RunnerSoul=z.object({
+ name:z.string().max(256),agent:z.string().max(256),
+ owner:z.object({id:AccountId,name:z.string().max(256)}).strict(),
+ team:z.object({id:Id,name:z.string().max(256)}).strict().optional(),
+ persona:z.array(z.string().max(64*1024)).max(32),
+}).strict();
+export type RunnerSoul=z.infer<typeof RunnerSoul>;
 export const ContextPreparation=z.object({
  protocolVersion:z.literal(2),scope:AgentScope,resources:ResourceSelection,
  invocationId:Id,contextId:Id,
@@ -13,11 +21,7 @@ export const ContextPreparation=z.object({
  /** The Shadow's root switch: Worker adds the Root Access rules to Runner instructions. */
  rootAccess:z.boolean().optional(),
  /** Who the Shadow is, rendered at the top of Runner instructions. */
- soul:z.object({
-  name:z.string().max(256),agent:z.string().max(256),
-  owner:z.object({id:AccountId,name:z.string().max(256)}).strict(),
-  persona:z.array(z.string().max(64*1024)).max(32),
- }).strict().optional(),
+ soul:RunnerSoul.optional(),
 }).strict();
 export const WorkerContextPreparation=ContextPreparation.extend({scope:ExecutionScope}).strict();
 export const WorkerPreparedContext=z.object({

@@ -25,6 +25,7 @@ export function adminHandler(manager: ModelGatewayManager, token: string) {
       const path = new URL(request.url).pathname;
       if (request.method === "GET" && path === "/v1/health") return Response.json({ status: "ok" });
       if (request.method === "GET" && path === "/v1/grants") return Response.json({ grantIds: manager.grantIds() });
+      if (request.method === "GET" && path === "/v1/plugins") return Response.json({ pluginIds: manager.accounts.enabledPluginIds() });
       if (request.method !== "POST") throw new ExecutionError(404, "route_not_found");
       if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY) throw new ExecutionError(413, "request_too_large");
       const body = await request.json() as unknown;
@@ -60,6 +61,9 @@ export function adminHandler(manager: ModelGatewayManager, token: string) {
         case "/v1/disable": {
           const input = ownerPlugin.parse(body); manager.disable(input.ownerId, input.pluginId); return Response.json({ disabled: true });
         }
+        case "/v1/disable-plugin": {
+          manager.disablePlugin(z.object({ pluginId: Id }).strict().parse(body).pluginId); return Response.json({ disabled: true });
+        }
         case "/v1/grants": return Response.json(manager.grant(body));
         case "/v1/grants/revoke": return Response.json(manager.revoke(z.object({ grantId: Id }).strict().parse(body).grantId));
         default: throw new ExecutionError(404, "route_not_found");
@@ -75,9 +79,12 @@ export function adminHandler(manager: ModelGatewayManager, token: string) {
 
 export interface GatewayListeners { model: ReturnType<typeof Bun.serve>; admin: ReturnType<typeof Bun.serve> }
 
-/** Model streams can stay silent while the upstream reasons, so the model listener has no idle timeout. */
+/**
+ * Model streams can stay silent while the upstream reasons, so the model listener has no idle timeout.
+ * Request body size on the model path is left to the upstream provider rather than capped in the gateway.
+ */
 export function startGateway(manager: ModelGatewayManager, token: string, options: { modelHost: string; modelPort: number; adminPort: number }): GatewayListeners {
-  const model = Bun.serve({ hostname: options.modelHost, port: options.modelPort, idleTimeout: 0, maxRequestBodySize: 16 * 1024 * 1024,
+  const model = Bun.serve({ hostname: options.modelHost, port: options.modelPort, idleTimeout: 0, maxRequestBodySize: Number.MAX_SAFE_INTEGER,
     fetch: request => manager.fetch(request) });
   const admin = Bun.serve({ hostname: "127.0.0.1", port: options.adminPort, idleTimeout: 120, maxRequestBodySize: MAX_BODY,
     fetch: adminHandler(manager, token) });

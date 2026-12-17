@@ -40,5 +40,5 @@ export class WorkerModelLogins {
   const account=await flow.busy;return account?{state:"ready",account}:{state:"pending"};
  }
  async cancel(flowId:string,ownerId:string){const flow=this.flows.get(flowId);if(!flow || flow.input.ownerId!==ownerId)return;this.flows.delete(flowId);await this.call(flow.input,"/login/cancel",{id:flow.id}).catch(()=>{});}
- disable(ownerId:string,pluginId:string){for(const [id,flow] of this.flows){if(flow.input.ownerId===ownerId && flow.input.pluginId===pluginId)void this.cancel(id,ownerId);}}
+ disable(ownerId:string|undefined,pluginId:string){for(const [id,flow] of this.flows){if((ownerId===undefined || flow.input.ownerId===ownerId) && flow.input.pluginId===pluginId)void this.cancel(id,flow.input.ownerId);}}
 }

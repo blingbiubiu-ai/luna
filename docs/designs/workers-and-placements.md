@@ -8,7 +8,7 @@ Luna has a single Worker model differentiated only by its **manager**:
 Where a Shadow runs and what resource limits apply to its container are described by a single **placement** record (`shadow_placements`), following one lifecycle: request → approve → run → resize → release. All behavioral differences between account and platform Workers derive from one pure policy function (`policyFor(managerKind)` in `src/workers/manager-policy.ts`).
 
 ```text
-Worker (manager_kind = 'account' | 'platform')
+Worker (manager_kind = 'account' | 'platform' | 'team')
 ├─ account: serves manager_account_id's Agents (automatic or pinned, optional limits)
 └─ platform: serves approved Shadow placements across users (pinned, reserved limits, full isolation)
 ```
@@ -31,13 +31,25 @@ Worker (manager_kind = 'account' | 'platform')
 
 The deployment's same-host local Worker (`homeWorkerId`) remains account-managed and keeps the restriction that only platform administrators (`system.admin`) may bind, list, use, or manage it.
 
+### Team Workers
+
+A third manager kind, `team` (`policyFor("team")`), serves a team's Agents. It
+behaves like `account` (auto-approved, optional limits, automatic scheduling across
+the team's unpaused Workers, no isolation requirement) but is managed by the team's
+owners and admins (`workerAdmin: "team_manager"`). A team Agent places Shadows only on
+`team` or `platform` Workers (`team_agent_requires_team_worker`); a personal Agent never
+on `team` Workers. Binding codes carry `manager: "team"` and the team id; Runtime
+records the Worker's owner as `team:<id>`. A team Worker is never rebound to a person
+or another team; an account may hand its own idle Worker to a team it manages; the
+deployment's local Worker cannot be a team Worker. See [Teams](teams.md).
+
 ## Data model
 
 Service database migration `0027_unified_workers.sql` replaces `account_workers`, `hosted_workers`, `hosted_specs`, `shadow_worker_routing`, and `hosted_instances` with three tables:
 
 | Table | Purpose |
 | --- | --- |
-| `workers` | Unified Worker registry: `worker_id`, `manager_kind` (`account` \| `platform`), `manager_account_id` (non-null iff `account`), `paused`, optional registered allocatable capacity (`cpus`, `memory_mib`, `disk_gib`, all null or all set), audit columns |
+| `workers` | Unified Worker registry: `worker_id`, `manager_kind` (`account` \| `platform` \| `team`), `manager_account_id` (non-null iff `account`), `manager_team_id` (non-null iff `team`, migration `0004`), `paused`, optional registered allocatable capacity (`cpus`, `memory_mib`, `disk_gib`, all null or all set), audit columns |
 | `worker_specs` | Platform-maintained preset container size catalog (`name`, `cpus`, `memory_mib`, `disk_gib`, `system_disk_gib` default 10, optional `max_instances`, `status`). Readable by all signed-in users; editable by administrators at any time because placements snapshot their limits |
 | `shadow_placements` | Per-Shadow placement: `agent_id`, `shadow_id`, `manager_kind`, optional `worker_id` (null = automatic scheduling), optional `spec_id` (provenance), snapshotted limits (`cpus`, `memory_mib`, `data_disk_gib`, `system_disk_gib`), `reserved` (`0` \| `1`), `root_allowed`, `status` (`pending` \| `active` \| `releasing` \| `released` \| `rejected`), actor and timestamps |
 
@@ -74,7 +86,7 @@ Moving onto or off a pinned Worker does not migrate files: contexts rebuild on t
 
 `PlacementResolver` (`src/runtime/placement-resolver.ts`, implemented by `ServicePlacementResolver`) is the single Service-to-Runtime contract passed to `Runtime.start`:
 
-- `allowedWorkers(scope, options?)`: if the Shadow has an `active` placement with a fixed `worker_id`, returns `[worker_id]`; otherwise returns the Agent owner's account-managed Workers (excluding paused unless `includePaused` is set).
+- `allowedWorkers(scope, options?)`: if the Shadow has an `active` placement with a fixed `worker_id`, returns `[worker_id]`; otherwise returns the Agent's own Workers through `WorkerStore.allowedFor(resourceOwnerOf(agent))`: the owner's account-managed Workers for a personal Agent, the team's Workers for a team Agent (excluding paused unless `includePaused` is set).
 - `boundWorker(scope)`: returns the `active` placement's `worker_id`, if any.
 - `resources(scope)`: returns the `active` placement's snapshotted `ResourceLimits` (`cpus`, `memory`, `dataDiskGib`, `systemDiskGib`), or `undefined` to fall back to Runtime defaults.
 - `onBound(target, workerId)`: persists a newly paired Worker into `workers` under `target.manager` (`account` or `platform`).

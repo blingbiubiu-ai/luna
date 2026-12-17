@@ -19,7 +19,7 @@ export * from "./session-timeline-entries";
 export * from "./session-turns";
 export * from "./sessions";
 export * from "./task-runs";
-export * from "./task-run-notifications";
+export * from "./task-status-cards";
 export * from "./tasks";
 export * from "./task-inbox-events";
 export * from "./timeline";
@@ -46,7 +46,6 @@ export * from "./shadow-bot-bindings";
 export * from "./agent-lifecycle";
 
 
-export * from "./account-plugin-configs";
 export * from "./runner-resources";
 export * from "./workers";
 export * from "./shadow-model-selection";
@@ -61,3 +60,5 @@ export * from "./platform-auth-settings";
 export * from "./platform-settings";
 export * from "./proactivity";
 export * from "./registration-invites";
+export * from "./session-webhooks";
+export * from "./teams";

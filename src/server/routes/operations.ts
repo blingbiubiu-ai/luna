@@ -41,7 +41,7 @@ export function createOperationsRoutes(options: OperationsRouteOptions = {}) {
         const auth = requireDashboardOnly(c);
         if (isGuardResponse(auth)) return auth;
         const db = getDb();
-        new AgentStore(db).requireOwner(auth.account.id, agentId);
+        new AgentStore(db).requirePermission(auth.account.id, agentId, "channels_access");
         return c.json({
           status: "ok",
           operations: listOperationSuggestions(db, stringQuery(c.req.query("namespace")))

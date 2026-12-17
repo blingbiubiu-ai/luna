@@ -95,7 +95,7 @@ describe("AgentConfigDashboardView", () => {
     expect(extractSavedRevisionTarget(undefined)).toBeNull();
   });
 
-  test("allows managing account-level profiles when no active Agent exists yet", () => {
+  test("shows read-only hint when space activation is not permitted, and enables activation for space managers without an Agent", () => {
     const profile = {
       id: "profile-ready",
       name: "Account Codex",
@@ -112,25 +112,38 @@ describe("AgentConfigDashboardView", () => {
         env: { OPENAI_BASE_URL: "https://api.example.test/v1" },
         secrets: {},
         configFingerprint: "fingerprint",
-        validationState: "valid",
+        validationState: "validated",
         validationResult: null,
         validatedAt: 1,
         createdAt: 1,
       },
     };
-    const html = renderToStaticMarkup(createElement(AgentConfigDashboardView, {
+    const readOnlyHtml = renderToStaticMarkup(createElement(AgentConfigDashboardView, {
       status: { status: "setup_required", active: null },
       types,
       profiles: [profile],
+      canManage: false,
       onCreate: async () => undefined,
       onTest: async () => undefined,
       onDelete: async () => undefined,
     }));
-    expect(html).not.toContain("Agent setup required");
-    expect(html).toContain("你可以先添加并测试账号级模型配置；新建启用中的 Agent 后即可设为默认。");
-    expect(html).toContain("Account Codex");
-    expect(html).toContain("添加模型");
-    expect(html).toContain("手动配置 API");
-    expect(html).toContain("新建启用中的 Agent 后即可设为默认");
+    expect(readOnlyHtml).not.toContain("Agent setup required");
+    expect(readOnlyHtml).toContain("当前空间尚未设置默认模型。");
+    expect(readOnlyHtml).toContain("Account Codex");
+    expect(readOnlyHtml).toContain("仅空间管理员可设置默认模型");
+
+    const managerHtml = renderToStaticMarkup(createElement(AgentConfigDashboardView, {
+      status: { status: "setup_required", active: null },
+      types,
+      profiles: [profile],
+      canManage: true,
+      onActivate: async () => undefined,
+      onCreate: async () => undefined,
+      onTest: async () => undefined,
+      onDelete: async () => undefined,
+    }));
+    expect(managerHtml).toContain("添加模型配置并完成连接验证后，即可设为默认。");
+    expect(managerHtml).toContain("设为默认");
+    expect(managerHtml).not.toContain("新建启用中的智能体后即可设为默认");
   });
 });

@@ -10,11 +10,11 @@ function AgentLayout() {
   const { agentId } = Route.useParams();
   const agent = useDashboardAgent(agentId);
 
-  if (agent.isPending) return <p role="status" className="p-6">正在加载 Agent…</p>;
+  if (agent.isPending) return <p role="status" className="p-6">正在加载智能体…</p>;
   if (!agent.data) {
     return <div className="space-y-3 p-6">
-      <p role="alert">无法打开此 Agent。</p>
-      <a className="underline" href="/">打开其他 Agent</a>
+      <p role="alert">无法打开此智能体。</p>
+      <a className="underline" href="/">打开其他智能体</a>
     </div>;
   }
 

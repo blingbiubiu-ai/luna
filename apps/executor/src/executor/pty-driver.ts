@@ -384,6 +384,7 @@ export class PtyContextPool {
   async acquire(input: {
     readonly context: ExecutionContext;
     readonly runnerType: "claude" | "codex";
+    readonly runnerKind?: "main" | "task" | undefined;
     readonly model?: string | undefined;
     readonly sessionId?: string | undefined;
     readonly forceReset: boolean;
@@ -400,6 +401,7 @@ export class PtyContextPool {
     const { staticEnv, turnEnv } = splitStaticAndTurnEnv(cleanSupplied);
     const fingerprint = contentHash({
       runnerType: input.runnerType,
+      runnerKind: input.runnerKind ?? null,
       model: input.model ?? null,
       privileged: input.privileged,
       resourceRevision: input.resourceRevision,
@@ -427,6 +429,7 @@ export class PtyContextPool {
       {
         type: "init",
         runnerType: input.runnerType,
+        ...(input.runnerKind ? { runnerKind: input.runnerKind } : {}),
         ...(input.model ? { model: input.model } : {}),
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
         staticEnv,

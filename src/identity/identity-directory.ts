@@ -4,7 +4,7 @@ import { and, eq, ne } from "drizzle-orm";
 import type { ChannelIdentity, ChannelRef } from "@/channels";
 import { trustedChannelIdentityProfile } from "@/channels/identity-profile-trust";
 import type { DrizzleDB } from "@/data";
-import { accountIdentityClaims, accounts, channelConfigs, channelUserBindings, identityObservations, lunaAgents, userIdentityLinks, users, type UserKind } from "@/data/schema";
+import { accountIdentityClaims, accounts, channelConfigs, channelUserBindings, identityObservations, lunaAgents, teamMemberships, teams, userIdentityLinks, users, type UserKind } from "@/data/schema";
 import { validateIdentityClaim } from "./claim-validation";
 import { cleanDisplayName, usableDisplayName } from "./display-name";
 import { followShadowBotName } from "./shadow-name";
@@ -543,9 +543,10 @@ export class IdentityDirectory {
   }
 
   /**
-   * Resolves the Agent's owner user when any verified `IdentityClaim` on the
-   * incoming sender matches a verified `account_identity_claims` record of the
-   * Agent's active owner account. Completely channel-agnostic.
+   * Resolves the user of an account the Agent recognizes — its active owner and, for a team Agent,
+   * every active member of its team — when a verified `IdentityClaim` on the incoming sender matches
+   * a verified `account_identity_claims` record of exactly one such account. A member who has no
+   * user in this Agent yet gets one. Completely channel-agnostic.
    */
   private resolveMatchingOwnerUserByClaims(
     agentId: string,
@@ -555,38 +556,45 @@ export class IdentityDirectory {
     if (verifiedClaims.length === 0) return undefined;
     const agent = this._db.select().from(lunaAgents).where(eq(lunaAgents.id, agentId)).get();
     if (!agent || agent.status !== "active") return undefined;
-    const account = this._db.select().from(accounts).where(eq(accounts.id, agent.ownerAccountId)).get();
-    if (!account || account.status !== "active") return undefined;
-    const matched = verifiedClaims.some((claim) =>
-      Boolean(
-        this._db
-          .select({ accountId: accountIdentityClaims.accountId })
-          .from(accountIdentityClaims)
-          .where(
-            and(
-              eq(accountIdentityClaims.accountId, account.id),
-              eq(accountIdentityClaims.identityNamespace, claim.namespace),
-              eq(accountIdentityClaims.identityKind, claim.kind),
-              eq(accountIdentityClaims.identityValue, claim.value),
-              eq(accountIdentityClaims.identityScope, claim.scope),
-            ),
-          )
-          .get(),
-      ),
-    );
-    if (!matched) return undefined;
-    return this._db
-      .select()
-      .from(users)
-      .where(
-        and(
-          eq(users.agentId, agentId),
-          eq(users.accountId, account.id),
-          eq(users.status, "active"),
-          eq(users.kind, "human"),
-        ),
-      )
-      .get();
+    const candidates = new Set([agent.ownerAccountId]);
+    if (agent.teamId) {
+      for (const row of this._db.select({ accountId: teamMemberships.accountId }).from(teamMemberships)
+        .innerJoin(teams, eq(teams.id, teamMemberships.teamId))
+        .where(and(eq(teamMemberships.teamId, agent.teamId), eq(teamMemberships.status, "active"), eq(teams.status, "active"))).all()) {
+        candidates.add(row.accountId);
+      }
+    }
+    const matched = new Set<string>();
+    for (const claim of verifiedClaims) {
+      for (const row of this._db
+        .select({ accountId: accountIdentityClaims.accountId })
+        .from(accountIdentityClaims)
+        .innerJoin(accounts, eq(accounts.id, accountIdentityClaims.accountId))
+        .where(
+          and(
+            eq(accountIdentityClaims.identityNamespace, claim.namespace),
+            eq(accountIdentityClaims.identityKind, claim.kind),
+            eq(accountIdentityClaims.identityValue, claim.value),
+            eq(accountIdentityClaims.identityScope, claim.scope),
+            eq(accounts.status, "active"),
+          ),
+        )
+        .all()) {
+        if (candidates.has(row.accountId)) matched.add(row.accountId);
+      }
+    }
+    // Claims naming more than one recognized account cannot say who is writing.
+    if (matched.size !== 1) return undefined;
+    const accountId = [...matched][0]!;
+    const existing = this._db.select().from(users)
+      .where(and(eq(users.agentId, agentId), eq(users.accountId, accountId))).get();
+    if (existing) return existing.status === "active" && existing.kind === "human" ? existing : undefined;
+    const account = this._db.select().from(accounts).where(eq(accounts.id, accountId)).get()!;
+    const timestamp = new Date().toISOString();
+    const id = crypto.randomUUID();
+    this._db.insert(users).values({ id, agentId, accountId, kind: "human", displayName: account.displayName,
+      avatarUrl: account.avatarUrl, status: "active", profileSource: "dashboard", createdAt: timestamp, updatedAt: timestamp }).run();
+    return this._db.select().from(users).where(eq(users.id, id)).get();
   }
 
   private reconcileUnlinkedUsersIntoOwner(

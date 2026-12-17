@@ -15,6 +15,34 @@
       "when": 1797552000000,
       "tag": "0002_luna_v2",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797897600000,
+      "tag": "0003_luna_v3",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797926400000,
+      "tag": "0004_session_webhooks",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797937200000,
+      "tag": "0005_agent_admins",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797955200000,
+      "tag": "0006_space_default_models",
+      "breakpoints": true
     }
   ]
 }

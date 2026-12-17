@@ -3,6 +3,8 @@ import { PlusIcon } from "lucide-react";
 
 import { CreateAgentDialog } from "@/components/create-agent-dialog";
 import { HeaderActions } from "@/components/header-actions";
+import { CurrentSpaceBadge } from "@/components/space-switcher";
+import { useSpace } from "@/lib/space";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
@@ -12,13 +14,14 @@ import { PlatformOverviewPage } from "@/app/platform-overview";
 import { PlatformSettingsPage } from "@/app/platform-settings";
 import { PlatformHostedPage } from "@/app/platform-hosted";
 import { LineageInvitePage } from "@/app/lineage-invite";
+import { TeamDetailPage, TeamInvitePage, TeamsPage } from "@/app/teams";
 import {
   useDashboardAgents, useDashboardMe, useDisablePlugin, useEnablePlugin, usePlugin, usePlugins,
   useRefreshPlugins, useRollbackPlugin, useUpgradePlugin,
 } from "@/lib/api";
 import { ApiFetchError } from "@/lib/api/client";
 import { appHistory, navigateInApp } from "@/lib/app-history";
-import { AccountModelsPage, AccountPluginsPage, AccountWorkersPage } from "@/app/account-resources";
+import { AccountModelsPage, AccountWorkersPage } from "@/app/account-resources";
 import type { DashboardAgentChoice } from "@/lib/api/hooks";
 
 /** Platform administration sections, in the order of the console menu. */
@@ -37,12 +40,17 @@ export const PLATFORM_CONSOLE_SECTIONS = [
 export function PlatformShell({ pathname }: { readonly pathname: string }) {
   const path = pathname.replace(/\/$/, "") || "/";
   const inviteMatch = /^\/invite\/([^/]+)$/.exec(path);
-  let title = "Agents";
+  const teamInviteMatch = /^\/team-invite\/([^/]+)$/.exec(path);
+  const teamMatch = /^\/teams\/([^/]+)$/.exec(path);
+  let title = "智能体";
   let page: ReactNode = <AgentsLanding />;
   if (inviteMatch) { title = "订阅共享记忆"; page = <LineageInvitePage token={decodeURIComponent(inviteMatch[1]!)} />; }
+  else if (teamInviteMatch) { title = "加入团队"; page = <TeamInvitePage token={decodeURIComponent(teamInviteMatch[1]!)} />; }
+  else if (path === "/teams") { title = "团队"; page = <TeamsPage />; }
+  else if (teamMatch) { title = "团队"; page = <TeamDetailPage teamId={decodeURIComponent(teamMatch[1]!)} />; }
   else if (path === "/account/models") { title = "模型配置"; page = <AccountModelsPage />; }
-  else if (path === "/account/plugins") { title = "插件"; page = <AccountPluginsPage />; }
-  else if (path === "/account/workers") { title = "Workers"; page = <AccountWorkersPage />; }
+  else if (path === "/account/plugins") { title = "模型配置"; page = <LegacyPluginsRedirect />; }
+  else if (path === "/account/workers") { title = "节点"; page = <AccountWorkersPage />; }
   else if (path === "/platform" || path.startsWith("/platform/")) { title = "平台管理"; page = <PlatformConsole path={path} />; }
   return (
     <TooltipProvider delayDuration={0}>
@@ -89,40 +97,70 @@ function PlatformConsole({ path }: { readonly path: string }) {
   );
 }
 
+/** The former account plugin page: provider logins now live on the model page. */
+function LegacyPluginsRedirect() {
+  useEffect(() => {
+    const params = new URLSearchParams(appHistory.location.search);
+    params.delete("plugin");
+    if (params.has("modelPlugin") && !params.has("modelLogin")) params.set("modelAccount", "1");
+    const query = params.toString();
+    appHistory.replace(`/account/models${query ? `?${query}` : ""}`);
+  }, []);
+  return null;
+}
+
 function ShellHeader({ title }: { readonly title: string }) {
   return (
     <header className="luna-header flex shrink-0 items-center gap-2">
       <span className="truncate font-semibold">{title}</span>
-      <HeaderActions className="ml-auto" />
+      <span className="ml-auto" />
+      <CurrentSpaceBadge />
+      <HeaderActions />
     </header>
   );
 }
 
-/** First Agent to open from the Agents entry; null when the user has none. */
-export function agentsLandingHref(agents: readonly DashboardAgentChoice[]): string | null {
-  return agents[0] ? `/agent/${encodeURIComponent(agents[0].id)}` : null;
+/**
+ * First Agent to open from the Agents entry: the first of the current space (personal Agents, or
+ * the team's), or for a team manager without Agents its Agent tab; null otherwise.
+ */
+export function agentsLandingHref(
+  agents: readonly DashboardAgentChoice[],
+  spaceTeamId: string | null = null,
+  canManageTeam = true,
+): string | null {
+  const first = agents.find(agent => (agent.teamId ?? null) === spaceTeamId);
+  if (first) return `/agent/${encodeURIComponent(first.id)}`;
+  return spaceTeamId && canManageTeam ? `/teams/${encodeURIComponent(spaceTeamId)}?tab=agents` : null;
 }
 
-/** `/` opens the first Agent; with no Agent it offers to create one. */
+/** `/` opens the first Agent of the current space; with no Agent it offers to create one. */
 function AgentsLanding() {
   const agents = useDashboardAgents();
-  const target = agents.data ? agentsLandingHref(agents.data.agents) : null;
+  const space = useSpace();
+  const isTeam = space?.kind === "team";
+  const canManageTeam = !isTeam || space.role !== "member";
+  const target = agents.data ? agentsLandingHref(agents.data.agents, isTeam ? space.id : null, canManageTeam) : null;
   useEffect(() => { if (target) appHistory.replace(target); }, [target]);
-  if (agents.isError) return <p role="alert" className="p-6 text-sm text-destructive">无法加载 Agent。</p>;
-  if (!agents.isSuccess || target) return <p role="status" className="p-6 text-sm text-muted-foreground">正在打开 Agent…</p>;
-  return <NoAgents />;
+  if (agents.isError) return <p role="alert" className="p-6 text-sm text-destructive">无法加载智能体。</p>;
+  if (!agents.isSuccess || target) return <p role="status" className="p-6 text-sm text-muted-foreground">正在打开智能体…</p>;
+  return <NoAgents canCreate teamName={isTeam ? space.name : undefined} />;
 }
 
-export function NoAgents() {
+export function NoAgents({ canCreate = true, teamName }: { readonly canCreate?: boolean; readonly teamName?: string }) {
   const [creating, setCreating] = useState(false);
   return (
     <main className="mx-auto w-full max-w-3xl p-6">
       <div className="space-y-3 rounded-xl border border-dashed bg-card p-6">
-        <h1 className="text-base font-semibold">还没有 Agent</h1>
-        <p className="text-sm text-muted-foreground">新建一个 Agent 后会直接进入它的工作台。</p>
-        <Button onClick={() => setCreating(true)}><PlusIcon className="size-4" />新建 Agent</Button>
+        <h1 className="text-base font-semibold">还没有智能体</h1>
+        <p className="text-sm text-muted-foreground">
+          {canCreate
+            ? "新建一个智能体后会直接进入它的工作台。"
+            : `${teamName ? `「${teamName}」` : "该团队"}还没有智能体，请联系团队所有者或管理员创建。`}
+        </p>
+        {canCreate && <Button onClick={() => setCreating(true)}><PlusIcon className="size-4" />新建智能体</Button>}
       </div>
-      <CreateAgentDialog open={creating} onOpenChange={setCreating} />
+      {canCreate && <CreateAgentDialog open={creating} onOpenChange={setCreating} />}
     </main>
   );
 }

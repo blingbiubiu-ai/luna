@@ -64,12 +64,46 @@ function _containerOutputErrorMessage(
   }`;
 }
 
+const UPSTREAM_AUTH_EXPIRED_PATTERNS = [
+  /no longer signed in/i,
+  /sign in again/i,
+  /not signed in/i,
+  /not logged in/i,
+  /please log in/i,
+  /re-?authenticate/i,
+  /authentication_error/i,
+  /oauth token.*expired/i,
+  /login.*expired/i,
+];
+
+export function isUpstreamAuthExpiredMessage(message: string): boolean {
+  return UPSTREAM_AUTH_EXPIRED_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+export function isUpstreamAuthExpiredError(error: unknown): boolean {
+  const failure = _runnerFailure(error);
+  if (failure?.kind === "authentication_failed") {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return isUpstreamAuthExpiredMessage(message);
+}
+
 export function _containerProtocolError(
   data: Record<string, unknown>,
   stderr = "",
 ): Error {
   const error = new Error(_containerOutputErrorMessage(data, stderr));
-  const failure = _parseRunnerFailure(data.failure);
+  let failure = _parseRunnerFailure(data.failure);
+  if (isUpstreamAuthExpiredMessage(error.message)) {
+    failure = failure
+      ? { ...failure, kind: "authentication_failed" }
+      : {
+          kind: "authentication_failed",
+          provider: error.message.toLowerCase().includes("codex") ? "codex" : "claude",
+          message: error.message,
+        };
+  }
   if (failure !== undefined) {
     Object.assign(error, { failure });
   }
@@ -124,6 +158,9 @@ function isRunnerFailureKind(value: string): value is RunnerFailureKind {
 }
 
 export function _isRetryableRunnerFailure(error: unknown): boolean {
+  if (isUpstreamAuthExpiredError(error)) {
+    return false;
+  }
   const failure = _runnerFailure(error);
   if (failure !== undefined) {
     return RETRYABLE_FAILURE_KINDS.has(failure.kind);

@@ -2,12 +2,14 @@ import { inArray } from "drizzle-orm";
 import type { ModelProviderReference } from "@luna/runner-protocol";
 import type { DrizzleDB } from "@/data";
 import { runnerJobs } from "@/data/schema";
-import { AgentStore } from "@/agents/agent-store";
+import { AgentStore, resourceOwnerKey, resourceOwnerOf } from "@/agents/agent-store";
+import { resolveModelGatewayPublicUrl } from "@/platform/platform-settings-store";
 import { containerModelBaseUrl, modelGatewayClient, type ModelGatewayClient } from "./gateway-client";
 import { gatewayModelEnv } from "./service";
 
 /**
- * Per-Job model keys. The grant ID is the Runtime Job ID; its key names the Agent owner's login,
+ * Per-Job model keys. The grant ID is the Runtime Job ID; its key names the login of the Agent's
+ * resource owner (owner account or team),
  * the selected model and the runner context's session. The gateway checks only its own records,
  * so the key keeps working while Service restarts.
  */
@@ -15,14 +17,17 @@ export class ModelJobGrants {
   constructor(private readonly db: DrizzleDB, private readonly gateway: ModelGatewayClient = modelGatewayClient()) {}
 
   async issue(input: { jobId: string; agentId: string; runnerContextId: string; reference: ModelProviderReference; model: string;
+    agentType?: "codex" | "claude";
     expiresAt: number; prepared: { env: Record<string, string>; local: boolean } | undefined }): Promise<Record<string, string>> {
-    const baseUrl = containerModelBaseUrl(input.prepared);
-    const ownerId = new AgentStore(this.db).get(input.agentId).ownerAccountId;
+    const publicUrl = resolveModelGatewayPublicUrl(this.db);
+    const baseUrl = containerModelBaseUrl(input.prepared, ...(publicUrl ? [{ publicUrl }] : []));
+    // The login of whoever holds the Agent's models: its owner's account, or its team.
+    const ownerId = resourceOwnerKey(resourceOwnerOf(new AgentStore(this.db).get(input.agentId)));
     const issued = await this.gateway.call<{ apiKey: string }>("POST", "/v1/grants", {
       grantId: input.jobId, ownerId, reference: input.reference, model: input.model,
       sessionId: `${input.agentId}:${input.runnerContextId}`, expiresAt: input.expiresAt,
     });
-    return gatewayModelEnv(baseUrl, issued.apiKey);
+    return gatewayModelEnv(baseUrl, issued.apiKey, input.agentType ?? "codex");
   }
 
   /** Best effort: an unreachable gateway is reconciled at the next Service start, and keys expire anyway. */

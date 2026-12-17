@@ -27,8 +27,12 @@ export async function runPtyQuery(
     throw new Error("Runner HOME is required");
   }
   const { staticEnv, turnEnv } = splitStaticAndTurnEnv(childEnv);
+  const runnerKind = childEnv.LUNA_RUNNER_KIND === "main" || childEnv.LUNA_RUNNER_KIND === "task"
+    ? childEnv.LUNA_RUNNER_KIND
+    : undefined;
   const controller = new PtySessionController({
     runnerType: input.runnerType,
+    runnerKind,
     cwd: runnerRootPath,
     home,
     model: input.model,
@@ -97,6 +101,7 @@ export async function runPtyHostLoop(): Promise<void> {
       if (!home) throw new Error("Runner HOME is required");
       controller = new PtySessionController({
         runnerType: cmd.runnerType,
+        runnerKind: cmd.runnerKind,
         cwd: runnerRootPath,
         home,
         model: cmd.model,

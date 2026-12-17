@@ -26,7 +26,7 @@ export const runtimeRoutes = new Hono()
     const all = getKernel().channelStatuses();
     let channels: typeof all = [];
     if (agentId) {
-      new AgentStore(db).requireOwner(auth.account.id, agentId);
+      new AgentStore(db).requirePermission(auth.account.id, agentId, "sessions_audit");
       const own = new Set(db.select({ id: channelConfigs.id }).from(channelConfigs).where(eq(channelConfigs.agentId, agentId)).all().map(row => row.id));
       channels = all.filter(channel => own.has(channel.id));
     } else if (isPlatformAdministrator(db, auth.account.id)) {

@@ -424,7 +424,7 @@ function MemoryWorkspace({ agentId, agentName, defaultShadowId }: { agentId: str
             </div>
           ) : isPersona ? (
             <div className="hidden text-xs text-muted-foreground sm:block">
-              仅 Agent 所有者可编辑 · 每次会话启动全文注入 · 不随常规记忆遗忘
+              仅智能体所有者可编辑 · 每次会话启动全文注入 · 不随常规记忆遗忘
             </div>
           ) : (
             <div className="hidden text-xs text-muted-foreground sm:block">

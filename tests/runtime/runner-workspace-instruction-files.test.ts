@@ -52,13 +52,13 @@ test("materializes CLAUDE.md and AGENTS.md directly from .runner_prompt", () => 
   expect(result.instructionFingerprint).toMatch(/^[0-9a-f]{64}$/);
   expect(result.changed).toBe(true);
   expect(readFileSync(join(runnerRootPath, "CLAUDE.md"), "utf-8")).toContain(
-    "<role>\nYou are the session-level dispatcher",
+    "<role>\nYou are the brain and decision-maker",
   );
   expect(readFileSync(join(runnerRootPath, "CLAUDE.md"), "utf-8")).not.toContain(
     "@.luna-prompts/main-runner/instructions.md",
   );
   expect(readFileSync(join(runnerRootPath, "AGENTS.md"), "utf-8")).toContain(
-    "<role>\nYou are the session-level dispatcher",
+    "<role>\nYou are the brain and decision-maker",
   );
   expect(existsSync(join(runnerRootPath, ".luna-prompts"))).toBe(false);
 });
@@ -118,6 +118,16 @@ test("Codex reads every generated AGENTS.md to its end, root rules included", ()
     // Command manuals live in skills: even Codex's default 32 KiB limit reads the whole file.
     expect(doc.length).toBeLessThan(28 * 1024);
   }
+});
+
+test("a team Agent's soul names its team and how to treat colleagues; a personal soul does not", () => {
+  const soul = { name: "影小黑", agent: "悟空", owner: { id: "user-owner", name: "王华杰" }, persona: ["说话干脆。"] };
+  const render = (value: typeof soul & { team?: { id: string; name: string } }) => renderRunnerInstructions({ home: "/home/luna",
+    promptsRoot: join(import.meta.dir, "../../src/prompts"), runnerKind: "main", runnerRootPath: "/runner", soul: value });
+  const team = render({ ...soul, team: { id: "team_1", name: "研发" } });
+  expect(team).toContain('"team":{"id":"team_1","name":"研发"}');
+  expect(team).toContain("A team role grants nothing");
+  expect(render(soul)).not.toContain("A team role grants nothing");
 });
 
 test("the Shadow's soul comes first, with its persona in full or the default persona", () => {

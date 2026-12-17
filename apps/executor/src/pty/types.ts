@@ -34,6 +34,7 @@ export interface PtyCliAdapter {
   readonly idleConfig: IdleDetectorConfig;
   prepareSpawn(input: {
     readonly runnerType: string;
+    readonly runnerKind?: "main" | "task" | undefined;
     readonly cwd: string;
     readonly home: string;
     readonly model?: string | undefined;
@@ -64,6 +65,7 @@ export type PtyHostCommand =
   | {
       readonly type: "init";
       readonly runnerType: "claude" | "codex";
+      readonly runnerKind?: "main" | "task" | undefined;
       readonly model?: string;
       readonly sessionId?: string;
       readonly staticEnv: Record<string, string>;

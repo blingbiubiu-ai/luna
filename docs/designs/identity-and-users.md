@@ -185,3 +185,12 @@ Materialization is transactional, including directory profile updates. Conflicti
 
 `feishu-identity-scopes.ts` builds provider claims using the authenticated application scope: `open_id` uses `app:<appId>`, `user_id` requires `tenant:<tenantKey>`, and `union_id` requires a trusted `developer:<developerId>`. Feishu and Lark namespaces are separate. Inbound normalization, history backfill and post-enrichment identity rebuilding use the shared builder. Ordinary external-ID observations use a channel scope. Empty or wrongly scoped Feishu/Lark claims are rejected. Trusted developer metadata still needs to be wired into channel configuration before union-based cross-application association is available; an unscoped union ID is not used as a substitute.
 
+### Team member recognition
+
+For a team Agent, the verified `IdentityClaim`s that recognize the owner also
+recognize active team members: a sender whose verified claim matches the
+`account_identity_claims` of exactly one recognized account (the owner or a member)
+resolves to that account's user in the Agent, created on first use, and earlier
+unlinked users of the same person are merged into it. Claims matching several
+accounts resolve to nobody. A member who leaves keeps their user and history.
+See [Teams](teams.md).

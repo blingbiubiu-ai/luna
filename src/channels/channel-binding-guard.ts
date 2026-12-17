@@ -4,13 +4,17 @@ import {channelConfigs} from "@/data/schema";
 import {AgentError} from "@/agents/agent-store";
 import {BotBindingStore} from "@/agents/bot-binding-store";
 import {DASHBOARD_CHANNEL_ID} from "./dashboard/dashboard-channel";
+import {WEBHOOK_CHANNEL_ID} from "@/webhooks/session-webhook-service";
 
 /** Captures adapter ownership once; a later binding cannot inherit an old adapter's callbacks. */
 export class ChannelBindingGuard {
   readonly bindingId: string | null;
   private retired = false;
   constructor(private readonly db: DrizzleDB, private readonly channel: {id: string; type: string}) {
-    this.bindingId = channel.type === "dashboard" && channel.id === DASHBOARD_CHANNEL_ID
+    const isInternalChannel =
+      (channel.type === "dashboard" && channel.id === DASHBOARD_CHANNEL_ID) ||
+      (channel.type === "webhook" && channel.id === WEBHOOK_CHANNEL_ID);
+    this.bindingId = isInternalChannel
       ? null : new BotBindingStore(db).requireActive(channel.id).id;
     this.assertCurrent();
   }

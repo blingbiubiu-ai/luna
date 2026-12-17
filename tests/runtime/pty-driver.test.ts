@@ -13,6 +13,7 @@ import { createExecutor } from "@luna/executor/executor/server";
 import {
   ClaudeTranscriptTurnBridge,
   claudeProjectSlug,
+  claudePtyAdapter,
   resolveClaudeTranscriptPath,
   seedClaudeTrustState,
 } from "@luna/executor/pty/claude-pty-adapter";
@@ -1104,5 +1105,81 @@ describe("ContainerConsoleSession TUI read-only & takeover gating", () => {
     session.message(fakeWs, Buffer.from("rm -rf\r"));
     expect(writes).toHaveLength(1);
     session.closed();
+  });
+
+  test("disables native subagent and codex_tui thread tools in PTY mode for Main only", async () => {
+    const root = makeTempDir("luna-pty-main-subagent-");
+    const controlDir = join(root, "ctrl");
+    mkdirSync(controlDir, { recursive: true });
+
+    const codexMain = await codexPtyAdapter.prepareSpawn({
+      runnerType: "codex",
+      runnerKind: "main",
+      cwd: root,
+      home: root,
+      model: "gpt-5",
+      baseEnv: { OPENAI_API_KEY: "sk-test" },
+      controlDir,
+      turnEnvFile: join(controlDir, "turn-env.json"),
+    });
+    expect(codexMain.args).toContain("features.multi_agent=false");
+    expect(codexMain.args).toContain("features.multi_agent_v2=false");
+    expect(codexMain.args).toContain('mcp_servers.codex_tui={command="true",enabled=false}');
+
+    const codexMainResume = await codexPtyAdapter.prepareSpawn({
+      runnerType: "codex",
+      runnerKind: "main",
+      cwd: root,
+      home: root,
+      model: "gpt-5",
+      resumeSessionId: "sess-1",
+      baseEnv: { OPENAI_API_KEY: "sk-test" },
+      controlDir,
+      turnEnvFile: join(controlDir, "turn-env.json"),
+    });
+    expect(codexMainResume.args).toContain("features.multi_agent=false");
+    expect(codexMainResume.args).toContain('mcp_servers.codex_tui={command="true",enabled=false}');
+    expect(codexMainResume.args).toContain("resume");
+
+    const codexTask = await codexPtyAdapter.prepareSpawn({
+      runnerType: "codex",
+      runnerKind: "task",
+      cwd: root,
+      home: root,
+      model: "gpt-5",
+      baseEnv: { OPENAI_API_KEY: "sk-test" },
+      controlDir,
+      turnEnvFile: join(controlDir, "turn-env.json"),
+    });
+    expect(codexTask.args).not.toContain("features.multi_agent=false");
+    expect(codexTask.args).not.toContain('mcp_servers.codex_tui={command="true",enabled=false}');
+
+    const claudeMain = await claudePtyAdapter.prepareSpawn({
+      runnerType: "claude",
+      runnerKind: "main",
+      cwd: root,
+      home: root,
+      model: "claude-sonnet-4-6",
+      baseEnv: { ANTHROPIC_API_KEY: "sk-ant-test" },
+      controlDir,
+      turnEnvFile: join(controlDir, "turn-env.json"),
+    });
+    expect(claudeMain.args[claudeMain.args.indexOf("--disallowed-tools") + 1]).toBe(
+      "EnterPlanMode,ExitPlanMode,AskUserQuestion,Agent",
+    );
+
+    const claudeTask = await claudePtyAdapter.prepareSpawn({
+      runnerType: "claude",
+      runnerKind: "task",
+      cwd: root,
+      home: root,
+      model: "claude-sonnet-4-6",
+      baseEnv: { ANTHROPIC_API_KEY: "sk-ant-test" },
+      controlDir,
+      turnEnvFile: join(controlDir, "turn-env.json"),
+    });
+    expect(claudeTask.args[claudeTask.args.indexOf("--disallowed-tools") + 1]).toBe(
+      "EnterPlanMode,ExitPlanMode,AskUserQuestion",
+    );
   });
 });

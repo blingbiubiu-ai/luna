@@ -6,13 +6,14 @@ import {tmpdir} from "node:os";
 import {DataConnection} from "../../src/data";
 import * as schema from "../../src/data/schema";
 import {setLunaHome,reloadConfig} from "../../src/shared/config";
+import {ModelGatewayConfig} from "../../src/shared/config/schema";
 import {fixtureScope} from "../helpers/platform-fixtures";
 import {AgentProfileStore,AgentSecretCipher,ActiveAgentConfigService} from "../../src/agent-config";
 import {createAgentConfigRoutes} from "../../src/server/routes/agent-config";
 import {ModelProviderService} from "../../src/model-providers/service";
 import {ModelJobGrants} from "../../src/model-providers/job-grants";
+import {PlatformSettingsStore} from "../../src/platform/platform-settings-store";
 import {containerModelBaseUrl,type ModelGatewayClient} from "../../src/model-providers/gateway-client";
-import {AccountPluginStore} from "../../src/plugins/account-plugin-store";
 import {PluginRegistry} from "../../src/plugins/registry";
 import {runnerJobs} from "../../src/data/schema";
 import {WorkerModelLogins} from "../../apps/model-gateway/src/logins";
@@ -42,7 +43,10 @@ test("Profile revisions retain the gateway source and source changes alter execu
  expect(first.env.OPENAI_API_KEY).toBeUndefined();expect(first.modelProvider).toEqual(reference);
  const updated=store.createRevision(profile.id,{model:"fixture",modelProvider:{...reference,credentialRevision:"credential-v2"}});
  expect(active.resolveRevisionSnapshot(agentId,updated.id).providerFingerprint).not.toBe(first.providerFingerprint);
- expect(()=>store.createProfile({name:"invalid",agentType:"claude",model:"fixture",modelProvider:reference})).toThrow();
+ const claudeProfile=store.createProfile({name:"TRAE Claude",agentType:"claude",model:"fixture",modelProvider:reference});
+ expect(claudeProfile.agentType).toBe("claude");
+ expect(claudeProfile.latestRevision.modelProvider).toEqual(reference);
+ expect(()=>store.createProfile({name:"invalid",agentType:"claude",model:"fixture",modelProvider:reference,env:{ANTHROPIC_BASE_URL:"http://example.test"}})).toThrow();
 });
 test("gateway-to-plugin revision explicitly clears the retained API key",()=>{
  const {connection,cipher}=setup();const store=new AgentProfileStore(connection.db,cipher,"owner");
@@ -62,17 +66,38 @@ test("a plugin Profile is tested by the ordinary tester with a short gateway key
  success=true;expect((await call(`revisions/${id}/test`)).status).toBe(200);expect((await call(`revisions/${id}/activate`)).status).toBe(200);
  expect(seen.at(-1)).toMatchObject({OPENAI_API_KEY:"short-key",OPENAI_BASE_URL:"http://host.docker.internal:8095/model/v1"});
 });
-test("logins need the account's enabled plugin and are scoped to the signed-in account in every gateway call",async()=>{
+test("validateReference allows existing login references across plugin release upgrades",async()=>{
+ const {connection}=setup();const {release,registry}=fixtureRegistry();
+ const client=gateway(path=>path==="/v1/check"?{valid:true}:{});
+ const service=new ModelProviderService(connection.db,registry,client);
+ const oldReleaseRef={kind:"gateway-plugin" as const,pluginId:release.pluginId,providerId:release.providerId,accountId:"account",credentialRevision:"credential-v1",releaseSha256:"b".repeat(64)};
+ expect(oldReleaseRef.releaseSha256).not.toBe(release.releaseSha256);
+ expect(await service.validateReference("owner",oldReleaseRef,"fixture-model")).toEqual(oldReleaseRef);
+ expect(client.calls).toEqual([{path:"/v1/check",body:{ownerId:"owner",reference:oldReleaseRef,model:"fixture-model"}}]);
+});
+
+test("logins need only a platform-loaded provider and are scoped to the signed-in account in every gateway call",async()=>{
  const {connection}=setup();const {release,registry}=fixtureRegistry();const client=gateway(path=>path==="/v1/account"?null:{});
  const service=new ModelProviderService(connection.db,registry,client);
- await expect(service.importAccount("owner",{pluginId:release.pluginId,providerId:release.providerId,requestId:"import",expectedRevision:null,credential:{token:"private"}})).rejects.toThrow("agent_plugin_disabled");
+ await expect(service.account("owner","missing-plugin",release.providerId)).rejects.toThrow("model_provider_not_installed");
  expect(client.calls).toEqual([]);
- new AccountPluginStore(connection.db,registry).put("owner",release.pluginId,{expectedRevision:null,enabled:true,config:{}});
  await service.account("owner",release.pluginId,release.providerId);
  expect(client.calls.at(-1)).toEqual({path:"/v1/account",body:{ownerId:"owner",pluginId:release.pluginId,providerId:release.providerId}});
  // A gateway that answers with someone else's login is rejected.
  const foreign=gateway(path=>path==="/v1/import"?{ownerId:"stranger",pluginId:release.pluginId,providerId:release.providerId,accountId:"a",credentialRevision:"r",releaseSha256:release.releaseSha256,name:"n",expiresAt:null,state:"ready",models:[]}:{});
  await expect(new ModelProviderService(connection.db,registry,foreign).importAccount("owner",{pluginId:release.pluginId,providerId:release.providerId,requestId:"i2",expectedRevision:null,credential:{}})).rejects.toThrow("model_account_scope_mismatch");
+});
+test("logout disables only the signed-in owner's login; startup reconcile disables plugins the platform no longer loads",async()=>{
+ const {connection}=setup();const {release,registry}=fixtureRegistry();
+ const client=gateway(path=>path==="/v1/plugins"?{pluginIds:[release.pluginId,"retired-plugin"]}:{});
+ const service=new ModelProviderService(connection.db,registry,client);
+ expect(service.providers()).toEqual([expect.objectContaining({pluginId:release.pluginId,providerId:release.providerId,enabled:true})]);
+ expect(await service.logout("owner",release.pluginId,release.providerId)).toEqual({loggedOut:true});
+ expect(client.calls.at(-1)).toEqual({path:"/v1/disable",body:{ownerId:"owner",pluginId:release.pluginId}});
+ await expect(service.logout("owner","retired-plugin","p")).rejects.toThrow("model_provider_not_installed");
+ expect(await service.reconcilePlugins()).toEqual({disabled:["retired-plugin"]});
+ expect(client.calls.filter(call=>call.path==="/v1/install")).toEqual([expect.objectContaining({path:"/v1/install",body:expect.objectContaining({pluginId:release.pluginId,providerId:release.providerId,releaseSha256:release.releaseSha256})})]);
+ expect(client.calls.filter(call=>call.path==="/v1/disable-plugin")).toEqual([{path:"/v1/disable-plugin",body:{pluginId:"retired-plugin"}}]);
 });
 for(const callbackPath of [undefined,"/oauth/fixture/return","/authorize"]){
 test(`Service login uses ${callbackPath??"the default callback"} and rejects a different owner or path`,async()=>{
@@ -88,7 +113,6 @@ test(`Service login uses ${callbackPath??"the default callback"} and rejects a d
  });
  const service=new ModelProviderService(connection.db,registry,client);
  const started:any=await service.startLogin("owner",{pluginId:release.pluginId,providerId:release.providerId,expectedRevision:null},"https://luna.example");
- expect(new AccountPluginStore(connection.db,registry).get("owner",release.pluginId).enabled).toBe(true);
  expect(service.callbackPaths()).toContain(callbackPath??"/api/model-providers/login/callback");
  expect((await service.pollLogin("owner",started.flowId)).state).toBe("pending");
  await expect(service.loginCallback("owner",started.flowId,{},"/wrong-provider-callback")).rejects.toThrow("model_login_callback_mismatch");expect(accepted).toBe(false);
@@ -107,14 +131,58 @@ test("Job keys use the Agent owner's login and the context session, and reconcil
  const grants=new ModelJobGrants(connection.db,client);
  const env=await grants.issue({jobId:"live-job",agentId,runnerContextId:"ctx",reference,model:"fixture",expiresAt:Date.now()+60_000,prepared:{env:{},local:true}});
  expect(env).toEqual({CODEX_PROVIDER_MODE:"gateway",OPENAI_BASE_URL:"http://host.docker.internal:8095/model/v1",OPENAI_API_KEY:"job-key",CODEX_WEB_SEARCH_MODE:"disabled"});
+ const claudeEnv=await grants.issue({jobId:"live-job",agentId,runnerContextId:"ctx",reference,model:"fixture",agentType:"claude",expiresAt:Date.now()+60_000,prepared:{env:{},local:true}});
+ expect(claudeEnv).toEqual({ANTHROPIC_BASE_URL:"http://host.docker.internal:8095/model",ANTHROPIC_AUTH_TOKEN:"job-key"});
  expect(client.calls[0]!.body).toMatchObject({grantId:"live-job",ownerId:"owner",reference,model:"fixture",sessionId:`${agentId}:ctx`});
- // A remote Worker must report its gateway address; there is no silent fallback.
- await expect(grants.issue({jobId:"x",agentId,runnerContextId:"ctx",reference,model:"fixture",expiresAt:Date.now()+60_000,prepared:{env:{},local:false}})).rejects.toThrow("model_gateway_not_configured_for_worker");
- expect(containerModelBaseUrl({env:{LUNA_MODEL_GATEWAY_URL:"https://luna.example.com/"},local:false})).toBe("https://luna.example.com/model/v1");
+ // Remote Workers rely on Service's configured public gateway URL; Worker-reported env is ignored.
+ await expect(grants.issue({jobId:"x",agentId,runnerContextId:"ctx",reference,model:"fixture",expiresAt:Date.now()+60_000,prepared:{env:{LUNA_MODEL_GATEWAY_URL:"https://luna.example.com/"},local:false}})).rejects.toThrow("model_gateway_not_configured_for_worker");
  const job=(id:string,state:"active"|"terminal")=>({id,runtimeId:"rt",invocationId:"inv",request:{} as never,requestHash:"h",state,createdAt:1,updatedAt:1});
  connection.db.$client.run("PRAGMA foreign_keys=OFF");
  connection.db.insert(runnerJobs).values([job("live-job","active"),job("ended-job","terminal")] as never).run();
  const revoking=gateway(path=>path==="/v1/grants"?{grantIds:["live-job","ended-job","deleted-job"]}:{});
  expect(await new ModelJobGrants(connection.db,revoking).reconcile()).toEqual({revoked:2});
  expect(revoking.calls.filter(c=>c.path==="/v1/grants/revoke").map(c=>c.body.grantId)).toEqual(["ended-job","deleted-job"]);
+});
+
+test("modelGateway.publicUrl supplies the gateway origin for remote Workers while local Workers use host gateway",()=>{
+ const home=mkdtempSync(join(tmpdir(),"luna-gateway-public-url-"));
+ const previousEnv=process.env.LUNA_MODEL_GATEWAY_PUBLIC_URL;
+ delete process.env.LUNA_MODEL_GATEWAY_PUBLIC_URL;
+ clean.push(()=>{
+  if(previousEnv===undefined)delete process.env.LUNA_MODEL_GATEWAY_PUBLIC_URL;
+  else process.env.LUNA_MODEL_GATEWAY_PUBLIC_URL=previousEnv;
+  rmSync(home,{recursive:true,force:true});
+ });
+ writeFileSync(join(home,"config.yaml"),"modelGateway:\n  publicUrl: http://10.37.108.127:8095/\n");
+ setLunaHome(home);reloadConfig();
+ // Remote Workers always use Service's configured gateway URL; legacy Worker env is ignored.
+ expect(containerModelBaseUrl({env:{},local:false})).toBe("http://10.37.108.127:8095/model/v1");
+ expect(containerModelBaseUrl({env:{LUNA_MODEL_GATEWAY_URL:"https://relay.example.com"},local:false})).toBe("http://10.37.108.127:8095/model/v1");
+ // Local Worker keeps using the host gateway modelUrl instead of routing through publicUrl.
+ expect(containerModelBaseUrl({env:{},local:true})).toBe("http://host.docker.internal:8095/model/v1");
+ // Undefined preparation still fails fast.
+ expect(()=>containerModelBaseUrl(undefined)).toThrow("model_gateway_not_configured_for_worker");
+ // Environment variable fallback works when config.yaml omits publicUrl.
+ writeFileSync(join(home,"config.yaml"),"{}\n");
+ reloadConfig();
+ process.env.LUNA_MODEL_GATEWAY_PUBLIC_URL="https://luna.example.com";
+ expect(containerModelBaseUrl({env:{},local:false})).toBe("https://luna.example.com/model/v1");
+ // Invalid origins are rejected by the schema.
+ expect(()=>ModelGatewayConfig.parse({publicUrl:"https://luna.example.com?foo=bar"})).toThrow();
+ expect(()=>ModelGatewayConfig.parse({publicUrl:"ftp://luna.example.com"})).toThrow();
+});
+
+test("platform settings general.modelGatewayPublicUrl supplies the gateway origin for remote Workers",async()=>{
+ const {connection,agentId}=setup();
+ const client=gateway(()=>({apiKey:"job-key"}));
+ const grants=new ModelJobGrants(connection.db,client);
+ new PlatformSettingsStore(connection.db).patch({general:{modelGatewayPublicUrl:"http://10.37.108.127:8095/"}});
+ // Remote Workers use platform settings' modelGatewayPublicUrl; legacy Worker env is ignored.
+ const remoteEnv=await grants.issue({jobId:"remote-1",agentId,runnerContextId:"ctx",reference,model:"fixture",expiresAt:Date.now()+60_000,prepared:{env:{},local:false}});
+ expect(remoteEnv.OPENAI_BASE_URL).toBe("http://10.37.108.127:8095/model/v1");
+ const legacyEnv=await grants.issue({jobId:"remote-2",agentId,runnerContextId:"ctx",reference,model:"fixture",expiresAt:Date.now()+60_000,prepared:{env:{LUNA_MODEL_GATEWAY_URL:"https://relay.example.com"},local:false}});
+ expect(legacyEnv.OPENAI_BASE_URL).toBe("http://10.37.108.127:8095/model/v1");
+ // Same-host local Worker keeps using the Docker host gateway.
+ const localEnv=await grants.issue({jobId:"local-1",agentId,runnerContextId:"ctx",reference,model:"fixture",expiresAt:Date.now()+60_000,prepared:{env:{},local:true}});
+ expect(localEnv.OPENAI_BASE_URL).toBe("http://host.docker.internal:8095/model/v1");
 });

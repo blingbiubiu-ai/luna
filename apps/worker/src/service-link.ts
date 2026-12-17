@@ -26,7 +26,7 @@ export class ServiceLink {
       const url = new URL(CONTAINER_STREAM_PATH + streamId, this.origin); url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       return new WebSocket(url, { headers: { authorization: `Bearer ${this.token}`, [CONTAINER_STREAM_TOKEN_HEADER]: token } });
     });
-    this.shadowPreparation=new ShadowPreparation(manager.store.db,manager.driver.config.dataRoot,manager.driver.config.workerId,origin,token,manager.driver.config.modelGatewayUrl);
+    this.shadowPreparation=new ShadowPreparation(manager.store.db,manager.driver.config.dataRoot,manager.driver.config.workerId,origin,token);
   }
   get ready(): boolean { return this.localChecked && !this.localError && this.socket?.readyState === WebSocket.OPEN && this.protocolReady; }
   start(): void {

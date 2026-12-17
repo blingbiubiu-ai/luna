@@ -35,12 +35,15 @@ function resolveServiceOrigin(settings?: PlatformSettingsSnippet): { origin: str
 
 export function BindWorkerDialog({
   manager = "account",
+  teamId,
   disabled,
   triggerLabel,
   buttonVariant,
   buttonSize,
 }: {
   manager?: WorkerManagerKind;
+  /** The team a `team` Worker will serve. */
+  teamId?: string;
   disabled?: boolean;
   triggerLabel?: string;
   buttonVariant?: "default" | "outline" | "secondary";
@@ -79,7 +82,7 @@ export function BindWorkerDialog({
         (origin.protocol !== "https:" && origin.protocol !== "http:")) {
         throw new Error("平台对外访问地址无效，请联系管理员在「平台设置」中配置合法的 http(s) 根地址。");
       }
-      const code = await createBindingCode(manager);
+      const code = await createBindingCode(manager, teamId);
       return { ...code, origin: origin.origin, variant };
     },
     onSuccess: code => {
@@ -100,10 +103,12 @@ export function BindWorkerDialog({
   }
 
   const activeCode = binding && binding.expiresAt > now ? binding : undefined;
-  const title = triggerLabel ?? (isPlatform ? "接入平台托管 Worker" : "接入我的 Worker");
+  const title = triggerLabel ?? (isPlatform ? "接入平台托管 Worker" : manager === "team" ? "接入团队节点" : "接入我的 Worker");
   const description = isPlatform
     ? "使用平台绑定码部署并接入平台托管算力池（不归属个人账号），接入后在此登记容量即可开始接单。"
-    : "部署并绑定到你的账号后，你所有的 Agent 都可以使用。";
+    : manager === "team"
+      ? "部署并绑定到团队后，团队的智能体都可以使用；不会用到任何成员的个人节点。"
+      : "部署并绑定到你的账号后，你所有的智能体都可以使用。";
   const selectedImage = releaseQuery.data?.images[variant]?.image;
   const oneClickCommand = activeCode
     ? `curl -fsSL ${activeCode.origin}/api/worker/install.sh | bash -s -- --service ${activeCode.origin} --code ${activeCode.code} --variant ${activeCode.variant}`

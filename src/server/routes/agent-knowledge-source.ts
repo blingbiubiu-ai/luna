@@ -19,7 +19,7 @@ export function createAgentKnowledgeSourceRoutes(db: DrizzleDB, home?: string) {
   const owner = (c: Context) => {
     const auth = requireDashboardOnly(c);
     if (isGuardResponse(auth)) return auth;
-    const agent = new AgentStore(db).requireOwner(auth.account.id, c.req.param("agentId")!);
+    const agent = new AgentStore(db).requirePermission(auth.account.id, c.req.param("agentId")!, "memory");
     new AgentStore(db).requireAccess(new AgentStore(db).ownerUserId(agent.id), agent.id);
     return agent.id;
   };

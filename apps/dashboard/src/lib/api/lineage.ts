@@ -41,7 +41,6 @@ export interface DashboardAgentOnboarding {
     hasModel: boolean;
     hasWorker: boolean;
     hasChannel: boolean;
-    enabledPlugins: string[];
   };
   shadowOnboardings: DashboardShadowOnboardingStatus[];
 }
@@ -179,12 +178,12 @@ export interface DashboardInvitePreview {
 }
 
 const LINEAGE_INVITE_ERROR_MESSAGES: Record<string, string> = {
-  agent_already_in_lineage: "该 Agent 已订阅这个共享记忆，无需重复订阅。",
-  agent_pending_in_lineage: "该 Agent 已申请加入这个共享记忆，正在等待维护方审批。",
-  agent_subscribed_other_lineage: "该 Agent 已订阅了其他共享记忆，一个 Agent 只能订阅一个；请先在其记忆页退出原共享，或换一个 Agent。",
-  agent_is_lineage_source: "该 Agent 是这个共享记忆的来源 Agent，不能订阅自己的共享。",
-  lineage_cycle_detected: "订阅后会形成循环的共享链路（该 Agent 处于来源 Agent 的上游），请换一个 Agent。",
-  lineage_depth_exceeded: "共享链路层级过深，无法继续订阅，请换一个 Agent。",
+  agent_already_in_lineage: "该智能体已订阅这个共享记忆，无需重复订阅。",
+  agent_pending_in_lineage: "该智能体已申请加入这个共享记忆，正在等待维护方审批。",
+  agent_subscribed_other_lineage: "该智能体已订阅了其他共享记忆，一个智能体只能订阅一个；请先在其记忆页退出原共享，或换一个智能体。",
+  agent_is_lineage_source: "该智能体是这个共享记忆的来源智能体，不能订阅自己的共享。",
+  lineage_cycle_detected: "订阅后会形成循环的共享链路（该智能体处于来源智能体的上游），请换一个智能体。",
+  lineage_depth_exceeded: "共享链路层级过深，无法继续订阅，请换一个智能体。",
   invite_invalid: "邀请链接不存在，请确认链接是否完整。",
   invite_revoked: "邀请链接已被维护方撤销，请联系对方重新生成。",
   invite_expired: "邀请链接已过期，请联系维护方重新生成。",
@@ -204,7 +203,7 @@ export const LINEAGE_ATTACH_BLOCKER_LABELS: Record<DashboardLineageAttachBlocker
   agent_already_in_lineage: "已订阅本共享",
   agent_pending_in_lineage: "待审批中",
   agent_subscribed_other_lineage: "已订阅其他共享",
-  agent_is_lineage_source: "本共享的来源 Agent",
+  agent_is_lineage_source: "本共享的来源智能体",
   lineage_cycle_detected: "会形成循环链路",
   lineage_depth_exceeded: "链路层级过深",
 };

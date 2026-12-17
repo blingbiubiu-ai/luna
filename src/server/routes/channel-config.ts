@@ -20,7 +20,7 @@ export function createChannelConfigRoutes(options:{db:DrizzleDB;store?:ChannelCo
  .get("/",c=>{
   const auth=requireDashboardOnly(c);if(isGuardResponse(auth))return auth;
   const agentId=c.req.query("agentId");if(!agentId)return c.json({code:"agent_scope_required"},400);
-  new AgentStore(options.db).requireOwner(auth.account.id,agentId);
+  new AgentStore(options.db).requirePermission(auth.account.id,agentId,"channels_access");
   return c.json({channels:store.list().filter(channel=>channel.agentId===agentId)});
  })
  .post("/",async c=>{

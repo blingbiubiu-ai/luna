@@ -46,7 +46,16 @@ import type {
 } from "@/lib/api/hooks";
 
 interface Props {
-  agentId?: string;
+  /**
+   * Whose provider logins and catalogs this library uses: empty string for the signed-in
+   * account's personal library, or `team:<id>` for a team library.
+   */
+  providerScope?: string;
+  /** Page heading; defaults to the account library's. */
+  title?: string;
+  description?: string;
+  /** False for a team member who is not a manager: the library is shown read-only. */
+  canManage?: boolean;
   enableProviderSources?: boolean;
   status: DashboardAgentConfigStatus;
   types: readonly DashboardAgentTypeDescriptor[];
@@ -61,15 +70,16 @@ interface Props {
 }
 
 export function AgentConfigDashboardView(props: Props) {
-  const showProviders = props.enableProviderSources ?? Boolean(props.agentId);
+  const showProviders = props.enableProviderSources ?? false;
+  const providerScopeId = props.providerScope ?? "";
   return showProviders
-    ? <ConnectedConfigView {...props} providerScopeId={props.agentId ?? ""} />
-    : <ConfigView {...props} showProviders={false} sources={[]} />;
+    ? <ConnectedConfigView {...props} providerScopeId={providerScopeId} />
+    : <ConfigView {...props} showProviders={false} sources={[]} providerScopeId={providerScopeId} />;
 }
 
 function ConnectedConfigView(props: Props & { providerScopeId: string }) {
   const { sources } = useProviderSources(props.providerScopeId);
-  return <ConfigView {...props} showProviders sources={sources} />;
+  return <ConfigView {...props} showProviders sources={sources} providerScopeId={props.providerScopeId} />;
 }
 
 function profileName(profile: DashboardAgentProfile, sources: ProviderSource[]) {
@@ -99,7 +109,6 @@ export function extractSavedRevisionTarget(
 }
 
 function ConfigView({
-  agentId,
   status,
   types,
   profiles,
@@ -112,7 +121,11 @@ function ConfigView({
   onDelete,
   showProviders,
   sources,
-}: Props & { showProviders: boolean; sources: ProviderSource[] }) {
+  providerScopeId,
+  title,
+  description,
+  canManage = true,
+}: Props & { showProviders: boolean; sources: ProviderSource[]; providerScopeId: string }) {
   const { t } = useTranslation();
   const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
   const queryHint: ModelSelectionHint | undefined =
@@ -198,16 +211,16 @@ function ConfigView({
     <div className="mx-auto w-full max-w-7xl space-y-5 px-4 py-6 md:px-7">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold tracking-tight">{t("Model Configuration")}</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">{title ?? t("Model Configuration")}</h1>
           <p className="mt-1 text-xs text-muted-foreground">
-            模型配置属于你的账号；设为默认后，对你所有的 Agent 生效。
+            {description ?? "模型配置属于你的账号；设为默认后，对你所有的智能体生效。"}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          <Button size="sm" variant="outline" disabled={loading || !types.length} onClick={() => edit(null)}>
+          <Button size="sm" variant="outline" disabled={loading || !types.length || !canManage} onClick={() => edit(null)}>
             手动配置 API
           </Button>
-          <Button size="sm" disabled={loading || !types.length} onClick={() => edit(null, showProviders)}>
+          <Button size="sm" disabled={loading || !types.length || !canManage} onClick={() => edit(null, showProviders)}>
             <Plus className="size-3.5" />
             添加模型
           </Button>
@@ -225,7 +238,7 @@ function ConfigView({
             <h2 className="mt-0.5 truncate text-lg font-semibold tracking-tight text-foreground">{activeLabel}</h2>
           </div>
           {active && (
-            <span className="text-xs text-muted-foreground">所有 Agent 默认使用</span>
+            <span className="text-xs text-muted-foreground">所有智能体默认使用</span>
           )}
         </div>
 
@@ -245,7 +258,7 @@ function ConfigView({
           <p className="mt-3 border-t border-border/60 pt-3 text-xs text-muted-foreground">
             {onActivate
               ? "添加模型配置并完成连接验证后，即可设为默认。"
-              : "你可以先添加并测试账号级模型配置；新建启用中的 Agent 后即可设为默认。"}
+              : "当前空间尚未设置默认模型。"}
           </p>
         )}
       </section>
@@ -388,7 +401,7 @@ function ConfigView({
                               size="xs"
                               variant="ghost"
                               aria-label={`${t("Test connection")}: ${profile.name}`}
-                              disabled={!!busy}
+                              disabled={!!busy || !canManage}
                               onClick={() => void testConnection(profile)}
                             >
                               {testing ? <Loader2 className="size-3 animate-spin" /> : <FlaskConical className="size-3" />}
@@ -398,7 +411,7 @@ function ConfigView({
                               size="icon-xs"
                               variant="ghost"
                               aria-label={`${t("Edit")} ${profile.name}`}
-                              disabled={!!busy || !onCreateRevision}
+                              disabled={!!busy || !onCreateRevision || !canManage}
                               onClick={() => edit(profile)}
                             >
                               <Pencil className="size-3.5" />
@@ -409,7 +422,7 @@ function ConfigView({
                               className="text-muted-foreground hover:text-destructive"
                               aria-label={`${t("Delete")} ${profile.name}`}
                               title={isActive ? t("Active profiles cannot be deleted") : t("Delete profile")}
-                              disabled={isActive || !!busy}
+                              disabled={isActive || !!busy || !canManage}
                               onClick={() => void run(`delete-${profile.id}`, () => onDelete(profile.id))}
                             >
                               {deleting ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
@@ -420,7 +433,7 @@ function ConfigView({
                                 variant="outline"
                                 title={
                                   !onActivate
-                                    ? "新建启用中的 Agent 后即可设为默认"
+                                    ? "仅空间管理员可设置默认模型"
                                     : valid
                                       ? t("Activate this revision")
                                       : t("Test the connection before activation")
@@ -504,7 +517,7 @@ function ConfigView({
 
         {showProviders && (
           <aside className="space-y-4">
-            <ModelAccountSidebar agentId={agentId ?? ""} sources={sources} onAdd={source => edit(null, true, source.target)} />
+            <ModelAccountSidebar agentId={providerScopeId} sources={sources} onAdd={source => edit(null, true, source.target)} />
           </aside>
         )}
       </div>
@@ -514,7 +527,7 @@ function ConfigView({
           {open && (
             <ProfileEditor
               key={`${editing?.id ?? "new"}/${fromProvider}/${hint?.pluginId ?? ""}/${hint?.model ?? ""}`}
-              {...{ fromProvider, agentId, showProviders, editing, onCreate, onCreateRevision }}
+              {...{ fromProvider, agentId: providerScopeId, showProviders, editing, onCreate, onCreateRevision }}
               types={orderedTypes}
               hint={hint}
               onCancel={() => setOpen(false)}
@@ -593,7 +606,7 @@ function ProfileEditor({
   const configured = configuredKeys.includes(apiKey);
   const replacing = Object.hasOwn(replacements, apiKey);
   const newBasic = newSecrets.find(row => row.id === -1);
-  const isProviderFlow = workerMode && showProviders && agentType === "codex";
+  const isProviderFlow = workerMode && showProviders;
   const canContinue = isProviderFlow ? !!source && !!model : !!model.trim();
 
   function selectModel(reference: DashboardModelProviderReference | null, nextModel: string, label?: string) {
@@ -683,7 +696,23 @@ function ProfileEditor({
 
         {step === 1 ? (
           isProviderFlow ? (
-            <ModelSourcePicker agentId={agentId ?? ""} selected={source ?? undefined} initial={hint} model={model} disabled={saving} onSelect={selectModel} />
+            <div className="space-y-4">
+              <div className="rounded-xl border bg-card p-4">
+                <label className="block space-y-1.5 text-xs">
+                  <span className="block font-medium text-foreground">客户端</span>
+                  <SelectField
+                    aria-label={t("Agent type")}
+                    fullWidth
+                    className="bg-background"
+                    value={agentType}
+                    disabled={!!editing}
+                    onValueChange={value => setType(value as DashboardAgentType)}
+                    options={types.map(type => ({ value: type.type, label: type.label }))}
+                  />
+                </label>
+              </div>
+              <ModelSourcePicker agentId={agentId ?? ""} selected={source ?? undefined} initial={hint} model={model} disabled={saving} onSelect={selectModel} />
+            </div>
           ) : (
             <div className="space-y-4 rounded-xl border bg-card p-4">
               <div className="grid gap-4 sm:grid-cols-2">

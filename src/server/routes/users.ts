@@ -196,7 +196,7 @@ export function createUsersRoutes(options: UsersRouteOptions = {}) {
       const body = await readBody(c.req.raw);
       const groupStore = new GroupStore(db);
       const group = groupStore.requireGroup(requiredString(body.groupId, "groupId"));
-      const agent = new AgentStore(db).requireOwner(requesterAccountIdFromContext(c)!, group.agentId);
+      const agent = new AgentStore(db).requirePermission(requesterAccountIdFromContext(c)!, group.agentId, "channels_access");
       requireAgentUser(db, agent.id, targetUserId);
       const membership = groupStore.addMember({
         groupId: group.id,
@@ -210,7 +210,7 @@ export function createUsersRoutes(options: UsersRouteOptions = {}) {
       requireUserRow(db, c.req.param("id"));
       const groupStore = new GroupStore(db);
       const group = groupStore.requireGroup(c.req.param("groupId"));
-      new AgentStore(db).requireOwner(requesterAccountIdFromContext(c)!, group.agentId);
+      new AgentStore(db).requirePermission(requesterAccountIdFromContext(c)!, group.agentId, "channels_access");
       const removed = groupStore.removeMember({
         groupId: group.id,
         userId: c.req.param("id"),
@@ -339,7 +339,7 @@ export function requireAgentUser(db: DrizzleDB, agentId: string, id: string): Us
 function requireUserDirectoryAgent(c: Context, db: DrizzleDB) {
   const agentId = c.req.query("agentId")?.trim();
   if (!agentId) throw new AgentError("agent_scope_required", 400);
-  return new AgentStore(db).requireOwner(requesterAccountIdFromContext(c)!, agentId);
+  return new AgentStore(db).requirePermission(requesterAccountIdFromContext(c)!, agentId, "channels_access");
 }
 
 function loadDashboardUserContext(

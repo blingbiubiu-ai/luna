@@ -7,8 +7,8 @@ For changes that affect the Luna service, dashboard UI, routes, plugin loading, 
 1. Run the relevant tests, typecheck, and build.
 2. Stop the old local Luna service on port `8090`.
 3. Restart the real service from the current worktree/build.
-4. Confirm the new process is listening with `lsof -nP -iTCP:8090 -sTCP:LISTEN`.
-5. Verify the changed dashboard or API behavior against `http://127.0.0.1:8090`.
+4. Confirm the new process is listening with `lsof -nP -iTCP:8090 -sTCP:LISTEN` (and ensure `luna-model-gateway` is listening on `8095`/`8096` if plugin models are involved; start with `bun dist/luna-model-gateway.js start` if down).
+5. Verify the changed dashboard or API behavior against `http://127.0.0.1:8090` (including `"modelGateway": "up"` on `/api/health` when verifying plugin-model flows).
 
 For dashboard changes, log in to the real dashboard and inspect the affected routes in a browser. Do not claim the dashboard behavior is verified from component tests alone.
 

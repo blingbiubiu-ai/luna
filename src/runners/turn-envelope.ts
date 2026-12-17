@@ -13,6 +13,11 @@ export { dataBlock, joinBlocks };
 /** How a sender relates to this Shadow; `trusted` is present only while root access is on. */
 export interface PersonFacts {
   readonly role: "owner" | "member";
+  /**
+   * On a team Agent, the sender's role in that team when their user belongs to an account still in
+   * it. It tells the Agent who its colleagues are; it grants nothing.
+   */
+  readonly team?: "owner" | "admin" | "member";
   readonly trusted?: boolean;
 }
 export type PeopleResolver = (userId: string) => PersonFacts | undefined;

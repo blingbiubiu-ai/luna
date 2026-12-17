@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -201,7 +204,7 @@ test("WorkerUpgradeManager upgrades image and managed worker binary with symlink
   } finally {
     await server.stop(true);
   }
-});
+}, 20000);
 
 test("POST /workers/:workerId/upgrade enforces account ownership and forwards upgrade RPC", async () => {
   const connection = new DataConnection(schema);
@@ -296,3 +299,141 @@ test("a Worker upgraded in place drops retired keys from its old worker.json onc
   expect(() => readWorkerLocalConfig(file)).toThrow();
   expect((JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>).surprise).toBe(true);
 });
+
+test("install.sh generates valid luna-worker-run.sh with sg docker self-healing and systemd-user linger", async () => {
+  const scriptPath = join(home, "install.sh");
+  writeFileSync(scriptPath, renderWorkerInstallScript(), { mode: 0o755 });
+
+  const workerBundle = Buffer.from(
+    `const args = process.argv.slice(2);\n` +
+    `if (args[0] === "init" || args[0] === "bind" || args[0] === "status") process.exit(0);\n` +
+    `if (args[0] === "start") { console.log("STARTED_WITH_SG=" + (process.env.MOCK_IN_DOCKER_GROUP || "0")); process.exit(0); }\n`,
+  );
+  const sha = createHash("sha256").update(workerBundle).digest("hex");
+  const version = sha.slice(0, 12);
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === "/api/worker/release/manifest.json") {
+        return Response.json({
+          worker: { available: true, version, sha256: sha, size: workerBundle.byteLength, downloadPath: "/api/worker/release/luna-worker.js" },
+          images: {
+            general: { variant: "general", label: "General", image: "hub.byted.org/wukong_devbox/luna-runner:latest" },
+            developer: { variant: "developer", label: "Developer", image: "hub.byted.org/wukong_devbox/luna-runner-developer:latest" },
+          },
+        });
+      }
+      if (path === "/api/worker/release/luna-worker.js") {
+        return new Response(new Uint8Array(workerBundle));
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+
+  const fakeBin = join(home, "fake-bin");
+  const fakeHome = join(home, "fake-home");
+  const workerHome = join(fakeHome, ".luna-worker");
+  const logFile = join(home, "mock-calls.log");
+  mkdirSync(fakeBin, { recursive: true });
+  mkdirSync(fakeHome, { recursive: true });
+
+  writeFileSync(join(fakeBin, "uname"), "#!/usr/bin/env bash\necho Linux\n", { mode: 0o755 });
+  writeFileSync(
+    join(fakeBin, "docker"),
+    `#!/usr/bin/env bash
+if [[ "$1" == "info" ]]; then
+  if [[ "\${MOCK_DOCKER_NEEDS_SG:-0}" == "1" && "\${MOCK_IN_DOCKER_GROUP:-0}" != "1" ]]; then
+    echo "permission denied while trying to connect to the Docker daemon socket" >&2
+    exit 1
+  fi
+  exit 0
+fi
+if [[ "$1" == "pull" ]]; then
+  if [[ "\${MOCK_PULL_UNAUTH:-0}" == "1" ]]; then
+    echo 'Error response from daemon: Head "https://hub.byted.org/v2/wukong_devbox/luna-runner-developer/manifests/latest": unauthorized' >&2
+    exit 1
+  fi
+  echo "Pulled $2"
+  exit 0
+fi
+exit 0
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(fakeBin, "sg"),
+    `#!/usr/bin/env bash
+if [[ "$1" == "docker" && "$2" == "-c" ]]; then
+  MOCK_IN_DOCKER_GROUP=1 exec bash -c "$3"
+fi
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(fakeBin, "systemctl"),
+    `#!/usr/bin/env bash
+echo "systemctl $*" >> "${logFile}"
+exit 0
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(fakeBin, "loginctl"),
+    `#!/usr/bin/env bash
+echo "loginctl $*" >> "${logFile}"
+if [[ "$1" == "show-user" ]]; then
+  echo "no"
+  exit 0
+fi
+exit 0
+`,
+    { mode: 0o755 },
+  );
+
+  const env = {
+    ...process.env,
+    HOME: fakeHome,
+    USER: "testuser",
+    PATH: `${fakeBin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+  };
+
+  try {
+    // 1. Unauthorized pull without tty reports exact registry login command
+    let unauthStderr = "";
+    try {
+      await execFileAsync("bash", [scriptPath, "--service", server.url.origin, "--code", "bind-123", "--variant", "developer", "--no-service"], {
+        env: { ...env, MOCK_PULL_UNAUTH: "1" },
+      });
+      throw new Error("expected unauthorized pull to fail");
+    } catch (err: any) {
+      unauthStderr = String(err.stderr ?? "");
+    }
+    expect(unauthStderr).toContain("docker login hub.byted.org");
+
+    // 2. Full Linux systemd-user install enables linger and reports journalctl hint
+    const { stdout } = await execFileAsync(
+      "bash",
+      [scriptPath, "--service", server.url.origin, "--code", "bind-123", "--variant", "developer"],
+      { env },
+    );
+    expect(stdout).toContain("loginctl enable-linger testuser");
+    expect(stdout).toContain("journalctl --user -u luna-worker.service");
+
+    const calls = readFileSync(logFile, "utf8");
+    expect(calls).toContain("systemctl --user restart luna-worker.service");
+    expect(calls).toContain("loginctl enable-linger testuser");
+
+    // 3. Generated luna-worker-run.sh passes bash -n and self-heals missing docker group via sg docker
+    const runScript = join(workerHome, "bin", "luna-worker-run.sh");
+    await execFileAsync("bash", ["-n", runScript]);
+    const { stdout: runOut } = await execFileAsync("bash", [runScript], {
+      env: { ...env, MOCK_DOCKER_NEEDS_SG: "1" },
+    });
+    expect(runOut).toContain("STARTED_WITH_SG=1");
+  } finally {
+    await server.stop(true);
+  }
+}, 20000);

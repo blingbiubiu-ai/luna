@@ -3,6 +3,7 @@ import { createRootRoute, Outlet } from "@tanstack/react-router";
 import { AppBreadcrumb } from "@/components/app-breadcrumb";
 import { AppSidebar } from "@/components/app-sidebar";
 import { HeaderActions } from "@/components/header-actions";
+import { CurrentSpaceBadge } from "@/components/space-switcher";
 import type { CSSProperties } from "react";
 import {
   SidebarInset,
@@ -23,7 +24,9 @@ function RootLayout() {
         <header className="luna-header flex shrink-0 items-center gap-2">
           <SidebarTrigger className="-ml-1" />
           <AppBreadcrumb />
-          <HeaderActions className="ml-auto" />
+          <span className="ml-auto" />
+          <CurrentSpaceBadge />
+          <HeaderActions />
         </header>
         <div className="luna-content flex flex-1 min-h-0 flex-col">
           <Outlet />

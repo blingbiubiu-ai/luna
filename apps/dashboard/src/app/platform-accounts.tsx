@@ -1,13 +1,15 @@
 import { useState } from "react";
-import Avatar from "boring-avatars";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, Link2, ShieldCheckIcon, ShieldOffIcon, Trash2 } from "lucide-react";
+import { Link2, ShieldCheckIcon, ShieldOffIcon, Trash2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api/client";
-import { copyTextToClipboard } from "@/lib/clipboard";
+import { InviteLinkList, LatestInviteLink } from "@/components/invite-link-list";
+import { PageHeader } from "@/components/page-header";
+import { PersonAvatar } from "@/components/person-avatar";
+import { RolePill } from "@/components/role-pill";
 
 export interface PlatformAccountItem {
   readonly id: string;
@@ -19,6 +21,7 @@ export interface PlatformAccountItem {
   readonly isSuperAdmin: boolean;
   readonly isPlatformAdmin: boolean;
   readonly canPublishLineage?: boolean;
+  readonly canCreateTeam?: boolean;
   readonly agentCount: number;
 }
 
@@ -97,18 +100,24 @@ export function PlatformAccountsPage({ currentAccountId }: { readonly currentAcc
     onError: (err: Error) => setActionError(err.message),
   });
 
-  const busy = toggleAdmin.isPending || toggleStatus.isPending || toggleLineagePublish.isPending || removeAccount.isPending;
+  const toggleTeamCreate = useMutation({
+    mutationFn: ({ id, canCreateTeam }: { id: string; canCreateTeam: boolean }) =>
+      apiFetch<{ account: PlatformAccountItem }>(`/accounts/${encodeURIComponent(id)}/team-create`, {
+        method: "PUT",
+        body: JSON.stringify({ canCreateTeam }),
+      }),
+    onMutate: () => setActionError(null),
+    onSuccess: invalidateAll,
+    onError: (err: Error) => setActionError(err.message),
+  });
+
+  const busy = toggleAdmin.isPending || toggleStatus.isPending || toggleLineagePublish.isPending || toggleTeamCreate.isPending || removeAccount.isPending;
 
   return (
     <main className="mx-auto w-full min-w-0 max-w-4xl space-y-6 p-6" data-testid="platform-accounts-page">
-      <div className="space-y-2">
-        <div>
-          <h1 className="text-2xl font-semibold">账号与管理员</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            管理通过飞书或访问令牌登录控制台的平台账号。访问令牌账号为内置超级管理员，不可被撤销、停用或删除；飞书账号默认仅能管理自己创建的 Agent，授予「平台管理员」后可管理平台设置、插件与账号。
-          </p>
-        </div>
-      </div>
+      <PageHeader title="账号与管理员" description={<>
+            管理通过飞书或访问令牌登录控制台的平台账号。访问令牌账号为内置超级管理员，不可被撤销、停用或删除；飞书账号默认仅能管理自己创建的智能体，授予「平台管理员」后可管理平台设置、插件与账号。
+          </>} />
 
       {actionError && (
         <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
@@ -134,6 +143,7 @@ export function PlatformAccountsPage({ currentAccountId }: { readonly currentAcc
           onConfirmDeleteChange={setConfirmDeleteId}
           onToggleAdmin={(id, next) => toggleAdmin.mutate({ id, isPlatformAdmin: next })}
           onToggleLineagePublish={(id, next) => toggleLineagePublish.mutate({ id, canPublishLineage: next })}
+          onToggleTeamCreate={(id, next) => toggleTeamCreate.mutate({ id, canCreateTeam: next })}
           onToggleStatus={(id, next) => toggleStatus.mutate({ id, status: next })}
           onDelete={(id) => removeAccount.mutate(id)}
         />
@@ -147,7 +157,6 @@ function RegistrationInvitesCard({ onError }: { readonly onError: (msg: string |
   const [label, setLabel] = useState("");
   const [maxUsesInput, setMaxUsesInput] = useState("");
   const [latestUrl, setLatestUrl] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const regQuery = useQuery({
     queryKey: REG_INVITES_KEY,
@@ -205,14 +214,6 @@ function RegistrationInvitesCard({ onError }: { readonly onError: (msg: string |
     onSuccess: invalidate,
     onError: (err: Error) => onError(err.message),
   });
-
-  const copyUrl = async (url: string, key: string) => {
-    const ok = await copyTextToClipboard(url);
-    if (ok) {
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
-    }
-  };
 
   const handleCreate = () => {
     const parsedMax = maxUsesInput.trim() ? Number.parseInt(maxUsesInput.trim(), 10) : null;
@@ -276,73 +277,25 @@ function RegistrationInvitesCard({ onError }: { readonly onError: (msg: string |
         </Button>
       </div>
 
-      {latestUrl && (
-        <div className="flex items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 p-3 text-xs">
-          <code className="flex-1 truncate">{latestUrl}</code>
-          <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" onClick={() => void copyUrl(latestUrl, "latest")}>
-            {copiedKey === "latest" ? <Check className="mr-1 size-3" /> : <Copy className="mr-1 size-3" />}
-            {copiedKey === "latest" ? "已复制" : "复制"}
-          </Button>
-        </div>
-      )}
+      {latestUrl && <LatestInviteLink url={latestUrl} />}
 
       {invites.length > 0 && (
-        <div className="space-y-1.5 border-t border-border pt-3">
-          {invites.map((inv) => (
-            <div key={inv.id} className="flex items-center justify-between gap-2 rounded-xl border border-border px-3.5 py-2.5 text-xs">
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="truncate font-medium">{inv.label || "未命名注册邀请"}</span>
-                <Badge variant={inv.status === "active" ? "secondary" : "outline"} className="shrink-0 text-[10px]">
-                  {inv.status === "active" ? "有效" : "已吊销"}
-                </Badge>
-                <span className="shrink-0 text-muted-foreground">
-                  已使用 {inv.usedCount}{inv.maxUses ? ` / ${inv.maxUses}` : ""} 次
-                </span>
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                {inv.status === "active" && inv.token && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-7 px-2.5 text-xs"
-                    onClick={() => void copyUrl(`${window.location.origin}/login?invite=${encodeURIComponent(inv.token!)}`, inv.id)}
-                  >
-                    {copiedKey === inv.id ? <Check className="mr-1 size-3" /> : <Copy className="mr-1 size-3" />}
-                    {copiedKey === inv.id ? "已复制" : "复制链接"}
-                  </Button>
-                )}
-                {inv.status === "active" && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 text-xs text-muted-foreground hover:text-destructive"
-                    disabled={revokeInvite.isPending}
-                    onClick={() => revokeInvite.mutate(inv.id)}
-                  >
-                    吊销
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
-                  disabled={deleteInvite.isPending}
-                  onClick={() => {
-                    if (inv.status === "active" && !window.confirm("确定删除这条生效中的注册邀请链接吗？删除后该链接立即失效。")) {
-                      return;
-                    }
-                    if (inv.token && latestUrl?.includes(encodeURIComponent(inv.token))) {
-                      setLatestUrl(null);
-                    }
-                    deleteInvite.mutate(inv.id);
-                  }}
-                >
-                  <Trash2 className="mr-1 size-3" />
-                  删除
-                </Button>
-              </div>
-            </div>
-          ))}
+        <div className="-mx-5 -mb-5 border-t">
+          <InviteLinkList
+            invites={invites.map(inv => ({ ...inv, label: inv.label || "未命名注册邀请", url: inv.token ? `${window.location.origin}/login?invite=${encodeURIComponent(inv.token)}` : null }))}
+            revoking={revokeInvite.isPending}
+            onRevoke={id => revokeInvite.mutate(id)}
+            extraActions={inv => (
+              <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
+                disabled={deleteInvite.isPending}
+                onClick={() => {
+                  if (inv.status === "active" && !window.confirm("确定删除这条生效中的注册邀请链接吗？删除后该链接立即失效。")) return;
+                  if (inv.url && latestUrl === inv.url) setLatestUrl(null);
+                  deleteInvite.mutate(inv.id);
+                }}>
+                <Trash2 className="size-3" />删除
+              </Button>
+            )} />
         </div>
       )}
     </section>
@@ -357,6 +310,7 @@ export function PlatformAccountsList({
   onConfirmDeleteChange,
   onToggleAdmin,
   onToggleLineagePublish,
+  onToggleTeamCreate,
   onToggleStatus,
   onDelete,
 }: {
@@ -367,6 +321,7 @@ export function PlatformAccountsList({
   readonly onConfirmDeleteChange: (id: string | null) => void;
   readonly onToggleAdmin: (id: string, isPlatformAdmin: boolean) => void;
   readonly onToggleLineagePublish?: (id: string, canPublishLineage: boolean) => void;
+  readonly onToggleTeamCreate?: (id: string, canCreateTeam: boolean) => void;
   readonly onToggleStatus: (id: string, status: "active" | "disabled") => void;
   readonly onDelete: (id: string) => void;
 }) {
@@ -392,7 +347,7 @@ export function PlatformAccountsList({
         const deleteHint = isSelf
           ? "不能删除当前登录账号"
           : account.agentCount > 0
-            ? `请先删除该账号拥有的 ${account.agentCount} 个 Agent`
+            ? `请先删除该账号拥有的 ${account.agentCount} 个智能体`
             : undefined;
 
         return (
@@ -402,55 +357,50 @@ export function PlatformAccountsList({
             data-testid={`platform-account-row-${account.id}`}
           >
             <div className="flex min-w-0 items-center gap-3">
-              {account.avatarUrl ? (
-                <img
-                  alt={account.displayName}
-                  src={account.avatarUrl}
-                  className="size-10 shrink-0 rounded-full object-cover"
-                />
-              ) : (
-                <div className="shrink-0">
-                  <Avatar name={account.displayName || account.id} variant="beam" size={40} />
-                </div>
-              )}
+              <PersonAvatar name={account.displayName || account.id} url={account.avatarUrl} size={40} />
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="truncate font-medium">
                     {account.isSuperAdmin ? "内置超级管理员" : account.displayName}
                   </span>
                   {account.isSuperAdmin ? (
-                    <span className="inline-flex items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-300">
+                    <RolePill tone="owner">
                       超级管理员
-                    </span>
+                    </RolePill>
                   ) : account.isPlatformAdmin ? (
-                    <span className="inline-flex items-center rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                    <RolePill tone="admin">
                       平台管理员
-                    </span>
+                    </RolePill>
                   ) : (
-                    <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+                    <RolePill tone="neutral">
                       普通账号
-                    </span>
+                    </RolePill>
                   )}
                   {account.status === "disabled" && (
-                    <span className="inline-flex items-center rounded-full bg-destructive/15 px-2 py-0.5 text-xs font-medium text-destructive">
+                    <RolePill tone="danger">
                       已停用
-                    </span>
+                    </RolePill>
                   )}
                   {account.canPublishLineage && (
-                    <span className="inline-flex items-center rounded-full bg-secondary px-2 py-0.5 text-xs font-medium text-secondary-foreground">
+                    <RolePill tone="info">
                       可发布共享
-                    </span>
+                    </RolePill>
+                  )}
+                  {!account.isPlatformAdmin && !account.isSuperAdmin && account.canCreateTeam && (
+                    <RolePill tone="info">
+                      可新建团队
+                    </RolePill>
                   )}
                   {isSelf && (
-                    <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
+                    <RolePill tone="outline">
                       当前登录
-                    </span>
+                    </RolePill>
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                   <span>{providerLabel}</span>
                   <code className="font-mono">{account.id}</code>
-                  <span>拥有 {account.agentCount} 个 Agent</span>
+                  <span>拥有 {account.agentCount} 个智能体</span>
                 </div>
               </div>
             </div>
@@ -466,6 +416,18 @@ export function PlatformAccountsList({
                   onClick={() => onToggleLineagePublish(account.id, !account.canPublishLineage)}
                 >
                   {account.canPublishLineage ? "关闭共享权限" : "允许发布共享"}
+                </Button>
+              )}
+              {onToggleTeamCreate && !confirmingDelete && !account.isPlatformAdmin && !account.isSuperAdmin && (
+                <Button
+                  size="sm"
+                  variant={account.canCreateTeam ? "outline" : "secondary"}
+                  disabled={busy || (!account.canCreateTeam && account.status !== "active")}
+                  title={!account.canCreateTeam && account.status !== "active" ? "请先启用该账号" : undefined}
+                  data-testid={`toggle-team-create-${account.id}`}
+                  onClick={() => onToggleTeamCreate(account.id, !account.canCreateTeam)}
+                >
+                  {account.canCreateTeam ? "关闭建团权限" : "允许新建团队"}
                 </Button>
               )}
               {account.isSuperAdmin ? (

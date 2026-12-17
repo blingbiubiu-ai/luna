@@ -59,10 +59,10 @@ function SchedulesPage() {
       <h1 className="text-xl font-semibold">{t("Schedules")}</h1>
       {canManage && <ShadowPicker selection={selection} />}
     </header>
-    {auth.error || selection.error ? <p role="alert" className="px-5 py-3 text-destructive">无法加载 Agent 或分身。</p>
+    {auth.error || selection.error ? <p role="alert" className="px-5 py-3 text-destructive">无法加载智能体或分身。</p>
       : auth.isLoading || selection.loading ? <p className="px-5 py-3">{t("Loading")}</p>
       : canManage ? <ScopedSchedules key={JSON.stringify(scope)} scope={scope} actor={actor} />
-      : <p className="px-5 py-3 text-sm text-muted-foreground">只有 Agent 所有者可以管理定时任务。</p>}
+      : <p className="px-5 py-3 text-sm text-muted-foreground">只有智能体所有者可以管理定时任务。</p>}
   </div>;
 }
 

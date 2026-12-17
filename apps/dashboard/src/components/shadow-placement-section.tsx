@@ -9,7 +9,7 @@ import {
   LockIcon,
   ServerIcon,
 } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
 import {
   AlertDialog,
@@ -93,7 +93,7 @@ export function draftFromPlacement(
       platformSpecId: placement.specId ?? base.platformSpecId,
     };
   }
-  if (placement.managerKind === "account" && placement.status === "active") {
+  if ((placement.managerKind === "account" || placement.managerKind === "team") && placement.status === "active") {
     const hasResolvedLimits = placement.cpus !== null && placement.memoryMib !== null;
     const matchedSpec = !hasResolvedLimits
       ? (placement.spec ?? (placement.specId ? specs.find(s => s.id === placement.specId) : undefined))
@@ -166,7 +166,11 @@ export function isPlacementDraftValid(
   return true;
 }
 
-export function buildPlacementPayload(draft: ShadowPlacementDraft): {
+/**
+ * The request for a draft. The draft's "account" side means the Agent's own Workers: the owner's
+ * for a personal Agent, the team's (`ownManager = "team"`) for a team Agent.
+ */
+export function buildPlacementPayload(draft: ShadowPlacementDraft, ownManager: "account" | "team" = "account"): {
   manager: WorkerManagerKind;
   workerId?: string | null;
   specId?: string | null;
@@ -178,9 +182,9 @@ export function buildPlacementPayload(draft: ShadowPlacementDraft): {
   const workerId = draft.routingMode === "bound" ? draft.workerId : null;
   if (draft.limitMode === "custom") {
     const limits = parseCustomLimits(draft);
-    return { manager: "account", workerId, ...(limits ? { limits } : {}) };
+    return { manager: ownManager, workerId, ...(limits ? { limits } : {}) };
   }
-  return { manager: "account", workerId, specId: null, limits: null };
+  return { manager: ownManager, workerId, specId: null, limits: null };
 }
 
 export function isPlacementDraftDirty(
@@ -211,7 +215,7 @@ export function isPlacementDraftDirty(
   );
 }
 
-export function useShadowPlacement(agentId: string, shadowId: string | undefined) {
+export function useShadowPlacement(agentId: string, shadowId: string | undefined, teamId?: string | null) {
   return useQuery<ShadowPlacementResponse>({
     queryKey: shadowId ? shadowPlacementQueryKey(agentId, shadowId) : ["luna", "shadow-placement", agentId, "new"],
     queryFn: async ({ signal }) => {
@@ -219,11 +223,12 @@ export function useShadowPlacement(agentId: string, shadowId: string | undefined
         return getShadowPlacement(agentId, shadowId, signal);
       }
       const [workersRes, specsRes] = await Promise.all([
-        listWorkers("account", signal),
+        teamId ? listWorkers("team", signal, teamId) : listWorkers("account", signal),
         listWorkerSpecs(false, signal),
       ]);
       return {
         placement: null,
+        workerManager: teamId ? "team" as const : "account" as const,
         workers: workersRes.workers,
         specs: specsRes.specs,
         diskLimitIneffective: null,
@@ -425,16 +430,17 @@ export function ReleaseConfirmationBody({
   cancelAction?: ReactNode;
   onConfirm: (purge: boolean) => void;
 }) {
+  const own = useContext(OwnWorkersLabel);
   return (
     <>
       <AlertDialogHeader>
         <AlertDialogTitle>
-          {kind === "platform" ? "释放平台托管容器？" : "释放个人 Worker 配置？"}
+          {kind === "platform" ? "释放平台托管容器？" : `释放${own}配置？`}
         </AlertDialogTitle>
         <AlertDialogDescription>
           {kind === "platform"
-            ? "释放后，托管容器中此分身的文件（HOME、登录状态、安装的软件）将被永久删除，分身将恢复使用我的 Worker 自动调度。此操作不可撤销。"
-            : "释放后，此分身将恢复为「我的 Worker · 自动调度 · 默认限额」。"}
+            ? `释放后，托管容器中此分身的文件（HOME、登录状态、安装的软件）将被永久删除，分身将恢复使用${own}自动调度。此操作不可撤销。`
+            : `释放后，此分身将恢复为「${own} · 自动调度 · 默认限额」。`}
         </AlertDialogDescription>
       </AlertDialogHeader>
 
@@ -480,23 +486,42 @@ export function ReleaseConfirmationBody({
  * 2. Source Dual Cards (我的 Worker vs 平台托管)
  * 3. Dynamic Config Area
  */
-export function ShadowPlacementSection({
-  agentId,
-  shadowId,
-  draft,
-  onChange,
-  disabled,
-  onPlacementChanged,
-}: {
+interface ShadowPlacementSectionProps {
   agentId: string;
   shadowId?: string;
+  /** Set for a team Agent: its own Workers are the team's. */
+  teamId?: string | null;
   draft: ShadowPlacementDraft;
   onChange: (next: ShadowPlacementDraft) => void;
   disabled?: boolean;
   onPlacementChanged?: (next: PlacementInfo | null) => void;
-}) {
+}
+
+/** Names the Agent's own Workers: the owner's ("我的 Worker") or, for a team Agent, the team's. */
+const OwnWorkersLabel = createContext("我的 Worker");
+
+export function ShadowPlacementSection(props: ShadowPlacementSectionProps) {
+  const query = useShadowPlacement(props.agentId, props.shadowId, props.teamId);
+  const team = Boolean(props.teamId) || query.data?.workerManager === "team";
+  return (
+    <OwnWorkersLabel.Provider value={team ? "团队节点" : "我的 Worker"}>
+      <ShadowPlacementSectionBody {...props} />
+    </OwnWorkersLabel.Provider>
+  );
+}
+
+function ShadowPlacementSectionBody({
+  agentId,
+  shadowId,
+  teamId,
+  draft,
+  onChange,
+  disabled,
+  onPlacementChanged,
+}: ShadowPlacementSectionProps) {
   const client = useQueryClient();
-  const query = useShadowPlacement(agentId, shadowId);
+  const own = useContext(OwnWorkersLabel);
+  const query = useShadowPlacement(agentId, shadowId, teamId);
   const [confirmReleaseKind, setConfirmReleaseKind] = useState<"account" | "platform" | null>(null);
   const [purgePersonalData, setPurgePersonalData] = useState(false);
   const [userToggledLimits, setUserToggledLimits] = useState<boolean | null>(null);
@@ -548,8 +573,8 @@ export function ShadowPlacementSection({
   const platformActive = placement?.managerKind === "platform" && placement.status === "active";
   const platformPending = placement?.managerKind === "platform" && placement.status === "pending";
   const platformReleasing = placement?.managerKind === "platform" && placement.status === "releasing";
-  const personalActive = placement?.managerKind === "account" && placement.status === "active";
-  const personalReleasing = placement?.managerKind === "account" && placement.status === "releasing";
+  const personalActive = (placement?.managerKind === "account" || placement?.managerKind === "team") && placement.status === "active";
+  const personalReleasing = (placement?.managerKind === "account" || placement?.managerKind === "team") && placement.status === "releasing";
 
   const selectedManager: WorkerManagerKind = platformActive ? "platform" : draft.manager;
   const effectivePlatformSpecId = specs.some(s => s.id === draft.platformSpecId)
@@ -624,7 +649,7 @@ export function ShadowPlacementSection({
                 <Loader2Icon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
                 <span>原托管容器释放中</span>
               </span>
-              <span className="text-[11px] text-muted-foreground">当前已恢复我的 Worker</span>
+              <span className="text-[11px] text-muted-foreground">当前已恢复{own}</span>
             </>
           ) : personalReleasing ? (
             <>
@@ -645,7 +670,7 @@ export function ShadowPlacementSection({
                   )}
                 />
                 <span className="truncate">
-                  当前运行：我的 Worker · {placement.workerId ?? "自动调度"}
+                  当前运行：{own} · {placement.workerId ?? "自动调度"}
                 </span>
               </span>
               <span className="shrink-0 text-[11px] text-muted-foreground">
@@ -662,7 +687,7 @@ export function ShadowPlacementSection({
                     onlineWorkersCount > 0 ? "bg-emerald-500" : "bg-muted-foreground/45",
                   )}
                 />
-                <span className="truncate">当前运行：我的 Worker · 自动调度</span>
+                <span className="truncate">当前运行：{own} · 自动调度</span>
               </span>
               <span className="shrink-0 text-[11px] text-muted-foreground">默认限额</span>
             </>
@@ -677,7 +702,7 @@ export function ShadowPlacementSection({
               role="radio"
               aria-checked={selectedManager === "account"}
               disabled={disabled || platformActive}
-              title={platformActive ? "释放平台托管容器后可切回我的 Worker" : undefined}
+              title={platformActive ? `释放平台托管容器后可切回${own}` : undefined}
               onClick={() => onChange({ ...draft, manager: "account" })}
               className={cn(
                 "flex flex-col justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-60",
@@ -689,7 +714,7 @@ export function ShadowPlacementSection({
               <div className="flex w-full items-center justify-between gap-2">
                 <span className="inline-flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-foreground">
                   {platformActive ? <LockIcon className="size-3.5 shrink-0 text-muted-foreground" /> : <ServerIcon className="size-3.5 shrink-0 text-muted-foreground" />}
-                  <span className="truncate">我的 Worker</span>
+                  <span className="truncate">{own}</span>
                 </span>
                 <RadioIndicator selected={selectedManager === "account"} />
               </div>
@@ -1181,7 +1206,7 @@ export function ShadowPlacementSection({
                   )}
 
                   <p className="text-xs leading-5 text-muted-foreground">
-                    分身固定在平台托管容器中运行。如需切回我的 Worker，请先释放当前托管容器。
+                    分身固定在平台托管容器中运行。如需切回{own}，请先释放当前托管容器。
                   </p>
 
                   <div className="flex justify-end">
@@ -1206,7 +1231,7 @@ export function ShadowPlacementSection({
                     <span className="font-medium text-foreground">正在释放</span>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    正在等待当前任务结束后清理托管容器中的数据。清理完成后可重新申请；分身当前已恢复使用我的 Worker。
+                    正在等待当前任务结束后清理托管容器中的数据。清理完成后可重新申请；分身当前已恢复使用{own}。
                   </p>
                 </div>
               )}

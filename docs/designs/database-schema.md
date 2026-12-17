@@ -9,27 +9,30 @@ See [Model Gateway](model-gateway.md).
 
 Service stores its business database at `$LUNA_HOME/data/luna.db`.
 `src/data/schema/` contains domain-specific TypeScript ORM definitions.
-`src/data/drizzle/0001_luna_baseline.sql` defines the initial SQLite baseline, with
-incremental Drizzle migrations (`0002`–`0008`, including `agent_settings`,
-`agent_profile_revisions.execution_driver`, `platform_auth_settings` for
-AES-256-GCM encrypted platform-wide Feishu OAuth login credentials, ambient
-listening state, channel-agnostic `account_identity_claims` for automatic
-Agent owner recognition, `platform_settings` for Dashboard-managed platform
-runtime configuration, and `sessions.parent_session_id` backfill plus index
-for Main topic sessions) applied on open.
+The migration catalog has three files: `0001_luna_baseline.sql` (initial schema),
+`0002_luna_v2.sql` (consolidated v2 changes), and `0003_luna_v3.sql`
+(platform-only plugins, team spaces, and task-scoped status cards). They apply on
+open, in that order. The baseline and v2 hashes and timestamps remain unchanged.
+The v3 file retains the former `0006` timestamp (`1797897600000`), so databases
+that completed the old `0003`–`0006` sequence skip it without rewriting their
+migration history. A v2 database applies the entire v3 migration transactionally,
+including active-card backfill before the legacy table is dropped.
 Databases created before platform accounts and per-Agent users
 are refused (`database_baseline_mismatch`); a new database takes their configuration
 with `luna service admin import-config` ([accounts and users](accounts-and-agent-users.md)).
 
 ## Initialization contract
 
-The baseline creates the current tables, indexes, foreign keys, CHECK constraints
+The baseline creates the initial tables, indexes, foreign keys, CHECK constraints
 and triggers directly. It does not replay retired deployment migrations.
 Drizzle's `__drizzle_migrations` is the initialization record.
 
 `DataConnection` accepts an empty database or a database whose first Drizzle
 record matches the current baseline hash and timestamp. It validates the baseline
-before schema writes, enables WAL (`synchronous = NORMAL`, `journal_size_limit = 64 MiB`),
+before schema writes. A database partway through the old v3 sequence
+(`0003`–`0005`) fails with `database_v3_migration_incomplete` before any writes;
+finish the old sequence using release `95fc20f` before opening it with this build.
+It then enables WAL (`synchronous = NORMAL`, `journal_size_limit = 64 MiB`),
 foreign keys, `busy_timeout = 5000`, a 128 MiB page cache (`cache_size = -131072`),
 a 512 MiB `mmap_size` window, and in-memory temporary tables (`temp_store = MEMORY`),
 and invokes the migrator.
@@ -57,6 +60,17 @@ Migration `0018_account_resources.sql` moved model profiles (`agent_profiles.acc
 plugin configuration (`account_plugin_configs`) and legacy Worker access from
 Agents to their owner accounts in one offline step, dropping `agent_plugin_configs`
 and `agent_worker_access`.
+
+The team section of `0003_luna_v3.sql` adds `teams`, `team_memberships`, `team_invites`,
+`agent_owner_transfers`, `luna_agents.team_id` and `agent_profiles.team_id` (with
+per-library name uniqueness), rewrites the profile-scope triggers so a team Agent uses
+only its team's library (plus `luna_agents_model_scope` on team or owner changes), and
+rebuilds `workers` and `shadow_placements` for `manager_kind = 'team'` and
+`workers.manager_team_id`. See [Teams](teams.md).
+
+The plugin section of `0003_luna_v3.sql` drops `account_plugin_configs`: plugins are
+enabled only on the platform and have no account-level configuration or secrets. See
+[Plugins and marketplace](plugins-and-marketplace.md).
 
 `shadow_model_selections` defaults to following the Agent's active Profile.
 Fixed mode references a validated revision owned by that Agent. Composite
@@ -93,6 +107,8 @@ Migration 0010 (`0010_agent_proactivity.sql`) adds proactivity persistence: `sha
 Migration 0014 (`0014_inherited_memory_lineage.sql`) adds physically isolated inherited memory tables: `agent_lineages`, `lineage_maintainers`, `lineage_invites`, `lineage_subscriptions` (with a partial unique index limiting each Agent to at most one active/pending subscription), `lineage_memories`, `lineage_memory_revisions`, FTS5 `lineage_memory_terms`, `lineage_memory_overrides`, and `lineage_contributions`. See [Agent Memory](agent-memory.md).
 
 Migrations 0015–0017 (`0015_lineage_onboarding_proactive.sql`, `0016_generic_shadow_onboardings.sql`, `0017_default_shadow_uses_agent_name.sql`) add `shadow_onboardings(scope_key, shadow_id, session_id, triggered_at)` to track per-Shadow onboarding launches (`scope_key = 'default'` or `'lineage:<subscriptionId>'`) and align existing default Shadow names with their parent Agent name.
+
+Migration `0004_session_webhooks.sql` adds `session_webhooks` (`id`, `agent_id`, `shadow_id`, `session_id`, `user_id`, `name`, `mode`, `token_hash`, `token_prefix`, `keywords_json`, `ip_allowlist_json`, `signature_required`, `signing_secret`, `created_by_account_id`, `enabled`, `last_used_at`, `created_at`, `updated_at`, `revoked_at`) for channel-agnostic per-session incoming webhooks. See [Messages and channels](messages-and-channels.md).
 
 ## Process-data retention
 

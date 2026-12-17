@@ -1,6 +1,6 @@
 import {executionReference, executionReferenceSchema, type AgentExecutionReference} from "./execution-reference";
 import { ModelProviderReference } from "@luna/runner-protocol";
-import {AgentError, AgentStore} from "@/agents/agent-store";
+import {AgentError, AgentStore, profileServesAgent, resourceOwnerKey, resourceOwnerOf, type ResourceOwner} from "@/agents/agent-store";
 import {AgentTaskDefaultModelStore} from "@/agents/agent-task-default-model-store";
 import {ShadowModelSelectionStore} from "@/agents/shadow-model-selection-store";
 import {TaskScopeResolver} from "@/agents/task-scope";
@@ -15,6 +15,8 @@ import {
   agentProfiles,
   agentProfileSecrets,
   agentTaskRoles,
+  lunaAgents,
+  spaceDefaultModels,
   tasks,
 } from "@/data/schema";
 import { agentTypeDescriptor, isAgentType } from "./type-registry";
@@ -47,6 +49,23 @@ export interface AgentExecutionSnapshot {
   readonly configFingerprint: string;
 }
 
+export interface SpaceDefaultSnapshot extends Omit<AgentExecutionSnapshot, "agentId"> {
+  readonly ownerKey: string;
+}
+
+/** Whether an Agent has a usable default model via either its own override or its owning space's default. */
+export function agentHasDefaultModel(db: DrizzleDB, agentId: string): boolean {
+  const override = db.select({ agentId: activeAgentConfig.agent_id }).from(activeAgentConfig)
+    .where(eq(activeAgentConfig.agent_id, agentId)).get();
+  if (override) return true;
+  const agent = db.select({ ownerAccountId: lunaAgents.ownerAccountId, teamId: lunaAgents.teamId })
+    .from(lunaAgents).where(eq(lunaAgents.id, agentId)).get();
+  if (!agent) return false;
+  const ownerKey = resourceOwnerKey(resourceOwnerOf(agent));
+  return Boolean(db.select({ ownerKey: spaceDefaultModels.owner_key }).from(spaceDefaultModels)
+    .where(eq(spaceDefaultModels.owner_key, ownerKey)).get());
+}
+
 export class ActiveAgentConfigService {
   constructor(
     private readonly db: DrizzleDB,
@@ -55,7 +74,7 @@ export class ActiveAgentConfigService {
 
   activate(agentId: string, revisionId: string, actorId: string): AgentExecutionSnapshot {
     return this.db.transaction(() => {
-      const agent = new AgentStore(this.db).requireOwner(actorId, agentId);
+      const agent = new AgentStore(this.db).requirePermission(actorId, agentId, "settings");
       const revision = this.db.select().from(agentProfileRevisions)
         .where(eq(agentProfileRevisions.id, revisionId)).get();
       if (revision === undefined) throw new Error(`Agent profile revision not found: ${revisionId}`);
@@ -64,7 +83,7 @@ export class ActiveAgentConfigService {
       }
       const profile = this.db.select().from(agentProfiles)
         .where(eq(agentProfiles.id, revision.profile_id)).get();
-      if (profile === undefined || profile.account_id !== agent.ownerAccountId || profile.deleted_at !== null) {
+      if (profile === undefined || !profileServesAgent(profile, agent) || profile.deleted_at !== null) {
         throw new Error(`Agent profile not found: ${revision.profile_id}`);
       }
       agentTypeDescriptor(profile.agent_type);
@@ -87,12 +106,72 @@ export class ActiveAgentConfigService {
     });
   }
 
+  /** Sets the default model for a personal account or team space (independent of individual Agents). */
+  activateSpaceDefault(owner: ResourceOwner, revisionId: string, actorId: string): SpaceDefaultSnapshot {
+    return this.db.transaction(() => {
+      const revision = this.db.select().from(agentProfileRevisions)
+        .where(eq(agentProfileRevisions.id, revisionId)).get();
+      if (revision === undefined) throw new Error(`Agent profile revision not found: ${revisionId}`);
+      if (revision.validation_state !== "validated") {
+        throw new Error("Agent profile revision must be validated before activation");
+      }
+      const profile = this.db.select().from(agentProfiles)
+        .where(eq(agentProfiles.id, revision.profile_id)).get();
+      const targetScope = owner.kind === "team"
+        ? { ownerAccountId: "", teamId: owner.id }
+        : { ownerAccountId: owner.id, teamId: null };
+      if (profile === undefined || !profileServesAgent(profile, targetScope) || profile.deleted_at !== null) {
+        throw new Error(`Agent profile not found: ${revision.profile_id}`);
+      }
+      agentTypeDescriptor(profile.agent_type);
+      const ownerKey = resourceOwnerKey(owner);
+      const current = this.db.select().from(spaceDefaultModels)
+        .where(eq(spaceDefaultModels.owner_key, ownerKey)).get();
+      const activationSequence = (current?.activation_sequence ?? 0) + 1;
+      const values = {
+        owner_key: ownerKey,
+        account_id: owner.kind === "account" ? owner.id : null,
+        team_id: owner.kind === "team" ? owner.id : null,
+        agent_type: profile.agent_type,
+        profile_id: profile.id,
+        revision_id: revision.id,
+        activation_sequence: activationSequence,
+        activated_by_account_id: actorId,
+        activated_at: Date.now(),
+      };
+      this.db.insert(spaceDefaultModels).values(values).onConflictDoUpdate({
+        target: spaceDefaultModels.owner_key,
+        set: values,
+      }).run();
+      return Object.freeze({
+        ownerKey,
+        activationSequence,
+        ...this.resolveAccountRevision(owner, revision.id),
+      });
+    });
+  }
+
+  /** Clears a per-Agent override so the Agent falls back to its owning space's default model. */
+  clearAgentOverride(agentId: string, actorId: string): void {
+    this.db.transaction(() => {
+      new AgentStore(this.db).requirePermission(actorId, agentId, "settings");
+      this.db.delete(activeAgentConfig).where(eq(activeAgentConfig.agent_id, agentId)).run();
+    });
+  }
+
   resolveExecutionSnapshot(agentId: string): AgentExecutionSnapshot {
-    this.requireActiveAgent(agentId);
+    const agent = this.requireActiveAgent(agentId);
     const active = this.db.select().from(activeAgentConfig)
       .where(eq(activeAgentConfig.agent_id, agentId)).get();
-    if (active === undefined) throw new AgentNotConfiguredError();
-    return this.resolveRevisionSnapshot(agentId, active.revision_id, active.activation_sequence);
+    if (active !== undefined) {
+      return this.resolveRevisionSnapshot(agentId, active.revision_id, active.activation_sequence);
+    }
+    const spaceDefault = this.db.select().from(spaceDefaultModels)
+      .where(eq(spaceDefaultModels.owner_key, resourceOwnerKey(resourceOwnerOf(agent)))).get();
+    if (spaceDefault !== undefined) {
+      return this.resolveRevisionSnapshot(agentId, spaceDefault.revision_id, spaceDefault.activation_sequence);
+    }
+    throw new AgentNotConfiguredError();
   }
 
   resolveShadowExecutionSnapshot(scope:AgentScope):AgentExecutionSnapshot {
@@ -155,11 +234,14 @@ export class ActiveAgentConfigService {
   }
 
   resolveActiveAgentType(agentId: string): AgentType {
-    this.requireActiveAgent(agentId);
+    const agent = this.requireActiveAgent(agentId);
     const active = this.db.select().from(activeAgentConfig)
       .where(eq(activeAgentConfig.agent_id, agentId)).get();
-    if (active === undefined || !isAgentType(active.agent_type)) throw new AgentNotConfiguredError();
-    return active.agent_type;
+    if (active !== undefined && isAgentType(active.agent_type)) return active.agent_type;
+    const spaceDefault = this.db.select().from(spaceDefaultModels)
+      .where(eq(spaceDefaultModels.owner_key, resourceOwnerKey(resourceOwnerOf(agent)))).get();
+    if (spaceDefault !== undefined && isAgentType(spaceDefault.agent_type)) return spaceDefault.agent_type;
+    throw new AgentNotConfiguredError();
   }
 
   resolvePinnedSnapshot(agentId:string, reference:AgentExecutionReference):AgentExecutionSnapshot {
@@ -171,8 +253,10 @@ export class ActiveAgentConfigService {
     return snapshot;
   }
 
-  private requireActiveAgent(agentId: string): void {
-    if (new AgentStore(this.db).get(agentId).status !== "active") throw new AgentError("agent_disabled",409);
+  private requireActiveAgent(agentId: string) {
+    const agent = new AgentStore(this.db).get(agentId);
+    if (agent.status !== "active") throw new AgentError("agent_disabled",409);
+    return agent;
   }
 
   resolveRevisionSnapshot(
@@ -182,16 +266,17 @@ export class ActiveAgentConfigService {
   ): AgentExecutionSnapshot {
     const agent = new AgentStore(this.db).get(agentId);
     if (agent.status === "deleted") throw new AgentError("agent_deleted",404);
-    return Object.freeze({ agentId, activationSequence, ...this.resolveAccountRevision(agent.ownerAccountId, revisionId) });
+    return Object.freeze({ agentId, activationSequence, ...this.resolveAccountRevision(resourceOwnerOf(agent), revisionId) });
   }
 
-  /** A revision of the account's profile library, independent of any Agent (connection tests). */
-  resolveAccountRevision(accountId: string, revisionId: string): Omit<AgentExecutionSnapshot, "agentId" | "activationSequence"> {
+  /** A revision of an account's or team's profile library, independent of any Agent (connection tests). */
+  resolveAccountRevision(library: string | ResourceOwner, revisionId: string): Omit<AgentExecutionSnapshot, "agentId" | "activationSequence"> {
+    const owner: ResourceOwner = typeof library === "string" ? {kind: "account", id: library} : library;
     const revision = this.db.select().from(agentProfileRevisions)
       .where(eq(agentProfileRevisions.id, revisionId)).get();
     const profile = revision === undefined ? undefined : this.db.select().from(agentProfiles)
       .where(eq(agentProfiles.id, revision.profile_id)).get();
-    if (revision === undefined || profile === undefined || profile.account_id !== accountId || profile.deleted_at !== null ||
+    if (revision === undefined || profile === undefined || !profileServesAgent(profile, owner.kind === "team" ? {ownerAccountId: "", teamId: owner.id} : {ownerAccountId: owner.id, teamId: null}) || profile.deleted_at !== null ||
       !isAgentType(profile.agent_type)) {
       throw new AgentNotConfiguredError();
     }

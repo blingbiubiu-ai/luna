@@ -22,8 +22,11 @@ export function createSessionChatRoutes(options: { db?: DrizzleDB; channel?: Das
     const parsed=z.object({agentId:z.string().min(1),shadowId:z.string().min(1).optional()}).strict().safeParse(await c.req.json().catch(()=>null));
     if(!parsed.success)return c.json({code:"invalid_scope"},400);
     const agents = new AgentStore(db);
-    const agent = agents.requireOwner(auth.account.id, parsed.data.agentId);
-    const session = new SessionStore(db).createLocalSession(agents.ownerUserId(agent.id),{agentId:agent.id,shadowId:parsed.data.shadowId??agent.defaultShadowId});
+    // The owner, or a member of the Agent's team, starts a conversation as their own user.
+    const {agent, userId} = agents.conversationUser(auth.account.id, parsed.data.agentId);
+    const shadowId = parsed.data.shadowId ?? agent.defaultShadowId;
+    agents.requireScope(userId, {agentId: agent.id, shadowId});
+    const session = new SessionStore(db).createLocalSession(userId,{agentId:agent.id,shadowId});
     return c.json({sessionId:session.id},201);
   }).post("/:id/messages", async (c) => {
     const auth = requireDashboardOnly(c);
@@ -46,8 +49,8 @@ export function createSessionChatRoutes(options: { db?: DrizzleDB; channel?: Das
     const agentId = db.select({ agentId: sessions.agent_id }).from(sessions).where(eq(sessions.id, c.req.param("id"))).get()?.agentId;
     if (!agentId) return c.json({ message: "Session not found" }, 404);
     const agents = new AgentStore(db);
-    agents.requireOwner(auth.account.id, agentId, {includeDeleted:true});
-    new SessionAccessPolicy(db).requireAccess(agents.ownerUserId(agentId), c.req.param("id"), {readHistory:true});
+    const {userId} = agents.conversationUser(auth.account.id, agentId, {includeDeleted:true});
+    new SessionAccessPolicy(db).requireAccess(userId, c.req.param("id"), {readHistory:true});
     const entry = db.select().from(sessionTimelineEntries).where(and(eq(sessionTimelineEntries.sessionId, c.req.param("id")), eq(sessionTimelineEntries.messageId, c.req.param("messageId")))).get();
     if (!entry) return c.json({ message: "Message not found" }, 404);
     const inbox = db.select().from(sessionInbox).where(eq(sessionInbox.entry_id, entry.id)).get();

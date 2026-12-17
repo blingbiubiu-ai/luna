@@ -3,7 +3,8 @@ import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { runnerAssetPaths, runnerResourcesPath } from "@luna/runner-protocol/runner-assets";
 import type { ProviderOutput } from "@luna/runner-protocol";
-import { CODEX_PROJECT_DOC_MAX_BYTES } from "../providers/codex";
+import { CODEX_MAIN_DISABLE_SUBAGENT_ARGS, CODEX_PROJECT_DOC_MAX_BYTES } from "../providers/codex";
+import { prepareCodexGatewayModelCatalog } from "../providers/codex-gateway-catalog";
 import { prepareCodexSkills } from "../providers/codex-skills";
 import { normalizeProviderFailure } from "../providers/failure-normalizer";
 import { toolResultText, toolTitle } from "../providers/tool-progress";
@@ -698,6 +699,10 @@ export const codexPtyAdapter: PtyCliAdapter = {
       "-c", `shell_environment_policy.set.LUNA_TURN_ENV_FILE=${JSON.stringify(input.turnEnvFile)}`,
     ];
 
+    if (input.runnerKind === "main") {
+      rootArgs.push(...CODEX_MAIN_DISABLE_SUBAGENT_ARGS);
+    }
+
     if(input.baseEnv.CODEX_WEB_SEARCH_MODE==="disabled")rootArgs.push("-c",'web_search="disabled"');
     if (input.baseEnv.CODEX_PROVIDER_MODE === "gateway") {
       const baseUrl = input.baseEnv.OPENAI_BASE_URL;
@@ -713,6 +718,10 @@ export const codexPtyAdapter: PtyCliAdapter = {
         "-c", "model_providers.luna_gateway.requires_openai_auth=false",
         "-c", "model_providers.luna_gateway.supports_websockets=false",
       );
+      const modelCatalogPath = prepareCodexGatewayModelCatalog(codexHome, input.baseEnv);
+      if (modelCatalogPath) {
+        rootArgs.push("-c", `model_catalog_json=${JSON.stringify(modelCatalogPath)}`);
+      }
     }
 
     const commonTuiFlags: string[] = [

@@ -40,14 +40,4 @@ export function nativeEntries(update: ProgressUpdate): NativeProgressEntry[] {
   });
 }
 
-export function projection(previous: readonly ProgressEntry[],update:ProgressUpdate,limit:number): ProgressEntry[] {
-  const entries=new Map((update.mode==="snapshot"?[]:previous).map(e=>[e.id,e]));
-  const oldest=previous[0]?.createdAt;
-  for(const entry of update.entries) {
-    const old=entries.get(entry.id);
-    if(old&&(entry.updatedAt<old.updatedAt||(old.kind==="tool"&&old.status!=="running"&&entry.status==="running")))continue;
-    if(!old&&update.mode==="delta"&&entry.kind==="tool"&&entry.status!=="running"&&previous.length>=limit&&oldest!==undefined&&entry.createdAt<oldest)continue;
-    entries.set(entry.id,old?{...entry,createdAt:old.createdAt}:entry);
-  }
-  return [...entries.values()].sort((a,b)=>a.createdAt-b.createdAt||a.id.localeCompare(b.id)).slice(-limit);
-}
+

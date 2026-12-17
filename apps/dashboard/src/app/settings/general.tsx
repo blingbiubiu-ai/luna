@@ -1,3 +1,6 @@
+import { AgentTeamSection } from "@/components/agent-team-section";
+import { AgentAdminsSection } from "@/components/agent-admins-section";
+import type { DashboardAgentChoice } from "@/lib/api/hooks";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
@@ -12,7 +15,6 @@ import { apiFetch } from "@/lib/api/client";
 
 export const Route = createFileRoute("/$agentId/settings/general/")({ component: AgentSettingsPage });
 
-export type ProgressCardStyle = "card" | "native";
 export interface QuietHoursWindow {
   start: string;
   end: string;
@@ -39,7 +41,7 @@ export interface ProactivityDefaults {
 }
 export interface AgentSettings {
   inbound: { processingReaction: boolean };
-  main: { taskProgressCard: { send: boolean; sendOnQuietRuns?: boolean; style: ProgressCardStyle } };
+  main: { taskProgressCard: { send: boolean; sendOnQuietRuns?: boolean } };
   pty?: { idleTimeoutMinutes: number };
   messages?: MessageSettings;
   listening?: ListeningSettings;
@@ -67,7 +69,7 @@ const PROACTIVITY_FIELDS: Record<
 > = {
   heartbeatIntervalMs: {
     label: "分身心跳间隔（分钟）",
-    hint: "有新消息、Task 或定时事件时按此最小间隔自驱唤醒；0 关闭该 Agent 心跳。",
+    hint: "有新消息、Task 或定时事件时按此最小间隔自驱唤醒；0 关闭该智能体心跳。",
     unit: "分钟",
     scale: 60_000,
     min: 0,
@@ -217,10 +219,10 @@ function normalizeSettings(settings: AgentSettings): Required<AgentSettings> {
 
 function AgentSettingsPage() {
   const agent = useRouteAgent();
-  return <AgentSettingsLoader key={agent.id} agentId={agent.id} agentName={agent.name} />;
+  return <AgentSettingsLoader key={agent.id} agentId={agent.id} agentName={agent.name} agent={agent} />;
 }
 
-function AgentSettingsLoader({ agentId, agentName }: { agentId: string; agentName: string }) {
+function AgentSettingsLoader({ agentId, agentName, agent }: { agentId: string; agentName: string; agent: DashboardAgentChoice }) {
   const client = useQueryClient();
   const path = `/agents/${encodeURIComponent(agentId)}/settings`;
   const query = useQuery({
@@ -302,7 +304,7 @@ function AgentSettingsLoader({ agentId, agentName }: { agentId: string; agentNam
     <main className="mx-auto w-full min-w-0 max-w-3xl space-y-6 p-6">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <h1 className="text-2xl font-semibold">Agent 设置</h1>
+          <h1 className="text-2xl font-semibold">智能体设置</h1>
           <p className="text-muted-foreground">{agentName} 的设置对所有分身生效。通用设置自动保存，知识库通过下方按钮初始化。</p>
         </div>
         <div className="text-xs text-muted-foreground" role="status" aria-live="polite">
@@ -314,12 +316,12 @@ function AgentSettingsLoader({ agentId, agentName }: { agentId: string; agentNam
       <section className="rounded-xl border border-border bg-card p-5">
         <form className="space-y-3" onSubmit={e => void handleRename(e)}>
           <div>
-            <h2 className="text-sm font-semibold">Agent 名称</h2>
+            <h2 className="text-sm font-semibold">智能体名称</h2>
             <p className="mt-0.5 text-xs text-muted-foreground">修改后将同步更新侧边栏、概览页与邀请展示名称。</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Input
-              aria-label="Agent 名称"
+              aria-label="智能体名称"
               maxLength={100}
               value={nameDraft}
               disabled={renaming}
@@ -339,7 +341,11 @@ function AgentSettingsLoader({ agentId, agentName }: { agentId: string; agentNam
           {renameError && <p role="alert" className="text-xs text-destructive">{renameError}</p>}
         </form>
       </section>
-      <KnowledgeSourceSettings agentId={agentId} />
+      <AgentTeamSection agent={agent} />
+      <AgentAdminsSection agent={agent} />
+      {(agent.access !== "admin" || agent.permissions?.includes("memory")) && (
+        <KnowledgeSourceSettings agentId={agentId} />
+      )}
       {query.data && (
         <AgentSettingsForm
           settings={query.data.settings}
@@ -553,7 +559,7 @@ export function AgentSettingsForm({
         <div>
           <h2 id="main-progress-title" className="font-medium">Main 启动任务的进度卡</h2>
           <p className="text-sm text-muted-foreground">
-            主会话启动任务时默认怎么发进度卡。用户或 Agent 对某个任务另有要求时，以那次的要求为准。
+            主会话启动任务时默认怎么发进度卡。用户或智能体对某个任务另有要求时，以那次的要求为准。
           </p>
         </div>
         <Row label="发送进度卡">
@@ -564,22 +570,14 @@ export function AgentSettingsForm({
           />
         </Row>
         <Row
-          label="巡检 / 自动唤醒时发送进度卡"
-          hint="关闭后，定时巡检（task.run）与等待态自动唤醒（wake）不再发送进度卡。"
+          label="巡检 / 自动唤醒时单独发进度卡"
+          hint="关闭时（默认），同一任务的多轮执行共用一张进度卡；开启后，每次巡检或唤醒都会新建一张进度卡。"
         >
           <Switch
             aria-label="巡检或自动唤醒时发送进度卡"
-            checked={main.sendOnQuietRuns ?? true}
+            checked={main.sendOnQuietRuns ?? false}
             disabled={!main.send}
             onCheckedChange={sendOnQuietRuns => update({ ...value, main: { taskProgressCard: { ...main, sendOnQuietRuns } } })}
-          />
-        </Row>
-        <Row label="默认样式">
-          <StyleChoice
-            name="main-style"
-            value={main.style}
-            disabled={!main.send}
-            onChange={style => update({ ...value, main: { taskProgressCard: { ...main, style } } })}
           />
         </Row>
       </section>
@@ -945,51 +943,6 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
         {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
       </div>
       {children}
-    </div>
-  );
-}
-
-const STYLES: { value: ProgressCardStyle; label: string; hint: string }[] = [
-  { value: "card", label: "卡片", hint: "带标题和步骤列表的交互卡片" },
-  { value: "native", label: "飞书原生进度", hint: "飞书自带的执行过程消息，样式更轻" },
-];
-
-function StyleChoice({
-  name,
-  value,
-  disabled,
-  onChange,
-}: {
-  name: string;
-  value: ProgressCardStyle;
-  disabled: boolean;
-  onChange: (style: ProgressCardStyle) => void;
-}) {
-  return (
-    <div
-      role="radiogroup"
-      aria-label="Main 进度卡默认样式"
-      className="flex gap-2"
-    >
-      {STYLES.map(style => (
-        <label
-          key={style.value}
-          title={style.hint}
-          className={`flex cursor-pointer items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm ${
-            value === style.value ? "border-primary bg-primary/5" : ""
-          } ${disabled ? "cursor-not-allowed opacity-50" : ""}`}
-        >
-          <input
-            type="radio"
-            name={name}
-            value={style.value}
-            checked={value === style.value}
-            disabled={disabled}
-            onChange={() => onChange(style.value)}
-          />
-          {style.label}
-        </label>
-      ))}
     </div>
   );
 }

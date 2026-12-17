@@ -458,10 +458,13 @@ export const claudePtyAdapter: PtyCliAdapter = {
     if (input.model?.trim()) {
       args.push("--model", input.model.trim());
     }
+    const disallowedTools = input.runnerKind === "main"
+      ? "EnterPlanMode,ExitPlanMode,AskUserQuestion,Agent"
+      : "EnterPlanMode,ExitPlanMode,AskUserQuestion";
     args.push(
       "--dangerously-skip-permissions",
       "--disallowed-tools",
-      "EnterPlanMode,ExitPlanMode,AskUserQuestion",
+      disallowedTools,
       "--settings",
       settingsFile,
     );

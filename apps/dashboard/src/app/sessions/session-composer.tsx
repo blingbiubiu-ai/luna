@@ -11,12 +11,12 @@ function executionFailure(error: string | null | undefined, status: string): str
       return "此会话绑定的 Worker 已暂停接单或未获得执行授权。请在 Workers 页面检查。";
     case "No Agent profile is active. Configure one in Dashboard first.":
     case "agent_not_configured":
-      return "此 Agent 尚未启用模型。请在模型配置中测试连接并激活配置。";
+      return "此智能体尚未启用模型。请在模型配置中测试连接并激活配置。";
     case "no_worker_available":
     case "shadow_worker_unavailable":
     case "worker_not_ready":
     case "worker_disconnected":
-      return "此分身的 Worker 当前不可用。请检查 Worker 是否在线且已授权给此 Agent。";
+      return "此分身的 Worker 当前不可用。请检查 Worker 是否在线且已授权给此智能体。";
     case "shadow_resources_pending":
     case "shadow_preparation_busy":
     case "environment_mount_pending":
@@ -26,7 +26,7 @@ function executionFailure(error: string | null | undefined, status: string): str
       return "运行环境正在排空，请等待当前作业结算。";
     case "scope_disabled":
     case "scope_deleted":
-      return "此 Agent 或分身已停止执行。";
+      return "此智能体或分身已停止执行。";
     default:
       return error || status;
   }

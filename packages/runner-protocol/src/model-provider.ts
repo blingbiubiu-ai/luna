@@ -20,7 +20,7 @@ export const WorkerModelDescriptor = z.object({
 export const ModelAccountSummary = z.object({
   ownerId: AccountId, pluginId: Id, providerId: Id, accountId: Id, credentialRevision: Id,
   releaseSha256: z.string().regex(/^[a-f0-9]{64}$/), name: z.string().max(512),
-  expiresAt: z.number().nullable(), state: z.enum(["ready", "expired", "unavailable"]),
+  expiresAt: z.number().nullable(), state: z.enum(["ready", "expired", "unavailable", "signed_out"]),
   models: z.array(WorkerModelDescriptor).max(1000),
 }).strict();
 export type ModelAccountSummary = z.infer<typeof ModelAccountSummary>;

@@ -1,13 +1,14 @@
 import { InvocationService } from "./invocation-service";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, like } from "drizzle-orm";
 import type { DrizzleDB } from "@/data";
 import {
   messages,
   runnerOperations,
   sessionTimelineEntries,
   sessions,
+  tasks,
   users,
 } from "@/data/schema";
 import { isHeartbeatSession } from "@/messaging/correlated-request-service";
@@ -43,6 +44,20 @@ function extractPlainText(contentJson: unknown): string | undefined {
   return joined || undefined;
 }
 
+const TASK_RESULT_ALLOWED_OPERATIONS = new Set<OperationKind>([
+  "task.create",
+  "task.update",
+  "task.restart",
+  "task.cancel",
+  "task.transfer",
+  "task.watch",
+  "task.unwatch",
+  "task.status_card",
+]);
+const TASK_RESULT_AUTO_RETRY_WINDOW_MS = 30 * 60 * 1000;
+const TASK_RESULT_MAX_AUTO_RESTARTS_PER_TASK = 2;
+const TASK_RESULT_MAX_AUTO_CREATES_PER_SESSION = 2;
+
 /** Authenticated transport and durable operation lifecycle, separate from task domain logic. */
 export class RunnerOperationService {
   constructor(private readonly db: DrizzleDB, private readonly supervisor: TaskCommandSupervisor, private readonly cards?: TaskRunNotificationService) {}
@@ -57,7 +72,9 @@ export class RunnerOperationService {
   async execute(claims: LunaAccessTokenClaims | undefined, kind: OperationKind, requestId: string, value: unknown) {
     const active = this.active(claims);
     const input = active.input;
-    if (input.type === "task_result") throw new GatewayError("unsupported_source", "Task result invocations only report through messages", 409);
+    if (input.type === "task_result" && !TASK_RESULT_ALLOWED_OPERATIONS.has(kind)) {
+      throw new GatewayError("unsupported_source", "Task result invocations cannot perform session control operations", 409);
+    }
     if (isHeartbeatSession(this.db, input.context.sessionId)) {
       throw new GatewayError(
         "heartbeat_operation_forbidden",
@@ -86,15 +103,86 @@ export class RunnerOperationService {
       const session = this.db.select().from(sessions).where(eq(sessions.id, sessionId)).get();
       if (!session || session.status !== "active") throw new GatewayError("session_unavailable", "Session unavailable", 409);
 
-      const availableIds = input.type === "user_messages" ? input.messages.map(row => row.messageId) : [];
+      if (
+        input.type === "task_result" &&
+        (request.kind === "task.restart" || request.kind === "task.update" || request.kind === "task.create")
+      ) {
+        const since = Date.now() - TASK_RESULT_AUTO_RETRY_WINDOW_MS;
+        const recentTaskResultOps = this.db
+          .select()
+          .from(runnerOperations)
+          .where(
+            and(
+              eq(runnerOperations.sessionId, sessionId),
+              eq(runnerOperations.status, "applied"),
+              like(runnerOperations.originId, "task-result:%"),
+              gte(runnerOperations.createdAt, since),
+            ),
+          )
+          .all();
+        if (request.kind === "task.restart" || request.kind === "task.update") {
+          const targetTaskId = request.payload.taskId;
+          const recoveriesForTask = recentTaskResultOps.filter(
+            op =>
+              (op.request.kind === "task.restart" || op.request.kind === "task.update") &&
+              op.request.payload.taskId === targetTaskId,
+          ).length;
+          if (recoveriesForTask >= TASK_RESULT_MAX_AUTO_RESTARTS_PER_TASK) {
+            throw new GatewayError(
+              "task_result_retry_limit_exceeded",
+              "Automatic task recovery limit reached from task_result turns; report the failure to the user instead of retrying again",
+              409,
+            );
+          }
+        } else {
+          const fallbackCreates = recentTaskResultOps.filter(op => op.request.kind === "task.create").length;
+          if (fallbackCreates >= TASK_RESULT_MAX_AUTO_CREATES_PER_SESSION) {
+            throw new GatewayError(
+              "task_result_retry_limit_exceeded",
+              "Automatic fallback task creation limit reached from task_result turns; report the failure to the user instead of spawning another task",
+              409,
+            );
+          }
+        }
+      }
+
+      const inheritedTaskSourceId =
+        input.type === "task_result"
+          ? (() => {
+              const sourceId = this.db
+                .select({ sourceMessageId: tasks.source_message_id })
+                .from(tasks)
+                .where(eq(tasks.id, input.taskId))
+                .get()?.sourceMessageId;
+              if (!sourceId) return undefined;
+              const visible = this.db
+                .select({ messageId: sessionTimelineEntries.messageId })
+                .from(sessionTimelineEntries)
+                .innerJoin(messages, eq(messages.id, sessionTimelineEntries.messageId))
+                .where(
+                  and(
+                    eq(sessionTimelineEntries.sessionId, sessionId),
+                    eq(sessionTimelineEntries.messageId, sourceId),
+                    isNull(messages.deletedAt),
+                  ),
+                )
+                .get();
+              return visible?.messageId ?? undefined;
+            })()
+          : undefined;
+      const availableIds =
+        input.type === "user_messages"
+          ? input.messages.map(row => row.messageId)
+          : inheritedTaskSourceId
+            ? [inheritedTaskSourceId]
+            : [];
       const selectedIds = "sourceMessageIds" in payload && payload.sourceMessageIds ? payload.sourceMessageIds : availableIds;
       if (input.type === "user_messages") {
         if (selectedIds.some(id => !availableIds.includes(id))) {
           throw new GatewayError("invalid_source", "Source messages must belong to the current invocation", 403);
         }
       } else if (selectedIds.length > 0) {
-        // In a trigger turn (e.g. `request_result` after Owner approves a group member's request),
-        // allow linking earlier non-deleted messages visible in THIS session's timeline.
+        // In a trigger or task_result turn, allow linking earlier non-deleted messages visible in THIS session's timeline.
         const uniqueSelected = [...new Set(selectedIds)];
         const visibleRows = this.db
           .select({ messageId: sessionTimelineEntries.messageId })
@@ -141,7 +229,10 @@ export class RunnerOperationService {
           input.type === "user_messages"
             ? (input.messages.find(row => row.messageId === selectedIds.at(-1))?.rawMessage ?? input.latestMessage)
             : {
-                id: triggerAnchorMsg?.externalMessageId ?? session.root_message_key ?? `trigger:${input.triggerId}`,
+                id:
+                  triggerAnchorMsg?.externalMessageId ??
+                  session.root_message_key ??
+                  (input.type === "task_result" ? `task-result:${input.result.taskRunId}` : `trigger:${input.triggerId}`),
                 channel: { type: session.channel_type, id: session.channel_id },
                 surface: { externalId: session.group_id ?? session.channel_id, kind: session.group_id ? "group" : "unknown" },
                 sender: {
@@ -153,7 +244,9 @@ export class RunnerOperationService {
                     canonicalUserId: triggerAnchorMsg?.senderUserId ?? runnerActorUserId(claims!),
                   },
                 },
-                text: (triggerAnchorMsg ? extractPlainText(triggerAnchorMsg.contentJson) : undefined) ?? input.instruction,
+                text:
+                  (triggerAnchorMsg ? extractPlainText(triggerAnchorMsg.contentJson) : undefined) ??
+                  (input.type === "task_result" ? input.result.title : input.instruction),
                 mentions: [],
                 addressing: { addressedToBot: true, reason: session.group_id ? "mention" : "p2p" },
                 ...(session.thread_key
@@ -215,11 +308,18 @@ export class RunnerOperationService {
       }
       const req = row.request;
       const result = req.kind === "task.status_card"
-        ? await (this.cards ?? new TaskRunNotificationService({db: this.db, channelForNotification: () => undefined})).applyStatusCardCommand(row.id, row.result!, req.payload.resend, req.payload.style)
+        ? await (this.cards ?? new TaskRunNotificationService({db: this.db, channelForNotification: () => undefined})).applyStatusCardCommand(row.id, row.result!, req.payload.resend)
         : req.kind === "session.create_thread" || req.kind === "session.clarify" || req.kind === "session.release" ? row.result! :
         await (async () => {
           const dispatched = new TaskCommandService(this.db, this.supervisor).dispatch(row.id, req, row.context, row.result!);
-          if ((req.kind === "task.transfer" || req.kind === "task.watch") && dispatched.spawnStatusCard && dispatched.runId && dispatched.taskId && this.cards) {
+          if (req.kind === "task.transfer" && dispatched.taskId && dispatched.targetSessionId && this.cards) {
+            await this.cards.onTaskTransferred({
+              taskId: dispatched.taskId,
+              ...(dispatched.previousSessionId ? { previousSessionId: dispatched.previousSessionId } : {}),
+              targetSessionId: dispatched.targetSessionId,
+              shouldSendCard: Boolean(dispatched.spawnStatusCard),
+            }).catch(() => {});
+          } else if (req.kind === "task.watch" && dispatched.spawnStatusCard && dispatched.runId && dispatched.taskId && this.cards) {
             await this.cards.onRunCreated({taskId: dispatched.taskId, taskRunId: dispatched.runId, reason: "restart"}).catch(() => {});
           }
           return dispatched;

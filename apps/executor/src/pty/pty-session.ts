@@ -102,6 +102,7 @@ export function resolvePtyCliAdapter(runnerType: string): PtyCliAdapter {
 
 export interface PtySessionControllerOptions {
   readonly runnerType: string;
+  readonly runnerKind?: "main" | "task" | undefined;
   readonly cwd: string;
   readonly home: string;
   readonly model?: string | undefined;
@@ -258,6 +259,7 @@ export class PtySessionController {
     const effectiveResume = resumeSessionId ?? this.currentSessionId;
     const spec = await this.adapter.prepareSpawn({
       runnerType: this.options.runnerType,
+      runnerKind: this.options.runnerKind,
       cwd: this.options.cwd,
       home: this.options.home,
       model: this.options.model,

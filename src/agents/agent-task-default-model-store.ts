@@ -5,7 +5,7 @@ import {
   agentProfiles,
   agentTaskDefaultModels,
 } from "@/data/schema";
-import { AgentError, AgentStore } from "./agent-store";
+import {AgentError, AgentStore, profileServesAgent} from "./agent-store";
 
 export type TaskDefaultModelSelection =
   | { readonly mode: "inherit"; readonly profileId: null; readonly revisionId: null }
@@ -88,7 +88,7 @@ export class AgentTaskDefaultModelStore {
   }
 
   read(actorAccountId: string, agentId: string): AgentTaskDefaultModelView {
-    new AgentStore(this.db).requireOwner(actorAccountId, agentId);
+    new AgentStore(this.db).requirePermission(actorAccountId, agentId, "settings");
     return this.view(agentId);
   }
 
@@ -98,7 +98,7 @@ export class AgentTaskDefaultModelStore {
     input: SaveTaskDefaultModelInput,
   ): AgentTaskDefaultModelView {
     return this.db.transaction(() => {
-      const agent = new AgentStore(this.db).requireOwner(actorAccountId, agentId);
+      const agent = new AgentStore(this.db).requirePermission(actorAccountId, agentId, "settings");
       let selection: TaskDefaultModelSelection = {
         mode: "inherit",
         profileId: null,
@@ -120,7 +120,7 @@ export class AgentTaskDefaultModelStore {
         if (
           !revision ||
           !profile ||
-          profile.account_id !== agent.ownerAccountId ||
+          !profileServesAgent(profile, agent) ||
           profile.deleted_at !== null
         ) {
           throw new AgentError("task_default_model_unavailable", 409);
