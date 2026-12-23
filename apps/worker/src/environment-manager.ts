@@ -44,7 +44,33 @@ export class EnvironmentManager {
   private streamCloser?: (environmentId: string, reason: string) => void;
   readonly orphans: WorkerOrphans;
   private uploads?: HomeUploads;
-  constructor(readonly store: EnvironmentStore, readonly driver: DockerEnvironmentDriver) { this.orphans = new WorkerOrphans(store.db); }
+  constructor(readonly store: EnvironmentStore, readonly driver: DockerEnvironmentDriver) {
+    this.orphans = new WorkerOrphans(store.db);
+    store.db.exec("CREATE TABLE IF NOT EXISTS worker_agent_idle_stop (agent_id TEXT PRIMARY KEY, idle_stop_ms INTEGER NOT NULL)");
+  }
+
+  /** Configure per-Agent container idle auto-stop timeout (`0` disables auto-stop). */
+  setContainerIdleStop(agentId: string, idleStopMs: number): void {
+    const previous = this.containerIdleStopMs(agentId);
+    this.store.db.prepare(
+      "INSERT INTO worker_agent_idle_stop (agent_id, idle_stop_ms) VALUES (?, ?) ON CONFLICT(agent_id) DO UPDATE SET idle_stop_ms = excluded.idle_stop_ms",
+    ).run(agentId, idleStopMs);
+    // When enabling auto-stop from disabled, start the grace window from now rather than stopping immediately.
+    if (previous <= 0 && idleStopMs > 0) {
+      const now = Date.now();
+      for (const env of this.store.list()) {
+        if (env.spec.scope.agentId === agentId && env.idleSince !== null) {
+          env.idleSince = now;
+          this.store.saveEnvironment(env);
+        }
+      }
+    }
+  }
+
+  containerIdleStopMs(agentId: string): number {
+    const row = this.store.db.prepare("SELECT idle_stop_ms FROM worker_agent_idle_stop WHERE agent_id = ?").get(agentId) as { idle_stop_ms: number } | undefined;
+    return row?.idle_stop_ms ?? 0;
+  }
 
   setStreamCloser(closer: (environmentId: string, reason: string) => void): void { this.streamCloser = closer; }
   activeStreams(id: string): number { return this.streamCounts.get(id) ?? 0; }
@@ -324,8 +350,27 @@ export class EnvironmentManager {
         for (const reservation of this.store.active(environment.id)) {
           if (reservation.occupant.kind === "maintenance") await this.releaseFile(reservation);
         }
+        await this.stopIdleContainer(environment.id);
       });
     }
+  }
+
+  /** Stop a running container that has stayed idle past its Agent's `container.idleStopMinutes` threshold. */
+  private async stopIdleContainer(id: string): Promise<void> {
+    const environment = this.store.find(id);
+    if (!environment) return;
+    const idleStopMs = this.containerIdleStopMs(environment.spec.scope.agentId);
+    if (idleStopMs <= 0) return;
+    if (environment.idleSince === null || Date.now() - environment.idleSince < idleStopMs) return;
+    const inspection = await this.driver.inspect(environment);
+    if (!inspection?.State.Running) return;
+    if (!await this.idle(environment)) {
+      environment.idleSince = null;
+      this.store.saveEnvironment(environment);
+      return;
+    }
+    await this.driver.stop(environment);
+    this.store.stopped(environment.id);
   }
   /** Dashboard view of one Agent's environments on this Worker. */
   async containers(agentId: string): Promise<ContainerSummary[]> {

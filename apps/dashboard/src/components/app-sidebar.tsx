@@ -71,6 +71,7 @@ const navGroups = [
   { title: "Runtime", items: [
     { title: "Agent Settings", icon: SlidersHorizontalIcon, to: "/$agentId/settings/general" },
     { title: "Digital Shadows", icon: BotIcon, to: "/$agentId/settings/channels" },
+    { title: "CLI Credentials", icon: KeyRoundIcon, to: "/$agentId/settings/credentials" },
     { title: "Task Roles", icon: LayersIcon, to: "/$agentId/task-roles" },
   ] },
 ] as const;
@@ -91,6 +92,7 @@ const ROUTE_PERMISSIONS: Readonly<Record<string, readonly ("settings" | "memory"
   "/$agentId/settings/tokens": ["owner"],
   "/$agentId/settings/general": ["settings", "memory"],
   "/$agentId/settings/channels": ["channels_access", "settings", "container_ops"],
+  "/$agentId/settings/credentials": ["settings"],
   "/$agentId/task-roles": ["settings"],
 };
 

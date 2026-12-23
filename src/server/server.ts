@@ -7,6 +7,8 @@ import type {AgentLifecycleJob} from "@/agents/agent-lifecycle-store";
 import { getKernel } from "@/server/routes/kernel";
 import {ModelProviderService} from "@/model-providers/service";
 import {createModelProviderRoutes,createModelProviderCallbackRoutes} from "./routes/model-providers";
+import {createAgentCliCredentialRoutes,createCliCredentialCallbackRoutes,createRunnerCliCredentialRoutes} from "./routes/cli-credentials";
+import type { CliCredentialService } from "@/cli-credentials";
 import { createWorkerRoutes, createWorkerSpecRoutes, createPlacementRoutes } from "./routes/workers";
 import { createPlatformOverviewRoutes } from "./routes/platform-overview";
 import type { WorkerSocketData, WorkerStreamSocketData } from "@/runtime/worker-gateway";
@@ -101,6 +103,7 @@ function createApp(
   pluginRegistry?: PluginRegistry,
   resumeChannels?: (job: AgentLifecycleJob) => Promise<void>,
   feishuFetch?: FeishuFetch,
+  cliCredentials?: CliCredentialService,
 ) {
   const modelProviders=db && pluginRegistry ? new ModelProviderService(db,pluginRegistry) : undefined;
   return (
@@ -165,6 +168,7 @@ function createApp(
       .route("/api/runner", createRunnerMemoryRoutes(db === undefined ? {} : { db }))
       .route("/api/runner", createRunnerChatRoutes(db === undefined ? {} : { db }))
       .route("/api/runner", createRunnerRootRoutes(db === undefined ? {} : { db }))
+      .route("/api/runner", cliCredentials ? createRunnerCliCredentialRoutes(cliCredentials) : new Hono())
       .route("/api/runner", createRunnerOperationRoutes())
       .route("/api/runner/task-reports", createTaskReportRoutes())
       .route("/api/runner", createRunnerMessageRoutes(db === undefined ? {} : { db }))
@@ -232,6 +236,8 @@ function createApp(
       .route("/api/team-invites", db === undefined ? new Hono() : createTeamInviteRoutes(db))
       .route("/",modelProviders ? createModelProviderCallbackRoutes(modelProviders) : new Hono())
       .route("/api/model-providers",modelProviders ? createModelProviderRoutes(modelProviders, db) : new Hono())
+      .route("/",cliCredentials ? createCliCredentialCallbackRoutes(cliCredentials, db) : new Hono())
+      .route("/api/agents/:agentId/cli-credentials",cliCredentials && db ? createAgentCliCredentialRoutes(cliCredentials, db) : new Hono())
       .route(
         "/api/agent-config",
         db === undefined
@@ -271,6 +277,7 @@ export class HonoServer {
     readonly pluginRegistry?: PluginRegistry;
     readonly resumeChannels?: (job: AgentLifecycleJob) => Promise<void>;
     readonly feishuFetch?: FeishuFetch;
+    readonly cliCredentials?: CliCredentialService;
   } = {}) {
     this._logger = createLogger("hono-server");
     const auth = new DashboardAuthService();
@@ -285,6 +292,7 @@ export class HonoServer {
       input.pluginRegistry,
       input.resumeChannels,
       input.feishuFetch,
+      input.cliCredentials,
     );
     this._setupStaticServing();
     this._setupLoginPage(input.db);

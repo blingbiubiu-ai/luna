@@ -329,7 +329,7 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
   const containers = consoles.query.data?.containers ?? [];
   const containerWorkers = consoles.query.data?.workers ?? [];
   const accountWorkerMap = new Map((accountWorkers.data?.workers ?? []).map(w => [w.workerId, w]));
-  const running = cards.filter(shadow => primaryContainer(containers, shadow.id)?.running).length;
+  const running = cards.filter(shadow => primaryContainer(containers, shadow.id, shadow.placement?.workerId)?.running).length;
   const consoleOpen = consoles.consoles.length > 0;
   const selectedShadow = consoles.consoles.find(item => item.key === consoles.active)?.row.shadowId;
   const unreachable = containerWorkers.filter(worker => worker.error);
@@ -354,7 +354,7 @@ function AgentShadows({ agent }: { agent: DashboardAgentChoice }) {
   }
 
   function environmentOf(shadow: ChannelShadow): { env: ShadowEnvironment; row?: ContainerRow } {
-    const row = primaryContainer(containers, shadow.id);
+    const row = primaryContainer(containers, shadow.id, shadow.placement?.workerId);
     const placement = shadow.placement ?? null;
     const diskLimitIneffective = computeDiskLimitIneffective(shadow, row);
     if (!row) {

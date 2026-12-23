@@ -94,6 +94,107 @@ export interface PluginManifest {
   readonly containerCommands?: readonly ContainerCommandContribution[];
   /** Model adapters executed by the Worker, never by the Service operation runtime. */
   readonly workerModelProviders?: readonly WorkerModelProviderContribution[];
+  /** CLI credential providers executed in per-owner isolated adapter subprocesses on Service. */
+  readonly cliCredentialProviders?: readonly CliCredentialProviderContribution[];
+}
+
+export const CLI_SECRETS_CONTAINER_DIR = "/run/secrets/luna-cli";
+
+export type CliCredentialAuthMode = "oauth_redirect" | "device_flow";
+
+export interface CliCredentialProviderContribution {
+  readonly id: string;
+  readonly displayName: string;
+  readonly description?: string;
+  readonly entrypoint: string;
+  readonly authMode: CliCredentialAuthMode;
+  readonly callbackPath?: string;
+  readonly refreshLeadSeconds?: number;
+  /** Non-sensitive static env vars exposed in containers (e.g. BYTECLOUD_USER_JWT_DIR). */
+  readonly containerStaticEnv?: Readonly<Record<string, string>>;
+  /** Optional channel type (e.g. "feishu") whose Shadow-bound credentials may be passed to resolveShadowMaterial. */
+  readonly shadowChannelType?: string;
+  /** Optional platform OAuth provider ID (e.g. "feishu") whose configured app credentials may be passed to the adapter. */
+  readonly platformAuthProvider?: string;
+}
+
+export interface CliCredentialSecretFile {
+  /** Relative path under /run/secrets/luna-cli (e.g. "bytecloud/cn.jwt" or "lark.json"). */
+  readonly relativePath: string;
+  readonly content: string;
+}
+
+export interface CliCredentialMaterial {
+  readonly files: readonly CliCredentialSecretFile[];
+  readonly expiresAt: number;
+}
+
+export interface CliCredentialShadowChannel {
+  readonly type: string;
+  readonly appId: string;
+  readonly appSecret: string;
+}
+
+export interface CliCredentialAdapter {
+  beginAuth(input: {
+    readonly callbackUrl?: string;
+    readonly config?: unknown;
+    readonly secrets?: Readonly<Record<string, string>>;
+  }): Promise<{
+    readonly flowId: string;
+    readonly authorizationUrl: string;
+    readonly userCode?: string;
+    readonly expiresAt: number;
+    readonly state: unknown;
+  }>;
+  completeCallback?(input: {
+    readonly state: unknown;
+    readonly params: Readonly<Record<string, string>>;
+    readonly config?: unknown;
+    readonly secrets?: Readonly<Record<string, string>>;
+  }): Promise<{
+    readonly accountLabel: string;
+    readonly refreshState: unknown;
+    readonly material: CliCredentialMaterial;
+  }>;
+  pollAuth?(input: {
+    readonly state: unknown;
+    readonly config?: unknown;
+    readonly secrets?: Readonly<Record<string, string>>;
+  }): Promise<
+    | { readonly status: "pending" }
+    | {
+        readonly status: "completed";
+        readonly accountLabel: string;
+        readonly refreshState: unknown;
+        readonly material: CliCredentialMaterial;
+      }
+    | { readonly status: "expired" | "failed"; readonly error: string }
+  >;
+  refresh(input: {
+    readonly refreshState: unknown;
+    readonly config?: unknown;
+    readonly secrets?: Readonly<Record<string, string>>;
+    readonly signal: AbortSignal;
+  }): Promise<
+    | {
+        readonly status: "ok";
+        readonly refreshState: unknown;
+        readonly material: CliCredentialMaterial;
+      }
+    | {
+        readonly status: "reauth_required";
+        readonly reason: string;
+      }
+  >;
+  resolveShadowMaterial?(input: {
+    readonly baseMaterial?: CliCredentialMaterial;
+    readonly shadowChannel?: CliCredentialShadowChannel;
+    readonly config?: unknown;
+    readonly secrets?: Readonly<Record<string, string>>;
+    readonly signal: AbortSignal;
+  }): Promise<CliCredentialMaterial | undefined>;
+  revoke?(input: { readonly refreshState: unknown }): Promise<void>;
 }
 
 export type WorkerModelProtocol = "responses" | "anthropic";

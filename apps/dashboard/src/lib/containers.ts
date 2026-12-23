@@ -110,8 +110,16 @@ export function ownerPath(agentId: string, ownerType: "session" | "task" | "unkn
 }
 
 /** The container a Shadow's console opens: the running one, else any. Others are left over on other Workers. */
-export function primaryContainer(containers: readonly ContainerRow[], shadowId: string): ContainerRow | undefined {
+export function primaryContainer(
+  containers: readonly ContainerRow[],
+  shadowId: string,
+  preferredWorkerId?: string | null,
+): ContainerRow | undefined {
   const own = containers.filter(row => row.shadowId === shadowId);
+  if (preferredWorkerId) {
+    const placed = own.find(row => row.workerId === preferredWorkerId);
+    if (placed) return placed;
+  }
   return own.find(row => row.running) ?? own[0];
 }
 

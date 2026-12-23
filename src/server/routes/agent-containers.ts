@@ -78,12 +78,12 @@ export function createAgentContainerRoutes(
   const agents = new AgentStore(db);
   const workerStore = new WorkerStore(db, () => getGateway()?.scheduler.config.homeWorkerId);
   const placementStore = new PlacementStore(db, { workerStore });
-  /** The owner's personal Workers plus any Workers holding this Agent's active or releasing placements. */
+  /** Workers of this Agent's owning space (personal account or team) plus any active/releasing placements. */
   const assignedWorkers = (accountId: string, agentId: string) => {
-    agents.requirePermission(accountId, agentId, "container_ops");
+    const agent = agents.requirePermission(accountId, agentId, "container_ops");
     return new Set([
-      ...workerStore.list({ manager: "account", accountId }).map(row => row.workerId),
       ...placementStore.agentWorkerIds(agentId),
+      ...workerStore.allowedFor(resourceOwnerOf(agent), { includePaused: true }),
     ]);
   };
 

@@ -55,6 +55,7 @@ import {
 } from "@/runners/runner-context-store";
 import { SessionRunnerAttemptStore } from "@/sessions/session-runner-attempt-store";
 import { PlatformSettingsStore } from "@/platform/platform-settings-store";
+import { CliCredentialService, notifyAgentCliCredential } from "@/cli-credentials";
 import { config, createLogger, DEFAULT_SESSION_CONFIG, type AgentRunner } from "@/shared";
 import {
   ActiveAgentConfigService,
@@ -108,6 +109,7 @@ class Kernel {
     | ProcessDataRetentionScheduler
     | undefined;
   private _pluginRegistry = new PluginRegistry();
+  private _cliCredentials: CliCredentialService | undefined;
   private readonly _channelAdapterRegistry = new ChannelAdapterRegistry();
 
   private readonly _lunaChannels = new Map<string, ChannelAdapter>();
@@ -125,6 +127,8 @@ class Kernel {
   }
 
   get executionRuntime(): Runtime | undefined { return this._executionRuntime; }
+
+  get cliCredentials(): CliCredentialService | undefined { return this._cliCredentials; }
 
   get agentResourceBuilder(): AgentResourceBuilder {
     return new AgentResourceBuilder(this._database.db, config.paths.home, this._pluginRegistry);
@@ -296,9 +300,33 @@ class Kernel {
   }
 
   private _initServer(): void {
+    this._cliCredentials?.stopScheduler();
+    this._cliCredentials = new CliCredentialService(this._database.db, this._pluginRegistry);
+    this._cliCredentials.setExpiryNotifier(async ({ agentId, pluginId, providerId, displayName, reason }) => {
+      if (!this._sessionCommands) return;
+      notifyAgentCliCredential(this._database.db, this._sessionCommands, {
+        agentId,
+        originId: `cli-cred-expired:${agentId}:${pluginId}:${providerId}:${Date.now()}`,
+        text: `⚠️ 当前智能体的 Luna 平台托管凭据「${displayName}」已过期（${reason}），需要重新授权（无需在容器内手动登录）。\n回复“重新授权 ${providerId}”或“重新授权”，我立刻为你生成最新授权链接；也可以前往该智能体的「CLI 凭据」页操作。`,
+      });
+    });
+    this._cliCredentials.setCompletionNotifier(async ({ agentId, pluginId, providerId, displayName, accountLabel, notifyScope }) => {
+      if (!this._sessionCommands) return;
+      notifyAgentCliCredential(this._database.db, this._sessionCommands, {
+        agentId,
+        ...(notifyScope ? { preferredScope: notifyScope } : {}),
+        originId: `cli-cred-completed:${agentId}:${pluginId}:${providerId}:${Date.now()}`,
+        text: `✅ 当前智能体的 Luna 平台托管凭据「${displayName}」（${accountLabel}）已授权成功，短期票据已自动同步到该智能体的所有运行中分身容器，无需在容器内登录。`,
+      });
+    });
+    if (this._executionRuntime) {
+      this._cliCredentials.attachRuntime(this._executionRuntime);
+      this._cliCredentials.startScheduler();
+    }
     this._honoServer = new HonoServer({
       db: this._database.db,
       pluginRegistry: this._pluginRegistry,
+      cliCredentials: this._cliCredentials,
       resumeChannels: async job => {
         for (const id of new AgentLifecycleStore(this._database.db).channels(job)) {
           if (!this._lunaChannels.has(id)) await this.reloadChannel(id);
@@ -544,6 +572,8 @@ class Kernel {
     await transport.client.verify();
     await verifyRuntimeContexts(this._database.db, transport.client);
     transport.recoverCancellations();
+    this._cliCredentials?.attachRuntime(this._executionRuntime);
+    this._cliCredentials?.startScheduler();
     // Keys of model Jobs that ended while Service was down; a stopped gateway is checked at its next use.
     void new ModelJobGrants(this._database.db).reconcile()
       .then(result => { if (result.revoked) this._logger.info({ revoked: result.revoked }, "revoked model keys of ended jobs"); })
@@ -729,6 +759,7 @@ class Kernel {
     await this._lunaMessageIngress.stop();
     await this._sessionCommands.stop();
     this._operationAuditRetention?.stop();
+    this._cliCredentials?.stopScheduler();
     await this._taskRunSupervisor.abortAndWait("Runtime stopped.");
     await this._honoServer.stop();
     await this._executionRuntime?.close();

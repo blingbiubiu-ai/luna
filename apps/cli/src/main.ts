@@ -3,6 +3,7 @@ import { runDeployment } from "./deployment";
 import { runGroupsCli } from "./commands/groups";
 import { runUsersCli } from "./commands/users";
 import { runRootCli } from "./commands/root";
+import { runCredentialsCli } from "./commands/credentials";
 
 import type { CliResult, Env, NormalizedCliInput } from "@luna/cli-support/types";
 import { versionHelpText } from "@luna/cli-support/help";
@@ -92,6 +93,7 @@ export async function runClientCli(
   if (command === "groups") return runGroupsCli(rest, env);
   if (command === "users") return runUsersCli(rest, env);
   if (command === "root") return runRootCli(rest, env);
+  if (command === "credentials") return runCredentialsCli(rest, env);
   if (command === "memory") return runMemoryCli(rest, env);
   if (command === "chat") return runChatCli(rest, env);
   if (command === "auth") {

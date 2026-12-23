@@ -105,6 +105,10 @@ export const AgentSettings = z.object({
   pty: z.object({
     idleTimeoutMinutes: z.number().int().min(0).max(10080).default(10),
   }).strict().default({ idleTimeoutMinutes: 10 }),
+  /** Shadow container idle auto-stop: minutes an idle container stays running before `docker stop` (0 = never stop). */
+  container: z.object({
+    idleStopMinutes: z.number().int().min(0).max(10080).default(0),
+  }).strict().default({ idleStopMinutes: 0 }),
   messages: MessageSettings.default({}),
   /**
    * Listening: in a group chat where it is switched on, messages nobody addressed to the Agent are gathered and

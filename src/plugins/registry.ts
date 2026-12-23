@@ -285,6 +285,41 @@ function validateManifestShape(manifest: PluginManifest): void {
     }
   }
 
+  if (manifest.cliCredentialProviders !== undefined) {
+    if (!Array.isArray(manifest.cliCredentialProviders) || manifest.agentScopeVersion !== 2) {
+      throw new PluginManifestValidationError("CLI credential providers require an Agent-scoped manifest.");
+    }
+    const ids = new Set<string>();
+    for (const provider of manifest.cliCredentialProviders) {
+      if (!provider || !/^[a-z][a-z0-9_-]*$/.test(provider.id) || ids.has(provider.id)
+        || typeof provider.displayName !== "string" || !provider.displayName.trim()
+        || typeof provider.entrypoint !== "string" || !/^[A-Za-z0-9_./-]+$/.test(provider.entrypoint)
+        || provider.entrypoint.startsWith("/") || provider.entrypoint.split("/").some((p: string) => p === ".." || !p)
+        || (provider.authMode !== "oauth_redirect" && provider.authMode !== "device_flow")) {
+        throw new PluginManifestValidationError("Invalid CLI credential provider contribution.");
+      }
+      ids.add(provider.id);
+      if (provider.callbackPath !== undefined && (typeof provider.callbackPath !== "string" || provider.callbackPath.length > 256
+        || !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(provider.callbackPath)
+        || /^\/(?:api|agent|platform|assets|artifacts|auth|login|mcp)(?:\/|$)/.test(provider.callbackPath))) {
+        throw new PluginManifestValidationError("Invalid CLI credential callback path.");
+      }
+      if (provider.refreshLeadSeconds !== undefined && (!Number.isInteger(provider.refreshLeadSeconds) || provider.refreshLeadSeconds < 30 || provider.refreshLeadSeconds > 7200)) {
+        throw new PluginManifestValidationError("Invalid CLI credential refreshLeadSeconds.");
+      }
+      if (provider.containerStaticEnv !== undefined) {
+        if (typeof provider.containerStaticEnv !== "object" || provider.containerStaticEnv === null || Array.isArray(provider.containerStaticEnv)) {
+          throw new PluginManifestValidationError("Invalid CLI credential containerStaticEnv.");
+        }
+        for (const [key, value] of Object.entries(provider.containerStaticEnv)) {
+          if (!/^[A-Z][A-Z0-9_]*$/.test(key) || typeof value !== "string" || value.length > 512) {
+            throw new PluginManifestValidationError(`Invalid CLI credential static env "${key}".`);
+          }
+        }
+      }
+    }
+  }
+
   if (manifest.defaultPermissionRules !== undefined) {
     if (!Array.isArray(manifest.defaultPermissionRules)) {
       throw new PluginManifestValidationError("defaultPermissionRules must be an array.");

@@ -56,7 +56,14 @@ export interface BuildLunaServiceRunnerEnvInput {
 export function buildLunaServiceRunnerEnv(
   input: BuildLunaServiceRunnerEnvInput,
 ): Record<string, string> {
+  let cliStaticEnv: Record<string, string> = {};
+  try {
+    cliStaticEnv = getKernel().cliCredentials?.containerStaticEnv() ?? {};
+  } catch {
+    // Kernel may not be initialized in isolated unit tests.
+  }
   return {
+    ...cliStaticEnv,
     LUNA_SERVICE_URL: resolveLunaServiceUrl(),
     LUNA_ACCESS_TOKEN: issueLunaRunnerAccessToken(input),
     ...optionalEnv("LUNA_INVOCATION_ID", input.invocationId),

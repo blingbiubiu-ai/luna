@@ -62,3 +62,4 @@ export * from "./proactivity";
 export * from "./registration-invites";
 export * from "./session-webhooks";
 export * from "./teams";
+export * from "./cli-credentials";

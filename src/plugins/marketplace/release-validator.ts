@@ -218,6 +218,12 @@ function validateManifestPaths(releaseRoot: string, manifest: PluginManifest): v
       throw new Error(`Model provider entrypoint missing: ${provider.id}`);
     }
   }
+  for (const provider of manifest.cliCredentialProviders ?? []) {
+    assertReleaseRelative(releaseRoot, provider.entrypoint, `CLI credential provider ${provider.id}`);
+    if (!existsSync(resolve(releaseRoot, provider.entrypoint)) || !statSync(resolve(releaseRoot, provider.entrypoint)).isFile()) {
+      throw new Error(`CLI credential provider entrypoint missing: ${provider.id}`);
+    }
+  }
   assertReleaseRelative(
     releaseRoot,
     manifest.runtime?.entrypoint ?? "plugin.js",

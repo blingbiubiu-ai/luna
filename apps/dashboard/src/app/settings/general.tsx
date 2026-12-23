@@ -43,6 +43,7 @@ export interface AgentSettings {
   inbound: { processingReaction: boolean };
   main: { taskProgressCard: { send: boolean; sendOnQuietRuns?: boolean } };
   pty?: { idleTimeoutMinutes: number };
+  container?: { idleStopMinutes: number };
   messages?: MessageSettings;
   listening?: ListeningSettings;
   proactivity?: ProactivitySettings;
@@ -206,11 +207,21 @@ const PTY_TIMEOUT_PRESETS: ReadonlyArray<{ readonly minutes: number; readonly la
   { minutes: 0, label: "常驻不自动休眠" },
 ];
 
+const CONTAINER_IDLE_STOP_PRESETS = [
+  { minutes: 0, label: "常驻不挂起（默认）" },
+  { minutes: 30, label: "30 分钟" },
+  { minutes: 60, label: "1 小时" },
+  { minutes: 120, label: "2 小时" },
+  { minutes: 360, label: "6 小时" },
+  { minutes: 1440, label: "24 小时" },
+] as const;
+
 function normalizeSettings(settings: AgentSettings): Required<AgentSettings> {
   return {
     inbound: settings.inbound,
     main: settings.main,
     pty: { idleTimeoutMinutes: settings.pty?.idleTimeoutMinutes ?? 10 },
+    container: { idleStopMinutes: settings.container?.idleStopMinutes ?? 0 },
     messages: settings.messages ?? {},
     listening: settings.listening ?? DEFAULT_LISTENING,
     proactivity: settings.proactivity ?? {},
@@ -392,6 +403,8 @@ export function AgentSettingsForm({
   const main = value.main.taskProgressCard;
   const ptyMinutes = value.pty.idleTimeoutMinutes;
   const hasPreset = PTY_TIMEOUT_PRESETS.some(p => p.minutes === ptyMinutes);
+  const containerIdleMinutes = value.container.idleStopMinutes;
+  const hasContainerPreset = CONTAINER_IDLE_STOP_PRESETS.some(p => p.minutes === containerIdleMinutes);
   const messages = value.messages;
   /** Sets or, with undefined, clears one message setting; the server checks the combination. */
   const setMessage = <K extends keyof MessageSettings>(key: K, next: MessageSettings[K] | undefined) => {
@@ -547,6 +560,38 @@ export function AgentSettingsForm({
             options={[
               ...(!hasPreset ? [{ value: String(ptyMinutes), label: `${ptyMinutes} 分钟` }] : []),
               ...PTY_TIMEOUT_PRESETS.map(item => ({
+                value: String(item.minutes),
+                label: item.label,
+              })),
+            ]}
+          />
+        </Row>
+      </section>
+
+      <section className="space-y-4 rounded-lg border p-4" aria-labelledby="container-idle-title">
+        <div>
+          <h2 id="container-idle-title" className="font-medium">容器闲置自动停止</h2>
+          <p className="text-sm text-muted-foreground">
+            控制分身 Docker 容器在无运行任务且无打开终端/桌面时是否自动停止以释放内存。系统盘、/home/luna 和 /data 完整保留，下次来消息或打开终端时自动唤醒（/tmp 与后台自启进程会被清理）。
+          </p>
+        </div>
+        <Row
+          label="闲置自动停止时长"
+          hint="默认常驻不挂起；设为指定时长后，连续空闲达到阈值自动执行 docker stop。"
+        >
+          <SelectField
+            aria-label="容器闲置自动停止时长"
+            align="end"
+            value={String(containerIdleMinutes)}
+            onValueChange={next => {
+              const minutes = Number(next);
+              if (Number.isInteger(minutes) && minutes >= 0) {
+                update({ ...value, container: { idleStopMinutes: minutes } });
+              }
+            }}
+            options={[
+              ...(!hasContainerPreset ? [{ value: String(containerIdleMinutes), label: `${containerIdleMinutes} 分钟` }] : []),
+              ...CONTAINER_IDLE_STOP_PRESETS.map(item => ({
                 value: String(item.minutes),
                 label: item.label,
               })),

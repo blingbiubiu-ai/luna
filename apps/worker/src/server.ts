@@ -35,6 +35,11 @@ export function workerServer(authority: TokenAuthority, manager: EnvironmentMana
       await manager.setPtyIdleTimeout(body.agentId, body.idleTimeoutMs);
       json(response, 204); return;
     }
+    if (request.method === "POST" && url.pathname === "/v1/containers/idle-stop") {
+      const body = z.object({ agentId: Id, idleStopMs: z.number().int().min(0).max(7 * 86400_000) }).strict().parse(await readJson(request));
+      manager.setContainerIdleStop(body.agentId, body.idleStopMs);
+      json(response, 204); return;
+    }
     if (request.method === "POST" && url.pathname === "/v1/containers/provision") {
       json(response, 200, { container: await manager.provision(await readJson(request, 64 * 1024 * 1024)) }); return;
     }
@@ -54,6 +59,21 @@ export function workerServer(authority: TokenAuthority, manager: EnvironmentMana
     if (request.method === "POST" && url.pathname === "/v1/upgrade") {
       if (!upgrade) throw new ExecutionError(409, "worker_upgrade_unsupported");
       json(response, 200, upgrade.startUpgrade(await readJson(request))); return;
+    }
+    const shadowCliSecrets = /^\/v1\/shadows\/([^/]+)\/([^/]+)\/cli-secrets$/.exec(url.pathname);
+    if (shadowCliSecrets) {
+      const scope = { agentId: Id.parse(shadowCliSecrets[1]), shadowId: Id.parse(shadowCliSecrets[2]) };
+      if (request.method === "PUT") {
+        manager.driver.cliSecrets.sync(scope, await readJson(request, 2 * 1024 * 1024));
+        json(response, 204);
+        return;
+      }
+      if (request.method === "DELETE") {
+        manager.driver.cliSecrets.clear(scope);
+        json(response, 204);
+        return;
+      }
+      throw new ExecutionError(405, "method_not_allowed");
     }
     const shadow = /^\/v1\/shadows\/([^/]+)\/([^/]+)$/.exec(url.pathname);
     if (request.method === "DELETE" && shadow) {

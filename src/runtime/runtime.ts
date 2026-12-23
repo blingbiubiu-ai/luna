@@ -161,6 +161,49 @@ export class Runtime implements ExecutionRuntime {
       this.scheduler.placements.forgetWorker(scope, workerId);
     }, signal);
   }
+  /** Push short-lived CLI credential files into a Shadow's read-only memory mount on its Worker(s). */
+  syncShadowCliSecrets(
+    scope: ResourceScope,
+    bundle: { readonly files: readonly { readonly relativePath: string; readonly content: string }[]; readonly env?: Readonly<Record<string, string>> },
+    workerId?: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return this.run(async () => {
+      const workerIds = workerId ? [workerId] : this.scheduler.placements.workerIds(scope);
+      for (const targetWorkerId of workerIds) {
+        try {
+          await this.scheduler.workers.client(targetWorkerId).call(
+            "PUT",
+            `/v1/shadows/${encodeURIComponent(scope.agentId)}/${encodeURIComponent(scope.shadowId)}/cli-secrets`,
+            bundle,
+            AbortSignal.any([this.stopped.signal, AbortSignal.timeout(15_000), ...(signal ? [signal] : [])]),
+          );
+        } catch (error) {
+          if (error instanceof ExecutionError && ["worker_disconnected", "worker_not_ready", "route_not_found"].includes(error.code)) continue;
+          throw error;
+        }
+      }
+    }, signal);
+  }
+  /** Clear all CLI credential files from a Shadow's read-only memory mount on its Worker(s). */
+  clearShadowCliSecrets(scope: ResourceScope, workerId?: string, signal?: AbortSignal): Promise<void> {
+    return this.run(async () => {
+      const workerIds = workerId ? [workerId] : this.scheduler.placements.workerIds(scope);
+      for (const targetWorkerId of workerIds) {
+        try {
+          await this.scheduler.workers.client(targetWorkerId).call(
+            "DELETE",
+            `/v1/shadows/${encodeURIComponent(scope.agentId)}/${encodeURIComponent(scope.shadowId)}/cli-secrets`,
+            undefined,
+            AbortSignal.any([this.stopped.signal, AbortSignal.timeout(15_000), ...(signal ? [signal] : [])]),
+          );
+        } catch (error) {
+          if (error instanceof ExecutionError && ["worker_disconnected", "worker_not_ready", "route_not_found"].includes(error.code)) continue;
+          throw error;
+        }
+      }
+    }, signal);
+  }
   /** Shadows that still have a placement (and possibly Worker data). */
   placedShadows(): ResourceScope[] { return this.scheduler.placements.placed(); }
   /** The platform's setting for Worker data Service no longer knows. */

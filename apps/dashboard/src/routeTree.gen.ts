@@ -20,6 +20,7 @@ import { Route as SettingsTokensRouteImport } from './app/settings/tokens'
 import { Route as SettingsAgentsRouteImport } from './app/settings/agents'
 import { Route as SettingsWorkersRouteImport } from './app/settings/workers'
 import { Route as SettingsGeneralRouteImport } from './app/settings/general'
+import { Route as SettingsCredentialsRouteImport } from './app/settings/cli-credentials'
 import { Route as SettingsContainersRouteImport } from './app/settings/containers'
 import { Route as SettingsChannelsRouteImport } from './app/settings/channels'
 import { Route as SkillsIndexRouteImport } from './app/skills/index'
@@ -88,6 +89,11 @@ const SettingsWorkersRoute = SettingsWorkersRouteImport.update({
 const SettingsGeneralRoute = SettingsGeneralRouteImport.update({
   id: '/settings/general/',
   path: '/settings/general/',
+  getParentRoute: () => AgentIdRoute,
+} as any)
+const SettingsCredentialsRoute = SettingsCredentialsRouteImport.update({
+  id: '/settings/credentials/',
+  path: '/settings/credentials/',
   getParentRoute: () => AgentIdRoute,
 } as any)
 const SettingsContainersRoute = SettingsContainersRouteImport.update({
@@ -182,6 +188,7 @@ export interface FileRoutesByFullPath {
   '/$agentId/settings/agents/': typeof SettingsAgentsRoute
   '/$agentId/settings/workers/': typeof SettingsWorkersRoute
   '/$agentId/settings/general/': typeof SettingsGeneralRoute
+  '/$agentId/settings/credentials/': typeof SettingsCredentialsRoute
   '/$agentId/settings/containers/': typeof SettingsContainersRoute
   '/$agentId/settings/channels/': typeof SettingsChannelsRoute
   '/$agentId/groups/': typeof GroupsIndexRoute
@@ -207,6 +214,7 @@ export interface FileRoutesByTo {
   '/$agentId/settings/agents': typeof SettingsAgentsRoute
   '/$agentId/settings/workers': typeof SettingsWorkersRoute
   '/$agentId/settings/general': typeof SettingsGeneralRoute
+  '/$agentId/settings/credentials': typeof SettingsCredentialsRoute
   '/$agentId/settings/containers': typeof SettingsContainersRoute
   '/$agentId/settings/channels': typeof SettingsChannelsRoute
   '/$agentId/groups': typeof GroupsIndexRoute
@@ -235,6 +243,7 @@ export interface FileRoutesById {
   '/$agentId/settings/agents/': typeof SettingsAgentsRoute
   '/$agentId/settings/workers/': typeof SettingsWorkersRoute
   '/$agentId/settings/general/': typeof SettingsGeneralRoute
+  '/$agentId/settings/credentials/': typeof SettingsCredentialsRoute
   '/$agentId/settings/containers/': typeof SettingsContainersRoute
   '/$agentId/settings/channels/': typeof SettingsChannelsRoute
   '/$agentId/groups/': typeof GroupsIndexRoute
@@ -264,6 +273,7 @@ export interface FileRouteTypes {
     | '/$agentId/settings/agents/'
     | '/$agentId/settings/workers/'
     | '/$agentId/settings/general/'
+    | '/$agentId/settings/credentials/'
     | '/$agentId/settings/containers/'
     | '/$agentId/settings/channels/'
     | '/$agentId/groups/'
@@ -290,6 +300,7 @@ export interface FileRouteTypes {
     | '/$agentId/settings/agents'
     | '/$agentId/settings/workers'
     | '/$agentId/settings/general'
+    | '/$agentId/settings/credentials'
     | '/$agentId/settings/containers'
     | '/$agentId/settings/channels'
     | '/$agentId/groups'
@@ -317,6 +328,7 @@ export interface FileRouteTypes {
     | '/$agentId/settings/agents/'
     | '/$agentId/settings/workers/'
     | '/$agentId/settings/general/'
+    | '/$agentId/settings/credentials/'
     | '/$agentId/settings/containers/'
     | '/$agentId/settings/channels/'
     | '/$agentId/groups/'
@@ -344,6 +356,7 @@ interface AgentRouteChildren {
   SettingsAgentsRoute: typeof SettingsAgentsRoute
   SettingsWorkersRoute: typeof SettingsWorkersRoute
   SettingsGeneralRoute: typeof SettingsGeneralRoute
+  SettingsCredentialsRoute: typeof SettingsCredentialsRoute
   SettingsContainersRoute: typeof SettingsContainersRoute
   SettingsChannelsRoute: typeof SettingsChannelsRoute
   GroupsIndexRoute: typeof GroupsIndexRoute
@@ -459,6 +472,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsGeneralRouteImport
       parentRoute: typeof AgentIdRoute
     }
+    '/$agentId/settings/credentials/': {
+      id: '/$agentId/settings/credentials/'
+      path: '/settings/credentials'
+      fullPath: '/$agentId/settings/credentials/'
+      preLoaderRoute: typeof SettingsCredentialsRouteImport
+      parentRoute: typeof AgentIdRoute
+    }
     '/$agentId/settings/containers/': {
       id: '/$agentId/settings/containers/'
       path: '/settings/containers'
@@ -551,6 +571,7 @@ const agentRouteChildren: AgentRouteChildren = {
   SettingsAgentsRoute: SettingsAgentsRoute,
   SettingsWorkersRoute: SettingsWorkersRoute,
   SettingsGeneralRoute: SettingsGeneralRoute,
+  SettingsCredentialsRoute: SettingsCredentialsRoute,
   SettingsContainersRoute: SettingsContainersRoute,
   SettingsChannelsRoute: SettingsChannelsRoute,
   GroupsIndexRoute: GroupsIndexRoute,

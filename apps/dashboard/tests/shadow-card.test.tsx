@@ -43,6 +43,8 @@ test("the root switch says when root is on, and when the host refuses it", () =>
 test("the primary container is the running one; image freshness compares with the Worker", () => {
   const row = (workerId: string, running: boolean, imageDigest = "sha256:a") => ({ shadowId: "s1", workerId, running, imageDigest } as ContainerRow);
   expect(primaryContainer([row("old", false), row("new", true)], "s1")?.workerId).toBe("new");
+  expect(primaryContainer([row("old", true), row("placed", true)], "s1", "placed")?.workerId).toBe("placed");
+  expect(primaryContainer([row("old", true), row("placed", false)], "s1", "placed")?.workerId).toBe("placed");
   expect(primaryContainer([row("old", false)], "s2")).toBeUndefined();
   expect(imageCurrent(row("w", true), [{ workerId: "w", supported: true, imageDigest: "sha256:a" }])).toBe(true);
   expect(imageCurrent(row("w", true), [{ workerId: "w", supported: true, imageDigest: "sha256:b" }])).toBe(false);

@@ -1,4 +1,5 @@
 import { ShadowRootAccessStore } from "@/agents/shadow-root-access-store";
+import { AgentSettingsStore } from "@/agents/agent-settings-store";
 import {InvocationStore} from "./invocation-store";
 import {InvocationResources} from "./invocation-resources";
 import {resolveInvocationScope} from "./invocation-scope";
@@ -82,6 +83,17 @@ export async function prepareRunnerFiles(input: {
         const current=new InvocationStore(db).require(invocationId);
         if(current.state!=="active" || current.settledAt!==null)throw new ExecutionError(409,"invocation_preparation_mismatch");
         resolveInvocationScope(db,current);
+        void getKernel().cliCredentials?.syncShadow({ agentId: invocation.agentId, shadowId: invocation.shadowId }).catch((error) => {
+          logger.warn({ agent_id: invocation.agentId, shadow_id: invocation.shadowId, error: String(error) }, "CLI credential sync during runner preparation failed");
+        });
+        const idleStopMs = new AgentSettingsStore(db).get(invocation.agentId).container.idleStopMinutes * 60_000;
+        if (idleStopMs > 0 && runtime.gateway) {
+          for (const workerId of runtime.gateway.scheduler.placements.workerIds({ agentId: invocation.agentId, shadowId: invocation.shadowId })) {
+            void runtime.gateway.scheduler.workers.client(workerId)
+              .call("POST", "/v1/containers/idle-stop", { agentId: invocation.agentId, idleStopMs }, AbortSignal.timeout(3000))
+              .catch(() => {});
+          }
+        }
         return { instructionFingerprint: prepared.instructionFingerprint };
       } catch (error) {
         if (!(error instanceof ExecutionError) || !["worker_not_ready", "no_worker_available", "worker_disconnected", "shadow_worker_unavailable",

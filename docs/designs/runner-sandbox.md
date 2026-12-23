@@ -84,6 +84,13 @@ directories, the snapshot version or resource limits:
 - **Reset system disk** in the Dashboard closes open console streams and removes the
   container (refused while Jobs run); the next Job or console recreates it from the
   image.
+- **Idle container auto-stop** (optional, per-Agent setting `container.idleStopMinutes`,
+  default `0` = never stop): when enabled, Worker persists the threshold per Agent and
+  `EnvironmentManager.reap()` stops any running container that has remained idle (no
+  reservations, no active Executor Jobs, no open console/VNC streams) longer than the
+  configured window (`docker container stop --time 20`). The container, its writable
+  system disk, `/home/luna`, and `/data` stay intact; the next Job or console restarts
+  it in place, while `/tmp` and any ad-hoc background processes are cleared.
 
 Persistent host directories and the Executor data volume survive replacement;
 `/tmp` is a tmpfs and is cleared whenever the container stops.

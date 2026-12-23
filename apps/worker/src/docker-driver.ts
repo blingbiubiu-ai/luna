@@ -1,6 +1,7 @@
 import {CONTAINER_HOME,WorkerShadowLayouts,containerPath} from "./shadow-layout";
 import { DiskQuota } from "./disk-quota";
 import {WorkerShadowMounts,type ShadowMountPlan} from "./shadow-mounts";
+import { CLI_SECRETS_CONTAINER_DIR, WorkerCliSecrets } from "./cli-secrets";
 import type {ResourceScope} from "@luna/host-runtime/scoped-runner-resources";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -34,9 +35,12 @@ export class DockerEnvironmentDriver {
   private readonly runtime: RunnerRuntime | undefined;
   /** Container isolation (network ICC, seccomp) and on-demand disk-limit enforcement. */
   readonly isolation: DiskQuota;
+  /** Per-Shadow read-only memory-backed directory for platform-injected CLI credentials. */
+  readonly cliSecrets: WorkerCliSecrets;
   constructor(private readonly db: SqlDatabase, readonly config: WorkerConfig, runtime?: RunnerRuntime) {
     this.runtime = runtime;
     this.isolation = new DiskQuota(db, args => this.docker(args), config);
+    this.cliSecrets = new WorkerCliSecrets(config.dataRoot, config.workerId, config.runnerUid, config.runnerGid);
     this.contexts = new WorkerContextStore(db);
     mkdirSync(config.dataRoot,{recursive:true});
     this.layouts = new WorkerShadowLayouts(db,config.dataRoot);
@@ -139,7 +143,9 @@ export class DockerEnvironmentDriver {
   }
   /** The container this Worker would launch now: its arguments, Executor configuration and their hash. */
   private launchSpec(environment: EnvironmentRecord, requiredContextId?: string) {
-    const plan=this.mountPlan(environment,requiredContextId),{layout,mounts}=plan;
+    const plan=this.mountPlan(environment,requiredContextId),{layout}=plan;
+    const cliSecretsDir = this.cliSecrets.ensureDir(environment.spec.scope);
+    const mounts = [...plan.mounts, { source: cliSecretsDir, destination: CLI_SECRETS_CONTAINER_DIR, readonly: true }];
     const deployment = this.deployment(environment.id);
     const configFile = join(this.executorDirectory(environment), "executor.json");
     // The snapshot version is not launch configuration: it switches through the HOME link.
@@ -151,7 +157,7 @@ export class DockerEnvironmentDriver {
     const args = ["run", "--detach", "--init", "--name", this.name(environment), "--label", `luna.worker=${this.config.workerId}`, "--label", `luna.instance=${environment.instanceId}`,
       "--label", `luna.agent=${environment.spec.scope.agentId}`, "--label", `luna.shadow=${environment.spec.scope.shadowId}`, "--label", `luna.placement=${environment.spec.scope.placementGeneration}`,
       "--user", "0:0", "--oom-score-adj", "500", "--cap-drop", "ALL", ...["CHOWN", "DAC_OVERRIDE", "KILL", "SETUID", "SETGID", "SETPCAP"].flatMap((cap) => ["--cap-add", cap]),
-      ...(this.rootAllowed(environment) ? [] : ["--security-opt", "no-new-privileges"]), "--tmpfs", "/tmp:rw,exec,nosuid,nodev,mode=1777", "--network", this.config.network,
+      ...(this.rootAllowed(environment) ? [] : ["--security-opt", "no-new-privileges"]), "--tmpfs", "/tmp:rw,exec,nosuid,nodev,mode=1777", "--env", `LUNA_CLI_SECRETS_DIR=${CLI_SECRETS_CONTAINER_DIR}`, "--network", this.config.network,
       "--add-host", "host.docker.internal:host-gateway", "--publish", `${this.config.publishHost}:${deployment.port}:8080`,
       // Every container uses the seccomp profile; system-disk size is a launch option when supported.
       ...this.isolation.seccompArgs(),
@@ -327,6 +333,7 @@ export class DockerEnvironmentDriver {
    * container root created can be unremovable for the Worker user; a root helper removes them.
    */
   async purgeShadowFiles(scope: ResourceScope): Promise<void> {
+    this.cliSecrets.purge(scope);
     // Lift any project quota before the tree goes, so the project ID is free and no limit lingers.
     await this.isolation.remove(scope, this.layouts.ensure(scope).homeSource);
     for (const directory of this.layouts.remove(scope)) {

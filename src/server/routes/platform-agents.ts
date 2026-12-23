@@ -181,12 +181,16 @@ export function createPlatformAgentRoutes(db: DrizzleDB, resumeChannels?: (job: 
             ...new PlacementStore(db).agentWorkerIds(agentId),
           ]);
           const idleTimeoutMs = saved.pty.idleTimeoutMinutes * 60_000;
+          const idleStopMs = saved.container.idleStopMinutes * 60_000;
           const online = gateway.list().filter(w => assigned.has(w.workerId) && w.connected && !w.revoked);
-          await Promise.all(online.map(w =>
+          await Promise.all(online.flatMap(w => [
             gateway.scheduler.workers.client(w.workerId)
               .call("POST", "/v1/pty-sessions/idle-timeout", { agentId, idleTimeoutMs }, AbortSignal.timeout(3000))
               .catch(() => {}),
-          ));
+            gateway.scheduler.workers.client(w.workerId)
+              .call("POST", "/v1/containers/idle-stop", { agentId, idleStopMs }, AbortSignal.timeout(3000))
+              .catch(() => {}),
+          ]));
         } catch { /* runtime detached or uninitialized in standalone unit tests */ }
       })();
       return c.json({
